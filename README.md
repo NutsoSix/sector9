@@ -37,3 +37,17 @@ Verification status:
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
 only. No code was copied from them.
+
+## Plugin (`plugin/`)
+
+JUCE 8.0.15 skeleton, fetched by CMake: 16 pads on MIDI notes 36-51, 16 stereo outputs,
+"Load folder" for WAVs exported by the readers (root key and loop read from the smpl chunk),
+and the seven machine models from the sound demo. VST3 and Standalone; CLAP to follow.
+
+**Not compiled yet**: this machine has Visual Studio 2026 without the C++ workload. Install
+"Desktop development with C++" in the Visual Studio Installer, then:
+
+```
+cmake -S plugin -B plugin/build -G "Visual Studio 18 2026" -A x64
+cmake --build plugin/build --config Release
+```
