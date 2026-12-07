@@ -138,6 +138,13 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   filter), writes a 24-bit WAV (root and loop in its smpl chunk) to the print folder, loads it on the next
   empty pad. "+ PASS" prints the print (next generation). Measures 99 %-energy bandwidth before and after.
   Drag prints from HISTORY into the DAW. The print equals a live hit sample for sample (tested).
+- DAC page: each machine model's figures (bits, storage rate and its Nyquist, playback interpolation,
+  output filter, voices) with what is confirmed, and a measured spectrum: a 1 kHz sine (44.1 kHz source)
+  played 7 semitones up through a private engine on that model, Blackman-Harris FFT. Everything but the
+  tone, against the tone: Clean 32F -86 dB, Akai S1000 -85, Roland S-760 -62, S-550 / EPS / ASR-10 about
+  -55, Akai S950 -28 (12-bit sample-and-hold from 26 kHz). These are the models' numbers, not the
+  hardware's. Clicking a model sets MACHINE (learnable). The canvas's per-model character knobs (jitter,
+  noise, output stage) are not built: the engine has no such stages.
 - PREAMP page: the input drive's clip shape (SOFT tanh as before, HARD, DIODE, TAPE, FOLD; the canvas's
   curves, voiced by ear, not measured from any sampler) and DRIVE, with the transfer curve and the
   harmonics a full-scale sine gains (DFT, THD), both computed from the function the samples go through.
@@ -202,6 +209,6 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 ```
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
-Not yet tried in a DAW. Canvas pages not built: DAC detail,
+Not yet tried in a DAW. Canvas pages not built:
 stretch, and the mod page's matrix, LFO and step sequencer (its
 envelope is the per-pad ENV). The LAYERS page edits zones but cannot add or delete them.

@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_dsp/juce_dsp.h>
 #include "Prefs.h"
 #include <algorithm>
 #include <cmath>
@@ -705,6 +706,59 @@ juce::AudioBuffer<float> Sector9Processor::renderThrough (const Source& src, int
         for (int c = 0; c < chans; ++c) out.copyFrom (c, start, view, c, 0, n);
     }
     return out;
+}
+
+Sector9Processor::ToneSpectrum Sector9Processor::toneSpectrum (int machine)
+{
+    constexpr double rate = 48000.0;
+    constexpr int order = 14, size = 1 << order, skip = 8192, block = 512;
+    Sector9Processor tmp;
+    tmp.recording = false;
+    auto setRaw = [&] (const juce::String& id, float v) { auto* p = tmp.params.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+    setRaw ("machine", (float) machine);
+    setRaw (padParam (0, "tune"), 7.0f);
+    Source s;
+    s.audio.setSize (1, 88200);
+    for (int i = 0; i < 88200; ++i) s.audio.setSample (0, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / 44100.0));
+    s.rate = 44100.0; s.root = 60; s.name = "TONE";
+    tmp.setPad (0, std::move (s));
+    tmp.applyParameterChangesNow();
+    tmp.setPlayConfigDetails (0, tmp.getTotalNumOutputChannels(), rate, block);
+    tmp.prepareToPlay (rate, block);
+    std::vector<float> mono ((size_t) (skip + size));
+    juce::AudioBuffer<float> buf (tmp.getTotalNumOutputChannels(), block);
+    for (int start = 0; start < (int) mono.size(); start += block)
+    {
+        juce::MidiBuffer midi;
+        if (start == 0) midi.addEvent (juce::MidiMessage::noteOn (1, firstNote, (juce::uint8) 127), 0);
+        buf.clear();
+        tmp.processBlock (buf, midi);
+        for (int i = 0; i < block && start + i < (int) mono.size(); ++i) mono[(size_t) (start + i)] = buf.getSample (0, i);
+    }
+    std::vector<float> fft ((size_t) size * 2, 0.0f);
+    for (int i = 0; i < size; ++i)
+    {
+        // 4-term Blackman-Harris: sidelobes near -92 dB, so the window does not pose as aliasing
+        const double x = juce::MathConstants<double>::twoPi * i / (size - 1);
+        fft[(size_t) i] = mono[(size_t) (skip + i)] * (float) (0.35875 - 0.48829 * std::cos (x) + 0.14128 * std::cos (2 * x) - 0.01168 * std::cos (3 * x));
+    }
+    juce::dsp::FFT (order).performFrequencyOnlyForwardTransform (fft.data());
+    ToneSpectrum r;
+    r.binHz = rate / size;
+    r.toneHz = 1000.0 * std::pow (2.0, 7.0 / 12.0);
+    const int tb = juce::roundToInt (r.toneHz / r.binHz);
+    double tone = 0.0, other = 0.0;
+    float peak = 1e-12f;
+    for (int k = 1; k < size / 2; ++k)
+    {
+        const double p = (double) fft[(size_t) k] * fft[(size_t) k];
+        (std::abs (k - tb) <= 6 ? tone : other) += p;
+        peak = juce::jmax (peak, fft[(size_t) k]);
+    }
+    r.otherDb = (float) (10.0 * std::log10 (juce::jmax (other, 1e-30) / juce::jmax (tone, 1e-30)));
+    r.db.resize ((size_t) size / 2);
+    for (int k = 0; k < size / 2; ++k) r.db[(size_t) k] = juce::Decibels::gainToDecibels (fft[(size_t) k] / peak, -140.0f);
+    return r;
 }
 
 Sector9Processor::Print Sector9Processor::printPad (int pad, int targetPad, const juce::File& folder, double rate)

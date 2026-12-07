@@ -100,6 +100,11 @@ public:
     struct Print { bool ok = false; juce::String error; juce::File file; int pad = -1; };
     Print printPad (int pad, int targetPad, const juce::File& folder, double rate = 44100.0);
     static juce::AudioBuffer<float> renderThrough (const Source&, int machine, float driveDb, double rate, int clip = 0);
+    // DAC page: a 1 kHz sine (44.1 kHz source, root C4) played 7 semitones up on a machine, through a
+    // private engine at 48 kHz; Blackman-Harris 16384-point spectrum of the steady part (tone = +/-6 bins). `otherDb` is the
+    // power of everything outside the tone's own bins (aliasing, images, quantisation) against the tone.
+    struct ToneSpectrum { std::vector<float> db; double binHz = 0.0, toneHz = 0.0; float otherDb = 0.0f; };
+    static ToneSpectrum toneSpectrum (int machine);
     static juce::File defaultPrintFolder();
 
     // Undo for pad changes (loads, clears, chops, loop edits). Several pads changed by one action

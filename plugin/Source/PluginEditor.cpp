@@ -2221,6 +2221,136 @@ struct PreampPage : juce::Component, private juce::Timer
     }
 };
 
+// DAC: one machine model in detail (design/DAC.dc.html): its figures, what is confirmed, and a measured
+// spectrum of a 1 kHz tone played 7 semitones up through it.
+struct DacPage : juce::Component, private juce::Timer
+{
+    Shared& sh;
+    Panel list { "MODEL" }, spec { "SETTINGS" }, scope { "SPECTRUM - 1 KHZ TONE PITCHED +7 ST" };
+    juce::OwnedArray<Learnable<juce::TextButton>> modelB;
+    std::map<int, Sector9Processor::ToneSpectrum> cache;
+    int shown = -1;
+
+    explicit DacPage (Shared& s) : sh (s)
+    {
+        for (auto* c : { &list, &spec, &scope }) addAndMakeVisible (c);
+        for (auto* c : { &spec, &scope }) c->setInterceptsMouseClicks (false, false);
+        for (int i = 0; i < (int) machines().size(); ++i)
+        {
+            auto* b = modelB.add (new Learnable<juce::TextButton> (juce::String (machines()[(size_t) i].name).toUpperCase()));
+            b->onClick = [this, i] { auto* p = sh.proc.params.getParameter ("machine"); p->setValueNotifyingHost (p->convertTo0to1 ((float) i)); };
+            b->learnable (sh.proc, [] { return juce::String ("machine"); });
+            list.addAndMakeVisible (b);
+        }
+        startTimerHz (10);
+    }
+    int machine() const { return (int) sh.proc.params.getRawParameterValue ("machine")->load(); }
+    const Sector9Processor::ToneSpectrum& spectrum (int m)
+    {
+        if (! cache.count (m)) cache[m] = Sector9Processor::toneSpectrum (m);       // about 30 ms, once per model
+        return cache[m];
+    }
+    void refresh()
+    {
+        if (machine() == shown) return;
+        shown = machine();
+        for (int i = 0; i < modelB.size(); ++i) modelB[i]->setToggleState (i == shown, juce::dontSendNotification);
+        repaint();
+    }
+    void timerCallback() override { if (isShowing()) refresh(); }
+    void visibilityChanged() override { if (isVisible()) refresh(); }
+    void resized() override
+    {
+        auto b = getLocalBounds();
+        list.setBounds (b.removeFromLeft (240)); b.removeFromLeft (10);
+        spec.setBounds (b.removeFromTop (262)); b.removeFromTop (10);
+        scope.setBounds (b);
+        auto c = list.content();
+        for (auto* m : modelB) m->setBounds (c.removeFromTop (40).reduced (0, 3));
+    }
+    void paint (juce::Graphics&) override {}
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        refresh();
+        const int m = juce::jlimit (0, (int) machines().size() - 1, shown);
+        const auto& ms = machines()[(size_t) m];
+        const auto& t = spectrum (m);
+        // the model's figures
+        auto box = spec.getBounds().reduced (14).withTrimmedTop (22);
+        lcdBox (g, box.toFloat());
+        auto rows = box.reduced (12, 8);
+        auto line = [&] (const juce::String& k, const juce::String& v, juce::Colour c = col::cyan)
+        {
+            auto r = rows.removeFromTop (23);
+            lcdText (g, k, r.removeFromLeft (170), col::dim, 19.0f);
+            lcdText (g, v, r, c, 19.0f);
+        };
+        lcdText (g, juce::String (ms.name).toUpperCase(), rows.removeFromTop (28), col::titleText, 24.0f);
+        line ("BITS", ms.bits > 0 ? juce::String (ms.bits) + " LINEAR, NO DITHER" : juce::String ("32-BIT FLOAT (NO REDUCTION)"));
+        line ("STORED AT", ms.rate > 0 ? juce::String (ms.rate / 1000.0, 2) + " KHZ  (NYQUIST " + juce::String (ms.rate / 2000.0, 2) + " KHZ)"
+                                       : juce::String ("THE FILE'S OWN RATE"));
+        line ("PLAYBACK", ms.interp == Interp::hold ? juce::String ("SAMPLE AND HOLD (NO INTERPOLATION)")
+                          : ms.interp == Interp::linear ? juce::String ("LINEAR INTERPOLATION") : juce::String ("CUBIC (4-POINT) INTERPOLATION"));
+        line ("OUTPUT FILTER", ms.outCutoffHz > 0 ? "LOW-PASS " + juce::String (ms.outCutoffHz / 1000.0, 1) + " KHZ" : juce::String ("OPEN"));
+        line ("VOICES", juce::String (ms.voices));
+        line ("CONFIRMED", juce::String (ms.status).toUpperCase(), col::amber);
+        line ("MEASURED", "EVERYTHING BUT THE TONE " + juce::String (t.otherDb, 1) + " DB", t.otherDb > -40.0f ? col::orange : col::cyan);
+
+        // spectrum, log frequency 20 Hz - 24 kHz, 0 to -140 dB
+        auto a = scope.getBounds().reduced (14).withTrimmedTop (22).withTrimmedBottom (34).withTrimmedLeft (30);
+        lcdBox (g, a.toFloat().expanded (4.0f));
+        const double lo = std::log (20.0), hi = std::log (24000.0);
+        auto xOf = [&] (double hz) { return (float) a.getX() + (float) a.getWidth() * (float) ((std::log (juce::jmax (20.0, hz)) - lo) / (hi - lo)); };
+        auto yOf = [&] (float db) { return (float) a.getY() + (float) a.getHeight() * juce::jlimit (0.0f, 1.0f, -db / 140.0f); };
+        g.setFont (Fonts::text (10.0f));
+        for (double hz : { 20.0, 100.0, 1000.0, 5000.0, 10000.0, 20000.0 })
+        {
+            g.setColour (col::lcdLine);
+            g.drawVerticalLine (juce::roundToInt (xOf (hz)), (float) a.getY(), (float) a.getBottom());
+            g.setColour (col::ink);
+            g.drawText (hz >= 1000.0 ? juce::String ((int) (hz / 1000)) + "K" : juce::String ((int) hz), juce::roundToInt (xOf (hz)) - 20, a.getBottom() + 6, 40, 12,
+                        juce::Justification::centred);
+        }
+        for (float db : { 0.0f, -40.0f, -80.0f, -120.0f })
+        {
+            g.setColour (col::lcdLine);
+            g.drawHorizontalLine (juce::roundToInt (yOf (db)), (float) a.getX(), (float) a.getRight());
+            g.setColour (col::ink);
+            g.drawText (juce::String ((int) db), a.getX() - 34, juce::roundToInt (yOf (db)) - 6, 28, 12, juce::Justification::centredRight);
+        }
+        if (ms.rate > 0)
+        {
+            const float x = xOf (ms.rate / 2.0);
+            g.setColour (col::amber.withAlpha (0.7f));
+            g.drawVerticalLine (juce::roundToInt (x), (float) a.getY(), (float) a.getBottom());
+            lcdText (g, "STORED NYQUIST", { juce::roundToInt (x) - 120, a.getY() + 4, 114, 16 }, col::amber, 15.0f, juce::Justification::centredRight);
+        }
+        // one point per pixel column: the loudest bin under it
+        const int tb = juce::roundToInt (t.toneHz / t.binHz);
+        juce::Path tone, rest;
+        for (int px = 0; px < a.getWidth(); ++px)
+        {
+            const double f0 = std::exp (lo + (hi - lo) * px / a.getWidth()), f1 = std::exp (lo + (hi - lo) * (px + 1) / a.getWidth());
+            int k0 = (int) (f0 / t.binHz), k1 = juce::jmax (k0, (int) (f1 / t.binHz));
+            k0 = juce::jlimit (1, (int) t.db.size() - 1, k0); k1 = juce::jlimit (1, (int) t.db.size() - 1, k1);
+            float db = -140.0f;
+            bool isTone = false;
+            for (int k = k0; k <= k1; ++k) { db = juce::jmax (db, t.db[(size_t) k]); isTone |= std::abs (k - tb) <= 6; }
+            const float x = (float) (a.getX() + px), y = yOf (db);
+            auto& p = isTone ? tone : rest;
+            p.addRectangle (x, y, 1.0f, (float) a.getBottom() - y);
+        }
+        g.setColour (col::orange.withAlpha (0.85f)); g.fillPath (rest);
+        g.setColour (col::green); g.fillPath (tone);
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.0f));
+        g.drawText ("GREEN = THE TONE (1498 HZ). ORANGE = EVERYTHING ELSE: ALIASING, IMAGES, QUANTISATION. MEASURED THROUGH THE ENGINE AT 48 KHZ.",
+                    scope.getBounds().reduced (14).removeFromBottom (14), juce::Justification::left);
+        if (const auto tag = learnTag (sh.proc, "machine"); tag.isNotEmpty())
+        { g.setColour (col::amber); g.setFont (Fonts::label (10.0f)); g.drawText ("MODEL - " + tag, list.getBounds().reduced (12).removeFromBottom (14), juce::Justification::left); }
+    }
+};
+
 struct PrefsPage : juce::Component, juce::ListBoxModel
 {
     Shared& sh;
@@ -2347,7 +2477,7 @@ struct Sector9Editor::Root : juce::Component
 {
     Shared& sh;
     juce::TextButton engineTab { "ENGINE" }, chopTab { "CHOP" }, printTab { "PRINT" }, outputsTab { "OUTPUTS" },
-                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" }, preampTab { "PREAMP" };
+                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" }, preampTab { "PREAMP" }, dacTab { "DAC" };
     EnginePage engine;
     LibraryPage library;
     ChopPage chop;
@@ -2356,18 +2486,19 @@ struct Sector9Editor::Root : juce::Component
     PrefsPage prefs;
     LayersPage layers;
     PreampPage preamp;
-    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS, 7 PREAMP (tabs shown in the canvas order)
+    DacPage dac;
+    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS, 7 PREAMP, 8 DAC (tabs shown in the canvas order)
     std::vector<std::pair<juce::TextButton*, juce::Component*>> pages() 
     {
         return { { &engineTab, &engine }, { &libraryTab, &library }, { &chopTab, &chop }, { &printTab, &printPage }, { &outputsTab, &outputs }, { &prefsTab, &prefs },
-                 { &layersTab, &layers }, { &preampTab, &preamp } };
+                 { &layersTab, &layers }, { &preampTab, &preamp }, { &dacTab, &dac } };
     }
     juce::String message = "DROP A DISK IMAGE ANYWHERE TO MOUNT IT";
     int lastMidi = 0;
     float midiLed = 0.0f;
     int page = 0;
 
-    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s), preamp (s)
+    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s), preamp (s), dac (s)
     {
         int i = 0;
         for (auto [tab, pageComp] : pages())
@@ -2409,7 +2540,7 @@ struct Sector9Editor::Root : juce::Component
         g.drawText ("SECTOR-9", bar.withTrimmedLeft (12).withWidth (160), juce::Justification::centredLeft);
         g.setColour (col::titleSub);
         g.setFont (Fonts::text (11.0f).withExtraKerningFactor (0.18f));
-        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS", "INPUT DRIVE PREAMP" };
+        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS", "INPUT DRIVE PREAMP", "VINTAGE DAC SETTINGS" };
         g.drawText (subtitles[page], bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
         auto led = [&] (int x, const char* label, juce::Colour c, bool on)
         {
@@ -2443,7 +2574,7 @@ struct Sector9Editor::Root : juce::Component
     {
         auto bar = titleBar();
         // canvas order; each tab as wide as its name
-        const std::vector<juce::TextButton*> order { &engineTab, &preampTab, &chopTab, &layersTab, &printTab, &libraryTab, &outputsTab, &prefsTab };
+        const std::vector<juce::TextButton*> order { &engineTab, &dacTab, &preampTab, &chopTab, &layersTab, &printTab, &libraryTab, &outputsTab, &prefsTab };
         auto width = [] (juce::TextButton* t) { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (Fonts::label (10.0f).withExtraKerningFactor (0.1f), t->getButtonText())) + 22; };
         int total = 0;
         for (auto* t : order) total += width (t) + 3;

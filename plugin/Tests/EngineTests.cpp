@@ -203,11 +203,14 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
     {
         auto set = [&] (const char* id, float v) { auto* q = p.params.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
         set ("drive", 12.0f); set ("clip", 2.0f);
-        e->showPage (7);
-        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
-        juce::FileOutputStream os (outDir.getChildFile ("preamp.png"));
-        os.setPosition (0); os.truncate();
-        juce::PNGImageFormat().writeImageToStream (img, os);
+        for (auto [page, file] : { std::pair { 7, "preamp.png" }, { 8, "dac.png" } })
+        {
+            e->showPage (page);
+            auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+            juce::FileOutputStream os (outDir.getChildFile (file));
+            os.setPosition (0); os.truncate();
+            juce::PNGImageFormat().writeImageToStream (img, os);
+        }
         set ("drive", 0.0f); set ("clip", 0.0f);
     }
     std::printf ("snapshots written to %s\n", outDir.getFullPathName().toRawUTF8());
@@ -1049,6 +1052,25 @@ int main (int argc, char** argv)
         check (flatTop (rh) > 0.3f && flatTop (rs) < flatTop (rh) && dc (rd) < 0.01,
                "a pad plays its shape: HARD flat-tops " + juce::String (juce::roundToInt (100.0f * flatTop (rh))) + "% of a driven sine (SOFT "
                  + juce::String (juce::roundToInt (100.0f * flatTop (rs))) + "%); DIODE's DC is blocked (" + juce::String (100.0 * dc (rd), 2) + "%)");
+    }
+
+    // 30. DAC page measurement: the tone lands at 1498 Hz on every machine; the clean model adds almost
+    //     nothing else, a 12-bit hold machine adds far more (aliasing and images of its 26 kHz storage).
+    {
+        const auto clean = Sector9Processor::toneSpectrum (machineIndex ("Clean 32F"));
+        const auto s950 = Sector9Processor::toneSpectrum (machineIndex ("Akai S950"));
+        auto peakHz = [] (const Sector9Processor::ToneSpectrum& t)
+        { return (double) std::distance (t.db.begin(), std::max_element (t.db.begin(), t.db.end())) * t.binHz; };
+        juce::String all;
+        bool ordered = true;
+        for (int m = 0; m < (int) machines().size(); ++m)
+        {
+            const auto t = Sector9Processor::toneSpectrum (m);
+            all << machines()[(size_t) m].name << " " << juce::String (t.otherDb, 1) << "  ";
+            ordered &= std::abs (peakHz (t) - t.toneHz) < 3 * t.binHz;
+        }
+        check (ordered && clean.otherDb < -70.0f && s950.otherDb > clean.otherDb + 20.0f,
+               "DAC spectrum: the tone peaks at " + juce::String (peakHz (clean), 0) + " Hz on every machine; everything else, dB: " + all);
     }
 
     // 25. MIDI learn: the next CC moved maps to the parameter and moves it at once, on its own channel only;
