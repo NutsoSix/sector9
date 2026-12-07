@@ -202,23 +202,33 @@ void Sector9Processor::setMidiMap (const juce::String& text)
 // their end, unlooped: the release layer's own envelope is not read.
 void Sector9Processor::startZones (const Keymap& km, int note, int vel, bool release, int voiceLimit, int keysPad)
 {
-    for (auto& z : km.zones)
+    for (size_t zi = 0; zi < km.zones.size(); ++zi)
+    {
+        const auto& z = km.zones[zi];
         if (z.onRelease == release && note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel)
             if (const auto* ps = pads[(size_t) z.slot].load())
             {
                 const int root = z.root >= 0 ? z.root : ps->rootNote;
-                if (auto* v = startNote (z.slot, note, vel / 127.0f,
-                                         std::pow (2.0, ((z.fixedPitch ? root : note) - root + z.tune) / 12.0),
-                                         voiceLimit, keysPad))
+                const double keys = z.fixedPitch ? 0.0 : (note - root) * z.keyTrack;     // key follow: S-7xx Pitch KF n/8
+                if (auto* v = startNote (z.slot, note, vel / 127.0f, std::pow (2.0, (keys + z.tune) / 12.0), voiceLimit, keysPad))
                 {
                     // A velocity fade is two straight lines through 50 % at fadeMid (64: about v / 127).
                     const float rise = vel <= z.fadeMid ? 0.5f * (float) vel / (float) z.fadeMid
                                                         : 0.5f + 0.5f * (float) (vel - z.fadeMid) / (float) (127 - z.fadeMid);
-                    v->zonePan = z.pan;
+                    // Pan per hit (S-7xx Rnd / Ky+ / Ky- / Alt; Owner's Manual Advanced 3-26: Ky+ puts A0 at L32,
+                    // C4 at 0, C7 at R32; straight lines between those points are our reading of the diagram)
+                    const float keyPan = note <= 60 ? (float) (note - 60) / 39.0f : (float) (note - 60) / 36.0f;
+                    float pan = z.pan;
+                    if (z.panMode == 1) pan = nextRandom();
+                    else if (z.panMode == 2) pan = juce::jlimit (-1.0f, 1.0f, keyPan);
+                    else if (z.panMode == 3) pan = juce::jlimit (-1.0f, 1.0f, -keyPan);
+                    else if (z.panMode == 4) { auto& side = altPan[zi % altPan.size()]; pan = side != 0 ? 1.0f : -1.0f; side ^= 1; }
+                    v->zonePan = pan;
                     v->playMode = release ? 4 : z.playMode;
                     v->zoneLevel = z.level * (z.velFade == 1 ? rise : z.velFade == 2 ? 1.0f - rise : 1.0f);
                 }
             }
+    }
 }
 
 void Sector9Processor::handleController (const juce::MidiMessage& msg)
@@ -1205,7 +1215,8 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
             setPad (at, std::move (src));
         }
         km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade, z.onRelease,
-                               juce::jlimit (1, 126, z.fadeMid), z.fixedPitch });
+                               juce::jlimit (1, 126, z.fadeMid), z.fixedPitch,
+                               z.keyTrack, z.panMode });
         km->hasRelease |= z.onRelease;
         zones.push_back (z);
         slots.push_back (at);
@@ -1238,7 +1249,8 @@ void Sector9Processor::rebuildKeymap()
     {
         const auto& z = liveZones[i];
         km->zones.push_back ({ zoneSlots[i], z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade,
-                               z.onRelease, juce::jlimit (1, 126, z.fadeMid), z.fixedPitch });
+                               z.onRelease, juce::jlimit (1, 126, z.fadeMid), z.fixedPitch,
+                               z.keyTrack, z.panMode });
         km->hasRelease |= z.onRelease;
     }
     keymap.store (km.get());

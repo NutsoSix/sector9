@@ -256,11 +256,13 @@ private:
     };
     std::array<PadMod, numPads> mods;
     juce::uint32 modSeed = 1234567u;                          // audio thread: per-note random values
+    std::array<juce::uint8, 1024> altPan {};                // per keymap zone: the side its next alternating hit takes
     float nextRandom() { modSeed = modSeed * 1664525u + 1013904223u; return (float) (modSeed >> 8) / 8388608.0f - 1.0f; }
     // Which zones a key and velocity play. Built on the message thread, swapped in whole.
     struct Keymap
     {
-        struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; float pan; int playMode; float level; int velFade; bool onRelease; int fadeMid; bool fixedPitch; };
+        struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; float pan; int playMode; float level; int velFade; bool onRelease; int fadeMid; bool fixedPitch;
+                   double keyTrack; int panMode; };
         std::vector<Z> zones;
         bool hasRelease = false;
     };

@@ -1602,6 +1602,47 @@ int main (int argc, char** argv)
                "FREE and BAR are saved in the MOD text; version 2's text reads as restarted by each hit");
     }
 
+    // 37. Roland S-7xx key follow and pan per hit (S-760 MIDI Implementation Table 4-1). DRM:Kit's soft
+    //     kick slot has Pitch KF 0/8: keys 35 and 36 play it at the same pitch; its hard slot (8/8) a semitone
+    //     apart. STR:Strings has pan 33 (Rnd): hits on one key land in different places.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:0") : nullptr;
+        const auto* str = img != nullptr ? img->findProgram ("P:1") : nullptr;
+        if (kit == nullptr || str == nullptr || ! p.loadProgram (*img, *kit, error)) check (false, "S-7xx key follow test: programs did not load " + error);
+        else
+        {
+            auto hz = [&] (int note, int vel)
+            {
+                const auto r = render (p, 48000.0, 9600, { { 0, juce::MidiMessage::noteOn (1, note, (juce::uint8) vel) },
+                                                           { 9599, juce::MidiMessage::allNotesOff (1) } });
+                return frequency (r, 200, 2600, 48000.0);
+            };
+            const double soft35 = hz (35, 50), soft36 = hz (36, 50), hard35 = hz (35, 120), hard36 = hz (36, 120);
+            check (soft35 > 0 && std::abs (soft36 / soft35 - 1.0) < 0.003 && std::abs (hard36 / hard35 - std::pow (2.0, 1.0 / 12.0)) < 0.003,
+                   "S-7xx Pitch KF: the 0/8 kick plays " + juce::String (soft35, 1) + " / " + juce::String (soft36, 1)
+                       + " Hz on keys 35 / 36 (fixed); the 8/8 slot moves a semitone (" + juce::String (hard36 / hard35, 4) + ")");
+            p.loadProgram (*img, *str, error);
+            juce::Array<float> places;
+            for (int k = 0; k < 6; ++k)
+            {
+                const auto r = render (p, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (1) } });
+                const float l = r.buses[0].getRMSLevel (0, 1000, 3000), rr = r.buses[0].getRMSLevel (1, 1000, 3000);
+                places.add ((rr - l) / juce::jmax (1e-6f, rr + l));
+            }
+            float lo = 1.0f, hi = -1.0f;
+            for (auto x : places) { lo = juce::jmin (lo, x); hi = juce::jmax (hi, x); }
+            check (hi - lo > 0.3f, "S-7xx pan 33 (Rnd): six hits on one key spread from " + juce::String (lo, 2) + " to " + juce::String (hi, 2) + " (L-R balance)");
+        }
+    }
+
     check (renderAllocs.load() == 0, "no heap allocation or free on the audio thread in any test render: " + juce::String (renderAllocs.load()));
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);

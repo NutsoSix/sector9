@@ -94,9 +94,24 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   453 of 598 names match their directory entries by position, the rest are renames), a u16 partial per key
   A0-C8 at +0x100 (1176 of 1178 partials it names share the patch's name prefix; drum patches land on the
   General MIDI keys), partials with four sample slots: index, pan (stereo pairs at -32 / +32, taken as
-  full left / right; the value 33 is not understood and plays centred), tune in semitones, velocity range.
-  Python and C++ build the same zones for all 598 patches. Not read: slot level, partial filter and
-  envelopes, performances; floppy patches (their layout is known from one template disk only).
+  full left / right), tune in semitones, velocity range.
+  The partial layout was then confirmed against Roland's S-760 MIDI Implementation (v1.00, Nov. 1993),
+  Table 4 / 4-1: its SysEx map sends each byte as two nibbles, so a SysEx offset / 2 is the byte on disk,
+  and every field read before sits where the table puts it. Every value of the documented fields on the
+  real CD (1139 partials) lies inside its documented range. Now also played, as documented: each slot's
+  Pitch KF (n/8 octave per octave; Owner's Manual Advanced 3-24/25: 8 normal, 0 "the sample sounds at the
+  pitch of the original key, no matter what key is played"; 3847 of the CD's 4315 zones are fixed pitch,
+  which SECTOR-9 used to transpose), fine tune (cents), and pan 33-38 per hit: Rnd (random), Ky+ / Ky-
+  (A0 at L32, C4 centre, C7 at R32; straight lines between those points are our reading of the diagram),
+  Alt (hard left / right in turn). LFO+ / LFO- pan plays centred. Read but not played, because neither
+  the MIDI Implementation nor the Owner's Manual gives their units (seconds, Hz, dB): sample and partial
+  levels, velocity fade widths, the filter (mode, cutoff, resonance, envelope), the amplifier envelope
+  (4 times, 3 levels) and the LFO. A patch that uses any of them says which in its note; on the Drumscapes
+  CD that is 399 of 598 patches, every one of them for the amplifier envelope (some also for levels,
+  fades or the filter).
+  The manuals stay outside the repo.
+  Python and C++ build the same zones (keys, velocities, key follow, pan mode, tune) for all 598 patches.
+  Not read: performances; floppy patches (their layout is known from one template disk only).
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
 only. No code was copied from them.

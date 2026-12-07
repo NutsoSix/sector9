@@ -783,12 +783,19 @@ public:
     // names match their directory entries by position (the rest are renamed). A patch's partial for each of
     // the 88 keys A0-C8 is a u16 at +0x100 (0xFFFF none): 1176 of 1178 partials it names share the patch's
     // name prefix, and drum patches land on the General MIDI keys (kick 35/36, snare 38/40, hats 42/44/46).
-    // A partial (128 bytes) has four 16-byte sample slots from +0x10: u16 sample index (0xFFFF empty), +4 pan
-    // (signed; stereo pairs sit at -32 / +32, so +/-32 is taken as full; 33, common on mono slots, is not
-    // understood and played centred), +5 tune (signed semitones), +7 / +9 velocity low / high (a kick's two
-    // layers split 1-124 / 125-127). Not read: slot level (+3: its curve is unknown), partial filter and
-    // envelopes, performances (multitimbral setups of patches). Floppies are not read: their patch layout is
-    // known only from one template disk.
+    // A partial is 128 bytes. Its layout is Roland's S-760 MIDI Implementation (v1.00, 1993) Table 4 / 4-1:
+    // the SysEx map sends each byte as two nibbles, so a SysEx offset / 2 is the byte here (the 32-nibble
+    // name = 16 bytes; total 00 02 00H = 256 nibbles = 128 bytes). Four 16-byte sample slots from +0x10:
+    // u16 sample (0xFFFF none), +2 Pitch KF (-16..+16 = n/8 octave per octave: 8 normal, 0 fixed, Owner's
+    // Manual Advanced 3-24/25), +3 level, +4 pan (-32..+32 = L32..R32; 33 Rnd, 34 Ky+, 35 Ky-, 36 LFO+,
+    // 37 LFO-, 38 Alt), +5 coarse tune (semitones), +6 fine tune (cents), +7 / +9 velocity low / high, +8 / +A
+    // fade widths. Then partial level +0x1E, TVF (mode +0x4B, cutoff +0x4C, resonance +0x4D, envelope
+    // levels +0x52-55, times +0x56-59), TVA envelope (levels +0x63-66, times +0x67-6A), LFO +0x70-78; every
+    // value on the Northstar CD lies in its documented range. Played: sample, key follow, pan (LFO pan plays
+    // centred: the LFO's rate units are not documented), coarse + fine tune, velocity range. Read but not
+    // played, because neither manual gives their units (seconds, Hz, dB): levels, fade widths, filter,
+    // envelopes, LFO; a patch that uses them says so in its note. Performances (multitimbral setups) are
+    // not read. Floppies are not read: their patch layout is known only from one template disk.
     void addPatches()
     {
         constexpr size_t patchDir = 1324, patchBlk = 2732, partialBlk = 3756;
@@ -802,15 +809,23 @@ public:
             p.id = "P:" + juce::String (pi);
             p.name = ascii (bytes, de, 16);
             p.folder = "Patches" + (p.name.containsChar (':') ? " / " + p.name.upToFirstOccurrenceOf (":", false, false) : juce::String());
+            std::set<juce::String> unplayed;
             for (int k = 0; k < 88;)
             {
                 const unsigned q = le16 (bytes, o + 0x100 + 2 * (size_t) k);
                 int e = k;
                 while (e + 1 < 88 && le16 (bytes, o + 0x100 + 2 * (size_t) (e + 1)) == q) ++e;
                 if (q < npart)
+                {
+                    const size_t po = partialBlk * block + q * 128;
+                    auto s8 = [&] (size_t at) { return (int) (signed char) bytes[po + at]; };
+                    if (s8 (0x4B) >= 0) unplayed.insert ("filter");
+                    if (bytes[po + 0x66] < 127 || bytes[po + 0x6A] != 10 || bytes[po + 0x67] != 0) unplayed.insert ("amp envelope");
+                    if (bytes[po + 0x1E] < 127) unplayed.insert ("partial level");
+                    if (s8 (0x78) != 0 || s8 (0x76) != 0 || s8 (0x77) != 0) unplayed.insert ("LFO");
                     for (int s = 0; s < 4; ++s)
                     {
-                        const size_t so = partialBlk * block + q * 128 + 16 + 16 * (size_t) s;
+                        const size_t so = po + 16 + 16 * (size_t) s;
                         const unsigned idx = le16 (bytes, so);
                         if (idx >= 0xFFFF) continue;
                         Zone z;
@@ -820,10 +835,22 @@ public:
                         z.hiVel = juce::jlimit (z.loVel, 127, (int) bytes[so + 9]);
                         const int pan = (signed char) bytes[so + 4];
                         z.pan = std::abs (pan) <= 32 ? pan / 32.0f : 0.0f;
-                        z.tune = (signed char) bytes[so + 5];
+                        z.panMode = pan == 33 ? 1 : pan == 34 ? 2 : pan == 35 ? 3 : pan == 38 ? 4 : 0;
+                        if (pan == 36 || pan == 37) unplayed.insert ("LFO pan");
+                        z.keyTrack = juce::jlimit (-16, 16, (int) (signed char) bytes[so + 2]) / 8.0;
+                        z.tune = (signed char) bytes[so + 5] + juce::jlimit (-50, 50, (int) (signed char) bytes[so + 6]) / 100.0;
+                        if (bytes[so + 3] < 127) unplayed.insert ("sample level");
+                        if (bytes[so + 8] != 0 || bytes[so + 10] != 0) unplayed.insert ("velocity fade");
                         if (find (z.sampleId) != nullptr) p.zones.push_back (z);
                     }
+                }
                 k = e + 1;
+            }
+            if (! unplayed.empty())
+            {
+                juce::StringArray u;
+                for (auto& s : unplayed) u.add (s);
+                p.note = "not played (units not documented): " + u.joinIntoString (", ");
             }
             if (! p.zones.empty()) programs.push_back (std::move (p));
         }

@@ -65,7 +65,9 @@ int main (int argc, char** argv)
                     const auto& w = (*want)[i];
                     same = z.sampleId.endsWith (w["id"].toString()) && z.loKey == (int) w["lo"] && z.hiKey == (int) w["hi"]
                         && z.onRelease == (bool) w["up"]
-                        && (! w.hasProperty ("vlo") || (z.loVel == (int) w["vlo"] && z.hiVel == (int) w["vhi"]));
+                        && (! w.hasProperty ("vlo") || (z.loVel == (int) w["vlo"] && z.hiVel == (int) w["vhi"]))
+                        && (! w.hasProperty ("kt") || (std::abs (z.keyTrack - (double) w["kt"]) < 1e-9 && z.panMode == (int) w["pm"]
+                                                       && std::abs (z.tune - (double) w["tune"]) < 1e-9));
                 }
                 check (same, key + " " + entry.name.toString() + ": zones agree with the Python reader (" + juce::String (want->size()) + " zones)");
                 ++zonesChecked;
@@ -191,8 +193,10 @@ int main (int argc, char** argv)
         const auto* kitP = r7 != nullptr ? r7->findProgram ("P:0") : nullptr;
         const auto* strP = r7 != nullptr ? r7->findProgram ("P:1") : nullptr;
         check (kitP != nullptr && strP != nullptr && kitP->name == "DRM:Kit" && kitP->folder == "Patches / DRM" && kitP->zones.size() == 4
-                 && kitP->zones[2].pan == -1.0f && kitP->zones[3].pan == 1.0f && strP->zones[0].pan == 0.0f && strP->zones[0].tune == 2.0,
-               "roland_cd.iso: S-7xx patches: stereo slots panned -32 / +32 play hard left / right; pan 33 plays centred; slot tune");
+                 && kitP->zones[2].pan == -1.0f && kitP->zones[3].pan == 1.0f && strP->zones[0].pan == 0.0f && strP->zones[0].tune == 2.0
+                 && strP->zones[0].panMode == 1 && kitP->zones[2].panMode == 0 && kitP->zones[0].keyTrack == 0.0 && kitP->zones[1].keyTrack == 1.0,
+               "roland_cd.iso: S-7xx patches: stereo slots panned -32 / +32 play hard left / right; pan 33 is random per hit; "
+               "slot tune; pitch key follow 0/8 (fixed) and 8/8");
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;
         check (patch != nullptr && patch->zones.size() == 2 && patch->zones[0].sampleId == "I11" && patch->zones[0].loKey == 12

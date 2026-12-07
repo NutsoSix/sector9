@@ -40,6 +40,9 @@ struct Zone
     bool onRelease = false;   // sounds on key-up, with the key's note-on velocity (Ensoniq key-up layers)
     int fadeMid = 64;         // velFade: the velocity where the fade is at 50% (Akai S900 crossfade)
     bool fixedPitch = false;  // every key plays at the root pitch (Akai S900 "transpose disable")
+    double keyTrack = 1.0;    // semitones per key away from the root (Roland S-7xx slot Pitch KF n/8: 0 = fixed)
+    int panMode = 0;          // 0 the pan above; per hit: 1 random, 2 key+ (A0 left, C4 centre, C7 right), 3 key-,
+                              // 4 alternate hard left / right (Roland S-7xx sample pan Rnd, Ky+, Ky-, Alt)
 };
 struct Program
 {

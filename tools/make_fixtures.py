@@ -48,13 +48,16 @@ def akai_manifest(path):
 # volumes 2156 (256 B), performances 2220 (512 B), patches 2732 (512 B), partials 3756 (128 B). Record sizes
 # and offsets below were measured on a real disc (Northstar "Drumscapes"): a patch's partial for each of
 # the 88 keys A0-C8 is a u16 at +0x100 (0xFFFF none); a partial has four 16-byte sample slots from +0x10:
-# u16 sample index (0xFFFF empty), +4 pan (signed, +/-32 full; stereo pairs sit at -32 / +32), +5 tune
-# (signed semitones), +7 / +9 velocity low / high.
+# u16 sample index (0xFFFF empty), +2 pitch key follow (n/8: 8 normal, 0 fixed), +4 pan (signed, +/-32 full;
+# 33 random, 34 key+, 35 key-, 36 / 37 LFO, 38 alternate), +5 tune (signed semitones), +6 fine (cents),
+# +7 / +9 velocity low / high. These match Roland's S-760 MIDI Implementation, Table 4-1 (byte = SysEx
+# nibble offset / 2).
 S7_PATCH_DIR, S7_PARTIAL_DIR, S7_PATCH, S7_PARTIAL = 1324, 1388, 2732, 3756
 
 
 def roland7_add_patches(img, patches, partials):
-    """patches: [(name, {midi key: partial})]; partials: [(name, [(sample, pan, tune, vlo, vhi)])]."""
+    """patches: [(name, {midi key: partial})]; partials: [(name, [(sample, pan, tune, vlo, vhi[, kf])])],
+    kf = pitch key follow in eighths (8 = normal, the default)."""
     B = 512
     struct.pack_into('<HH', img, 0x118, len(patches), len(partials))
     for kind, items, dirb, prmb, size, tag in (('patch', patches, S7_PATCH_DIR, S7_PATCH, 512, 0x42),
@@ -68,10 +71,13 @@ def roland7_add_patches(img, patches, partials):
             if kind == 'patch':
                 for key, q in body.items(): struct.pack_into('<H', img, o + 0x100 + 2 * (key - 21), q)
             else:
-                for s, (idx, pan, tune, vlo, vhi) in enumerate(body):
+                for s, slot in enumerate(body):
+                    idx, pan, tune, vlo, vhi = slot[:5]
+                    kf = slot[5] if len(slot) > 5 else 8
                     so = o + 16 + 16 * s
                     struct.pack_into('<H', img, so, idx)
-                    img[so + 4] = pan & 0xFF; img[so + 5] = tune & 0xFF; img[so + 7] = vlo; img[so + 9] = vhi
+                    img[so + 2] = kf & 0xFF; img[so + 4] = pan & 0xFF; img[so + 5] = tune & 0xFF; img[so + 6] = 0
+                    img[so + 7] = vlo; img[so + 9] = vhi
 
 
 def roland7_patch_zones(path):
@@ -93,7 +99,12 @@ def roland7_patch_zones(path):
                     idx = u16(so)
                     if idx >= nsamp: continue
                     vlo = max(1, min(127, d[so + 7])); vhi = max(vlo, min(127, d[so + 9]))
-                    zones.append({'id': '%04d' % idx, 'lo': 21 + k, 'hi': 21 + e, 'up': False, 'vlo': vlo, 'vhi': vhi})
+                    s8 = lambda b: b - 256 if b > 127 else b
+                    pan = s8(d[so + 4])
+                    zones.append({'id': '%04d' % idx, 'lo': 21 + k, 'hi': 21 + e, 'up': False, 'vlo': vlo, 'vhi': vhi,
+                                  'kt': max(-16, min(16, s8(d[so + 2]))) / 8,
+                                  'pm': {33: 1, 34: 2, 35: 3, 38: 4}.get(pan, 0),
+                                  'tune': s8(d[so + 5]) + max(-50, min(50, s8(d[so + 6]))) / 100})
             k = e + 1
         if zones: out['P:%d' % p] = zones
     return out
@@ -301,11 +312,12 @@ def build(out, efe_dir=None, real_dir=None):
                          ('PAD:Wide Pad\x7fL', 12000, (4000, 11990), 0, 3, 60, 0, True),
                          ('PAD:Wide Pad\x7fR', 12000, (4000, 11990), 0, 3, 60, 0, False),
                          ('KIK:TV Kik 2', 3000, (0, 2999), 2, 0, 60, 0, False)])
-    # Patches: DRM:Kit plays KIK:TV Kik 2 soft and STR:Vln (an octave down) hard on 35-36, the PAD pair
-    # panned hard left / right on 38; STR:Strings spans A0-C8 with a tune of +2 and pan 33 (unknown: centre).
+    # Patches: DRM:Kit plays KIK:TV Kik 2 soft (pitch key follow off: the same pitch on 35 and 36) and
+    # STR:Vln (an octave down) hard on 35-36, the PAD pair panned hard left / right on 38; STR:Strings spans
+    # A0-C8 with a tune of +2 and pan 33 (random per hit).
     cd = bytearray(cd)
     roland7_add_patches(cd, [('DRM:Kit', {35: 0, 36: 0, 38: 1}), ('STR:Strings', {k: 2 for k in range(21, 109)})],
-                        [('DRM:Kick', [(3, 0, 0, 1, 100), (0, 0, -12, 101, 127)]),
+                        [('DRM:Kick', [(3, 0, 0, 1, 100, 0), (0, 0, -12, 101, 127)]),
                          ('PAD:Wide', [(1, -32, 0, 0, 127), (2, 32, 0, 0, 127)]),
                          ('STR:Vln', [(0, 33, 2, 0, 127)])])
     open(os.path.join(out, 'roland_cd.iso'), 'wb').write(cd)
