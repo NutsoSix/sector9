@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""SECTOR-9 Akai disk reader: list and export S1000/S3000 floppy, hard disk and CD-ROM images.
+"""SECTOR-9 Akai disk reader: list and export S900/S950 floppies and S1000/S3000 floppy, hard disk and
+CD-ROM images.
 
 Read-only. Layout follows the structures documented in akaiutil (K. M. Indlekofer, GPL-2.0),
 cross-checked against samplerdisc's notes (MIT), which were measured on 44 real Akai CD-ROMs.
@@ -99,7 +100,7 @@ class AkaiImage:
         self.kind = 'floppy, %s density' % ('high' if nblk == FLH_BLOCKS else 'low')
         fat = [u16(d, 0x600 + 2 * i) for i in range(nblk)]
         lbl = 0x600 + 2 * nblk
-        vname = akai_name(d[lbl:lbl + 12]) or 'VOLUME 001'
+        vname = (akai_name(d[lbl:lbl + 12]) if any(d[lbl:lbl + 12]) else '') or 'VOLUME 001'   # S900: no label
         osver = u16(d, lbl + 14)
         if d[16] == 0xFF:            # first entry's type 0xFF flags an S3000 floppy
             dstart = 5 if nblk == FLH_BLOCKS else 4
@@ -108,7 +109,7 @@ class AkaiImage:
         else:
             entries, vtype, count = d, ('S900' if osver == 0 else 'S1000'), 64
         p = Partition('A', 0, FL_BLOCK, fat)
-        p.volumes.append(Volume(vname, vtype, self._entries(entries, count)))
+        p.volumes.append(Volume(vname, vtype, self._entries(entries, count, s900=vtype == 'S900')))
         self.partitions.append(p)
 
     # ---------- hard disk / CD-ROM ----------
@@ -168,7 +169,7 @@ class AkaiImage:
         o = (p.start + n) * p.block
         return self.data[o:o + p.block]
 
-    def _entries(self, raw, count, strict=False):
+    def _entries(self, raw, count, strict=False, s900=False):
         out = []
         for i in range(count):
             e = raw[i * DIR_ENTRY:(i + 1) * DIR_ENTRY]
@@ -176,7 +177,8 @@ class AkaiImage:
             if e[16] in (0x00, 0xFF): continue                    # deleted or empty
             if strict and (e[16] & 0x7F) not in VALID_TYPES: break  # past the directory's end
             if strict and (u24(e, 17) == 0 or u16(e, 20) == 0): continue
-            out.append(AkaiFile(akai_name(e[:12]), e[16], u24(e, 17), u16(e, 20), u16(e, 22)))
+            nm = s900_name(e[:10]) if s900 else akai_name(e[:12])
+            out.append(AkaiFile(nm, e[16], u24(e, 17), u16(e, 20), u16(e, 22)))
         return out
 
     def read_file(self, p, f):
@@ -188,7 +190,7 @@ class AkaiImage:
             seen.add(blk)
             out += self._blk(p, blk)
             nxt = p.fat[blk]
-            if nxt in (FAT_FILE_END, FAT_FREE, FAT_SYS): break
+            if nxt in (FAT_FILE_END, FAT_FREE, FAT_SYS, FAT_END_S3000_DIR): break   # 0x8000 also ends S900 files
             blk = nxt
         if len(out) < f.size:
             raise ValueError(f'{f.fullname}: chain ends after {len(out)} of {f.size} bytes')
@@ -218,6 +220,8 @@ class Sample:
     loops: list      # (start, end_inclusive, length, time_ms)
     pcm: bytes       # 16-bit signed little-endian mono
     note: str = ''
+    alternate: bool = False   # S900 'A' loop: back and forth
+    reverse: bool = False     # S900 'R': plays backwards
 
     @property
     def held(self):  # dwell 9999 = loop while the key is held; timed dwells can't go in a WAV loop
@@ -247,6 +251,95 @@ def parse_sample(raw, ftype, entry_name=None):
             loops.append((at - ln, min(at, frames - 1), ln, t))
     pcm = raw[hdr:hdr + 2 * frames]
     return Sample(name, raw[2], rate, len(pcm) // 2, u32(raw, 30), u32(raw, 34), loops, pcm, note)
+
+
+def s900_name(raw):
+    """S900 names: plain ASCII, 10 characters, zero-padded (akaiutil: akai2ascii900)."""
+    out = []
+    for c in raw:
+        if c == 0: break
+        ch = chr(c)
+        out.append(ch if ch.isalnum() and c < 128 or ch in ' #+-.' else '.')
+    return ''.join(out).rstrip()
+
+
+S900_HDR = 60
+
+
+def s900_unpack(data, n):
+    """Non-compressed S900 data (akaiutil): n 12-bit words in two halves of (n + 1) // 2. Bytes 0..2h-1
+    hold the first half (high byte, then the top nibble of the low byte); bytes 2h..3h-1 the second
+    half's high bytes, its low nibbles in the bottom of the first half's low bytes."""
+    h = (n + 1) // 2
+    out = []
+    for i in range(h): out.append((data[2 * i + 1] << 8) | (data[2 * i] & 0xF0))
+    for i in range(h): out.append((data[2 * h + i] << 8) | ((data[2 * i] << 4) & 0xF0))
+    return struct.pack('<%dH' % n, *out[:n])
+
+
+def s900_decompress(data, n):
+    """Compressed S900 data (akaiutil): a 4-bit code, MSB first. Codes 0-3 repeat the current increment
+    for 10 (code 0) or `code` samples; codes 4-15 carry 10 updates of 16 - code bits each, after 10 sign
+    bits. The increment is added to the value each sample; the value's low 12 bits are the sample."""
+    bits, total = data, len(data) * 8
+    def get(pos, k):
+        v = 0
+        for i in range(k):
+            p = pos + i
+            v = (v << 1) | ((bits[p >> 3] >> (7 - (p & 7))) & 1)
+        return v
+    out, val, inc, pos = [], 0, 0, 0
+    while len(out) < n and total - pos >= 4:
+        code = get(pos, 4); pos += 4
+        if code < 4:
+            for _ in range(10 if code == 0 else code):
+                if len(out) >= n: break
+                val = (val + inc) & 0xFFFF; out.append((val << 4) & 0xFFF0)
+        else:
+            k = 16 - code
+            if total - pos < 10 * (1 + k): break
+            for i in range(10):
+                if len(out) >= n: break
+                d = get(pos + 10 + i * k, k)
+                inc = (inc - d if get(pos + i, 1) else inc + d) & 0xFFFF
+                val = (val + inc) & 0xFFFF; out.append((val << 4) & 0xFFF0)
+            pos += 10 * (1 + k)
+    out += [0] * (n - len(out))
+    return struct.pack('<%dH' % n, *out)
+
+
+def parse_sample900(raw, compressed, entry_name=None):
+    """S900/S950 sample (akaiutil_file.h): 60-byte header. 10 name, 16 sample count (u32), 20 rate (u16),
+    22 pitch in 1/16 semitones (960 = C3 = MIDI 60), 26 play mode 'O' one-shot / 'L' loop / 'A' alternate,
+    28 end marker, 32 start marker, 36 loop length (the loop runs back from the end marker), 43 'N' or 'R'
+    reverse. Then the data, packed or compressed (the directory entry's osver field is non-zero)."""
+    if len(raw) < S900_HDR: raise ValueError('too short for an S900 sample header')
+    frames, rate = u32(raw, 16), u16(raw, 20)
+    if not 4000 <= rate <= 50000: raise ValueError(f'unusable sample rate {rate} Hz in header')
+    if not 0 < frames <= 0x800000: raise ValueError(f'unusable sample count {frames}')
+    data = raw[S900_HDR:]
+    if compressed:
+        pcm = s900_decompress(data, frames)
+    else:
+        if len(data) < 3 * ((frames + 1) // 2):
+            raise ValueError('header says %d samples, file holds fewer: data belongs to another file' % frames)
+        pcm = s900_unpack(data, frames)
+    name = s900_name(raw[:10])
+    note = '' if entry_name is None or name == entry_name else f'header names it {name}'
+    end, llen, mode = u32(raw, 28), u32(raw, 36), raw[26]
+    loops = []
+    if mode in (ord('L'), ord('A')) and 1 < llen <= end <= frames:
+        loops.append((end - llen, end - 1, llen, 9999))
+    root = (u16(raw, 22) + 8) // 16
+    return Sample(name, root, rate, frames, u32(raw, 32), end, loops, pcm, note,
+                  alternate=mode == ord('A'), reverse=raw[43] == ord('R'))
+
+
+def read_sample(img, p, f):
+    """Any Akai sample file: S900 ('S') or S1000/S3000 ('s')."""
+    raw = img.read_file(p, f)
+    if f.type == ord('S'): return parse_sample900(raw, f.osver != 0, f.name)
+    return parse_sample(raw, f.type, f.name)
 
 
 def parse_program(raw, ftype):
@@ -296,8 +389,8 @@ def cmd_ls(img):
 def cmd_info(img, path):
     p, v, f = img.find(path)
     raw = img.read_file(p, f)
-    if f.ext in ('S', 'S3'):
-        s = parse_sample(raw, f.type)
+    if f.ext in ('S', 'S3', 'S9'):
+        s = parse_sample900(raw, f.osver != 0) if f.ext == 'S9' else parse_sample(raw, f.type)
         print(f'{s.name}  {s.rate} Hz  16-bit mono  {s.frames:,} frames ({s.frames / s.rate:.2f} s)')
         print(f'root {note_name(s.root)} (MIDI {s.root})  start {s.start}  end {s.end}')
         for i, (a, b, ln, t) in enumerate(s.loops, 1):
@@ -319,9 +412,9 @@ def cmd_export(img, outdir, vol=None):
             if vol and v.name != vol.upper(): continue
             d = os.path.join(outdir, p.letter, v.name.replace(' ', '_'))
             for f in v.files:
-                if f.ext not in ('S', 'S3'): continue
+                if f.ext not in ('S', 'S3', 'S9'): continue
                 try:
-                    s = parse_sample(img.read_file(p, f), f.type, f.name)
+                    s = read_sample(img, p, f)
                 except ValueError as e:
                     print('skip', f.fullname, '-', e); continue
                 os.makedirs(d, exist_ok=True)

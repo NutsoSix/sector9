@@ -55,6 +55,71 @@ def build_floppy(path, files):
     img[lbl:lbl + 12] = an('DRUMS 1'); struct.pack_into('<H', img, lbl + 14, 0x0428)
     open(path, 'wb').write(img)
 
+# ---------- S900 / S950 (akaiutil_file.h) ----------
+def s900_words(frames, freq=9.0):
+    """12-bit test signal, as the 16-bit words the reader returns (low nibble zero)."""
+    return [(int(1500 * math.sin(i / freq)) & 0xFFF) << 4 for i in range(frames)]
+
+def s900_pack(words):
+    n = len(words); h = (n + 1) // 2; w = words + [0] * (2 * h - n)
+    out = bytearray(3 * h)
+    for i in range(h):
+        out[2 * i + 1] = w[i] >> 8
+        out[2 * i] = (w[i] & 0xF0) | ((w[h + i] >> 4) & 0x0F)
+        out[2 * h + i] = w[h + i] >> 8
+    return bytes(out)
+
+def s900_compress(words):
+    """Groups of 10: code 16 - k, 10 sign bits, then 10 k-bit increment changes (k as small as fits);
+    code 0 when the increment stays put. An encoder written from the format description only."""
+    bits = []
+    put = lambda v, k: bits.extend((v >> (k - 1 - i)) & 1 for i in range(k))
+    vals = [(w >> 4) & 0xFFF for w in words]
+    val, inc = 0, 0
+    for g in range(0, len(vals), 10):
+        grp = vals[g:g + 10] + [vals[-1]] * (10 - len(vals[g:g + 10]))
+        ds, v, c = [], val, inc
+        for x in grp:
+            step = ((x - v + 2048) % 4096) - 2048       # wanted change of value, -2048..2047
+            d = step - c
+            ds.append(d); c = step; v = x
+        if all(d == 0 for d in ds):
+            put(0, 4)
+        else:
+            k = max(1, max(abs(d) for d in ds).bit_length())
+            put(16 - k, 4)
+            for d in ds: put(1 if d < 0 else 0, 1)
+            for d in ds: put(abs(d), k)
+        val, inc = v, c
+    bits += [0] * (-len(bits) % 8)
+    return bytes(sum(b << (7 - i) for i, b in enumerate(bits[j:j + 8])) for j in range(0, len(bits), 8))
+
+def sample900_file(name, rate, words, mode='O', end=None, llen=0, reverse=False, compressed=False, pitch=60 * 16):
+    h = bytearray(60)
+    h[0:10] = name.encode().ljust(10, b'\0')[:10]
+    struct.pack_into('<IHH', h, 16, len(words), rate, pitch)
+    h[26] = ord(mode)
+    struct.pack_into('<III', h, 28, len(words) if end is None else end, 0, llen)
+    h[43] = ord('R' if reverse else 'N')
+    return bytes(h) + (s900_compress(words) if compressed else s900_pack(words))
+
+def build_floppy900(path, files):
+    """S900 floppy (800 KB): 64 entries at 0 (ASCII names, 10 characters), FAT at 0x600, no label, OS
+    version 0. A compressed file's entry carries its uncompressed size in 1 KB blocks (akaiutil)."""
+    img = bytearray(ar.FLL_BLOCKS * ar.FL_BLOCK); fat = [0] * ar.FLL_BLOCKS
+    blk, ents = 4, b''
+    for name, ftype, data, osver in files:
+        n = -(-len(data) // ar.FL_BLOCK)
+        for i in range(n):
+            o = (blk + i) * ar.FL_BLOCK
+            img[o:o + ar.FL_BLOCK] = data[i * ar.FL_BLOCK:(i + 1) * ar.FL_BLOCK].ljust(ar.FL_BLOCK, b'\0')
+            fat[blk + i] = blk + i + 1 if i < n - 1 else 0x8000
+        ents += name.encode().ljust(12, b'\0')[:12] + bytes(4) + bytes([ftype]) + len(data).to_bytes(3, 'little') + blk.to_bytes(2, 'little') + osver.to_bytes(2, 'little')
+        blk += n
+    img[0:len(ents)] = ents
+    for i, v in enumerate(fat): struct.pack_into('<H', img, 0x600 + 2 * i, v)
+    open(path, 'wb').write(img)
+
 def build_hd(path, parts, table=True, drop=()):
     """parts: list of (size_blocks, [(volname, voltype, files)]). drop: partition indexes left blank."""
     img = bytearray(sum(p[0] for p in parts) * ar.HD_BLOCK); base = 0
@@ -163,6 +228,25 @@ def run():
     # 4. not an Akai image
     junk = os.path.join(tmp, 'junk.img'); open(junk, 'wb').write(os.urandom(3 * 8192 * 4))
     try: ar.AkaiImage(junk); check(False, 'junk rejected')
+    except ValueError: check(True, '')
+
+    # 5. S900 floppy: a packed looped sample (odd length), a compressed alternate-loop reversed one
+    w1, w2 = s900_words(4001), s900_words(6000, 23.0)
+    fp = os.path.join(tmp, 's900.img')
+    build_floppy900(fp, [('FLUTE C3', ord('S'), sample900_file('FLUTE C3', 30000, w1, 'L', end=4000, llen=1500, pitch=62 * 16 + 3), 0),
+                         ('ZAP', ord('S'), sample900_file('ZAP', 15000, w2, 'A', end=6000, llen=2000, reverse=True, compressed=True), 18)])
+    img = ar.AkaiImage(fp)
+    v = img.partitions[0].volumes[0]
+    check(v.type == 'S900' and [f.fullname for f in v.files] == ['FLUTE C3.S9', 'ZAP.S9'], f'S900 volume and ASCII names {v.type} {[f.fullname for f in v.files]}')
+    s1 = ar.read_sample(img, img.partitions[0], v.files[0])
+    check(s1.rate == 30000 and s1.root == 62 and s1.frames == 4001 and list(struct.unpack('<4001H', s1.pcm)) == w1,
+          'S900 packed: rate, pitch (1/16 semitones, rounded), all 4001 12-bit words')
+    check(s1.loops == [(2500, 3999, 1500, 9999)] and not s1.alternate, f'S900 loop runs back from the end marker {s1.loops}')
+    s2 = ar.read_sample(img, img.partitions[0], v.files[1])
+    check(s2.frames == 6000 and list(struct.unpack('<6000H', s2.pcm)) == w2, 'S900 compressed: every word back')
+    check(s2.alternate and s2.reverse and s2.loops[0][:2] == (4000, 5999), 'S900 alternate loop and reverse flags')
+    check(len(s900_compress(w2)) < len(s900_pack(w2)), 'the compressed form is smaller than the packed one')
+    try: ar.parse_sample900(sample900_file('SHORT', 30000, w1)[:500], False); check(False, 'truncated S900 refused')
     except ValueError: check(True, '')
     print(f'{ok} checks passed')
 

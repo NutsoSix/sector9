@@ -181,7 +181,7 @@ private:
     // Which zones a key and velocity play. Built on the message thread, swapped in whole.
     struct Keymap
     {
-        struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; float pan; int playMode; float level; int velFade; bool onRelease; };
+        struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; float pan; int playMode; float level; int velFade; bool onRelease; int fadeMid; bool fixedPitch; };
         std::vector<Z> zones;
         bool hasRelease = false;
     };

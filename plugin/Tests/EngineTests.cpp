@@ -891,6 +891,15 @@ int main (int argc, char** argv)
             const auto r = play ({ rel }, { { 0, vel (100) }, { 4800, juce::MidiMessage::noteOff (1, 48) } }, 9600);
             check (peak (r, 0, 4800) < 1e-6f && peak (r, 5800, 9600) > 0.3f * single,
                    "a key-up zone is silent while the key is held and sounds when it is let go");
+            disk::Zone mid = base; mid.velFade = 1; mid.fadeMid = 80;
+            const float at80 = peak (play ({ mid }, { { 0, vel (80) } }, 4800), 1000, 4800);
+            check (std::abs (at80 / hard - 0.5f) < 0.02f, "S900 crossfade: 50 % at its set velocity (80): " + juce::String (at80 / hard, 3));
+            disk::Zone fixed = base; fixed.fixedPitch = true;
+            const auto lowKey = play ({ fixed }, { { 0, juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100) } }, 9600);
+            const auto highKey = play ({ fixed }, { { 0, juce::MidiMessage::noteOn (1, 59, (juce::uint8) 100) } }, 9600);
+            const double f1 = frequency (lowKey, 1000, 4800, 48000.0), f2 = frequency (highKey, 1000, 4800, 48000.0);
+            check (std::abs (f1 - f2) < 0.5 && f1 > 900.0, "S900 transpose off: C3 and B3 play the same pitch: "
+                     + juce::String (f1, 1) + " / " + juce::String (f2, 1) + " Hz");
         }
     }
 

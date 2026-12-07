@@ -38,6 +38,8 @@ struct Zone
     float level = 1.0f;       // gain (Roland Unison: two voices at -3 dB each)
     int velFade = 0;          // 0 none; 1 rises with velocity (v / 127); 2 falls (1 - v / 127): Roland X-Fade
     bool onRelease = false;   // sounds on key-up, with the key's note-on velocity (Ensoniq key-up layers)
+    int fadeMid = 64;         // velFade: the velocity where the fade is at 50% (Akai S900 crossfade)
+    bool fixedPitch = false;  // every key plays at the root pitch (Akai S900 "transpose disable")
 };
 struct Program
 {

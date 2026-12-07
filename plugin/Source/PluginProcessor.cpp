@@ -171,14 +171,20 @@ void Sector9Processor::startZones (const Keymap& km, int note, int vel, bool rel
     for (auto& z : km.zones)
         if (z.onRelease == release && note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel)
             if (const auto* ps = pads[(size_t) z.slot].load())
+            {
+                const int root = z.root >= 0 ? z.root : ps->rootNote;
                 if (auto* v = startNote (z.slot, note, vel / 127.0f,
-                                         std::pow (2.0, (note - (z.root >= 0 ? z.root : ps->rootNote) + z.tune) / 12.0),
+                                         std::pow (2.0, ((z.fixedPitch ? root : note) - root + z.tune) / 12.0),
                                          voiceLimit, keysPad))
                 {
+                    // A velocity fade is two straight lines through 50 % at fadeMid (64: about v / 127).
+                    const float rise = vel <= z.fadeMid ? 0.5f * (float) vel / (float) z.fadeMid
+                                                        : 0.5f + 0.5f * (float) (vel - z.fadeMid) / (float) (127 - z.fadeMid);
                     v->zonePan = z.pan;
                     v->playMode = release ? 4 : z.playMode;
-                    v->zoneLevel = z.level * (z.velFade == 1 ? vel / 127.0f : z.velFade == 2 ? 1.0f - vel / 127.0f : 1.0f);
+                    v->zoneLevel = z.level * (z.velFade == 1 ? rise : z.velFade == 2 ? 1.0f - rise : 1.0f);
                 }
+            }
 }
 
 void Sector9Processor::handleController (const juce::MidiMessage& msg)
@@ -832,7 +838,8 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
             at = slot++;
             setPad (at, std::move (src));
         }
-        km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade, z.onRelease });
+        km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade, z.onRelease,
+                               juce::jlimit (1, 126, z.fadeMid), z.fixedPitch });
         km->hasRelease |= z.onRelease;
     }
     for (int p = slot; p < slotCount; ++p) if (! sources[(size_t) p].empty()) setPad (p, {});

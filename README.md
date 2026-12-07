@@ -14,7 +14,7 @@ models of the original converters.
 ## Disk readers
 
 ```
-python tools/akai_reader.py ls disk.img                 # Akai S1000/S3000 floppy, hard disk, CD-ROM
+python tools/akai_reader.py ls disk.img                 # Akai S900/S950 floppy; S1000/S3000 floppy, hard disk, CD-ROM
 python tools/akai_reader.py export disk.img out/        # every sample -> WAV with loops
 python tools/ensoniq_reader.py ls disk.img              # Ensoniq EPS / EPS-16+ / ASR-10
 python tools/ensoniq_reader.py extract disk.img out/    # every file -> .efe
@@ -55,7 +55,16 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   real WORK STATION floppy every zone names a sample on the disk, splits are contiguous, the drum kit sits
   on the General MIDI keys with playback mode "to end", SLAP BASS splits by velocity at 93, and every L/R
   pair is panned -50/+50. Not read: loudness and filter offsets (no source gives their scale), envelopes,
-  crossfades. S900 programs are not read.
+  crossfades.
+- Akai S900 / S950 floppies (label OS version 0): ASCII names; 60-byte sample headers (rate, pitch in
+  1/16 semitones, one-shot / loop / alternating, end point, loop length, reverse) and both data formats,
+  packed 12-bit and compressed, from akaiutil; Akai's own S900 SysEx specification (archive.org) gives
+  the same fields. The loop is taken to run back from the end point (akaiutil's convention; the spec does
+  not say). Programs: key range, velocity switch (soft / loud sample), tune (1/16 semitone), loudness
+  (0.375 dB steps), one-shot trigger, transpose off (every key at the root pitch), velocity crossfade
+  (played as straight lines through its 50 % point: the curve is not documented). Not read: filter,
+  envelopes, positional crossfade. No real S900 disk was found to test against: synthetic images only,
+  with the encoders written separately from the decoders; S900 hard disks are not read.
 - Ensoniq instruments, by their patch settings (EPS External Command Specification, MKB2, 7.1-7.2):
   patch 0 (no patch button held) is the program; patches 1-3, when they select other layers, are offered
   too, as "NAME [P1]" etc. A patch plays its layers that sound on key-down (word 21); each layer adds its
@@ -87,7 +96,7 @@ only. No code was copied from them.
 
 JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standalone; AU on macOS.
 
-- **Reads disks directly**: Akai S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.bin/.efe), Roland S-7xx and
+- **Reads disks directly**: Akai S900/S950 floppies and S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.bin/.efe), Roland S-7xx and
   Roland S-50/S-550/S-330/W-30, and HFE floppy captures of any of the floppy formats. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
 - **ENGINE page** (design/Main.dc.html): disk browser, loop view, machine (DAC) picker, drive /
   release / output, Pads or Keys mode, 16 pads. Drag a sample from the browser or library onto a

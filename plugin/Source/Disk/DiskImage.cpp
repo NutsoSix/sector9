@@ -47,7 +47,7 @@ public:
     static constexpr unsigned fatFree = 0, fatSys = 0x4000, fatS3Dir = 0x8000, fatEnd = 0xC000;
     static constexpr size_t offVols = 2 + 98 * 2 + 4, offFat = offVols + 100 * 16, offTable = 0x4500;
 
-    struct File { juce::String name; int type; unsigned size, start; };
+    struct File { juce::String name; int type; unsigned size, start, osver = 0; };   // S900: osver != 0 = compressed
     struct Part { char letter; size_t start, block; std::vector<unsigned> fat; };
     struct Rec { int part; File file; };
 
@@ -66,6 +66,20 @@ public:
             const int c = b[o + i];
             s += c <= 9 ? (juce::juce_wchar) ('0' + c) : c == 10 ? (juce::juce_wchar) ' '
                : c <= 36 ? (juce::juce_wchar) ('A' + c - 11) : (juce::juce_wchar) (c == 37 ? '#' : c == 38 ? '+' : c == 39 ? '-' : '.');
+        }
+        return s.trimEnd();
+    }
+
+    // S900 names: plain ASCII, 10 characters, zero-padded (akaiutil: akai2ascii900).
+    static juce::String name900 (const Bytes& b, size_t o)
+    {
+        juce::String s;
+        for (size_t i = 0; i < 10; ++i)
+        {
+            const int c = b[o + i];
+            if (c == 0) break;
+            s += (juce::CharacterFunctions::isLetterOrDigit ((juce::juce_wchar) c) && c < 128) || c == ' ' || c == '#' || c == '+' || c == '-' || c == '.'
+                     ? (juce::juce_wchar) c : (juce::juce_wchar) '.';
         }
         return s.trimEnd();
     }
@@ -147,7 +161,7 @@ public:
     }
 
     // Directory entries from `src` (the image, or a joined two-block S3000 directory).
-    static std::vector<File> entries (const Bytes& src, size_t o, int count, bool strict)
+    static std::vector<File> entries (const Bytes& src, size_t o, int count, bool strict, bool s900 = false)
     {
         static const std::set<int> valid { 'p', 's', 'd', 'x', 'm', 'q', 't', 'h', 'S', 'P' };
         std::vector<File> out;
@@ -159,7 +173,7 @@ public:
             if (t == 0x00 || t == 0xFF) continue;
             if (strict && valid.count (t & 0x7F) == 0) break;
             if (strict && (le24 (src, e + 17) == 0 || le16 (src, e + 20) == 0)) continue;
-            out.push_back ({ name (src, e), t, le24 (src, e + 17), le16 (src, e + 20) });
+            out.push_back ({ s900 ? name900 (src, e) : name (src, e), t, le24 (src, e + 17), le16 (src, e + 20), le16 (src, e + 22) });
         }
         return out;
     }
@@ -168,9 +182,10 @@ public:
     {
         for (auto& f : files)
             if (f.type == 'p' || f.type == ('p' | 0x80)) addProgram (part, vol, f);
+            else if (f.type == 'P') addProgram900 (part, vol, f);
         for (auto& f : files)
         {
-            if (f.type != 's' && f.type != ('s' | 0x80)) continue;
+            if (f.type != 's' && f.type != ('s' | 0x80) && f.type != 'S') continue;
             SampleInfo s;
             s.id = juce::String::charToString (parts[(size_t) part].letter) + "/" + vol + "/" + f.name;
             s.folder = juce::String::charToString (parts[(size_t) part].letter) + " / " + vol;
@@ -191,10 +206,15 @@ public:
         for (int i = 0; i < nblk; ++i) p.fat.push_back (le16 (bytes, 0x600 + 2 * (size_t) i));
         const size_t lbl = 0x600 + 2 * (size_t) nblk;
         label = name (bytes, lbl);
-        if (label.isEmpty()) label = "VOLUME 001";
+        bool blank = true;                                  // S900 floppies have no label: all zero bytes
+        for (size_t i = 0; i < 12; ++i) blank &= bytes[lbl + i] == 0;
+        if (label.isEmpty() || blank) label = "VOLUME 001";
         parts.push_back (p);
+        // OS version 0 in the label marks an S900 / S950 floppy (akaiutil: AKAI_OSVER_S900VOL).
+        const bool s900 = bytes[16] != 0xFF && le16 (bytes, lbl + 14) == 0;
+        if (s900) format = "Akai S900 / S950 floppy";
         if (bytes[16] == 0xFF) addVolume (0, label, entries (bytes, (nblk == flhBlocks ? 5 : 4) * flBlock, 510, false));
-        else                   addVolume (0, label, entries (bytes, 0, 64, false));
+        else                   addVolume (0, label, entries (bytes, 0, 64, false, s900));
         return true;
     }
 
@@ -274,7 +294,7 @@ public:
             if (! bytes.has (o, p.block)) { error = "block past the end of the image"; return false; }
             out.insert (out.end(), bytes.p + o, bytes.p + o + p.block);
             const unsigned next = p.fat[blk];
-            if (next == fatEnd || next == fatFree || next == fatSys) break;
+            if (next == fatEnd || next == fatFree || next == fatSys || next == fatS3Dir) break;   // 0x8000 also ends S900 files
             blk = next;
         }
         if (out.size() < want) { error = "chain ends early"; return false; }
@@ -287,6 +307,7 @@ public:
     {
         std::vector<u8> raw;
         const auto& r = recs[(size_t) s.index];
+        if (r.file.type == 'S') return header900 (s, r, error);
         if (! readFile (r, raw, error, 192)) return false;
         if (raw.size() < 150 || raw[0] != 3) { error = "not a sample header: data belongs to another file"; return false; }
         const size_t hdr = (r.file.type & 0x80) ? 192 : 150;
@@ -318,11 +339,145 @@ public:
         std::vector<u8> raw;
         const auto& r = recs[(size_t) s.index];
         if (! readFile (r, raw, error)) return false;
+        if (r.file.type == 'S') return pcm900 (raw, r.file.osver != 0, s.frames, out, error);
         const size_t hdr = (r.file.type & 0x80) ? 192 : 150;
         if (raw.size() < hdr + 2 * (size_t) s.frames) { error = "file shorter than its header says"; return false; }
         out.resize ((size_t) s.frames);
         for (size_t i = 0; i < out.size(); ++i) out[i] = (juce::int16) le16 (&raw[hdr + 2 * i]);
         return true;
+    }
+
+    // S900 / S950 sample (akaiutil_file.h; Akai's S900 SysEx spec gives the same fields): 60-byte header.
+    // 16 sample count, 20 rate, 22 pitch in 1/16 semitones (C3 = 960 = MIDI 60), 26 replay mode 'O' one-shot,
+    // 'L' loop, 'A' alternating, 28 end point, 32 start point, 36 loop length, 43 'R' reversed. The loop
+    // runs back from the end point (akaiutil writes end = loop length = sample count for a whole-sample loop).
+    static constexpr size_t hdr900 = 60;
+    bool header900 (SampleInfo& s, const Rec& r, juce::String& error) const
+    {
+        std::vector<u8> raw;
+        if (! readFile (r, raw, error, hdr900)) return false;
+        if (raw.size() < hdr900) { error = "too short for an S900 sample header"; return false; }
+        const unsigned frames = le32 (&raw[16]), rate = le16 (&raw[20]);
+        if (rate < 4000 || rate > 50000) { error = "unusable sample rate " + juce::String (rate) + " Hz"; return false; }
+        if (frames == 0 || frames > 0x800000) { error = "unusable sample count"; return false; }
+        if (r.file.osver == 0 && (size_t) r.file.size < hdr900 + 3 * (size_t) ((frames + 1) / 2))
+        { error = "header length disagrees with the directory: data belongs to another file"; return false; }
+        s.rate = rate; s.frames = (int) frames;
+        s.root = juce::jlimit (0, 127, (int) ((le16 (&raw[22]) + 8) / 16));
+        const unsigned end = le32 (&raw[28]), len = le32 (&raw[36]);
+        const int mode = raw[26];
+        if ((mode == 'L' || mode == 'A') && len > 1 && len <= end && end <= frames)
+        { s.loopStart = (int) (end - len); s.loopEnd = (int) end - 1; s.loopType = mode == 'A' ? 1 : 0; }
+        s.reverse = raw[43] == 'R';
+        return true;
+    }
+
+    // Packed: two halves of (n + 1) / 2 words; the first half's words are bytes 2i+1 (high) and the top
+    // nibble of 2i; the second half's are bytes 2h+i (high) and the bottom nibble of 2i. Compressed: a 4-bit
+    // code (MSB first); 0-3 repeat the increment 10 (code 0) or `code` times; 4-15 bring 10 sign bits and 10
+    // changes of 16 - code bits to the increment. The value's low 12 bits are the sample. (akaiutil)
+    static bool pcm900 (const std::vector<u8>& raw, bool compressed, int frames, std::vector<juce::int16>& out, juce::String& error)
+    {
+        if (raw.size() < hdr900) { error = "too short for an S900 sample"; return false; }
+        const u8* d = raw.data() + hdr900;
+        const size_t avail = raw.size() - hdr900, n = (size_t) frames;
+        out.assign (n, 0);
+        if (! compressed)
+        {
+            const size_t h = (n + 1) / 2;
+            if (avail < 3 * h) { error = "file shorter than its header says"; return false; }
+            for (size_t i = 0; i < h; ++i)
+            {
+                out[i] = (juce::int16) ((d[2 * i + 1] << 8) | (d[2 * i] & 0xF0));
+                if (h + i < n) out[h + i] = (juce::int16) ((d[2 * h + i] << 8) | ((d[2 * i] << 4) & 0xF0));
+            }
+            return true;
+        }
+        const size_t total = avail * 8;
+        auto get = [d] (size_t pos, int k)
+        {
+            unsigned v = 0;
+            for (int i = 0; i < k; ++i, ++pos) v = (v << 1) | ((d[pos >> 3] >> (7 - (pos & 7))) & 1u);
+            return v;
+        };
+        unsigned val = 0, inc = 0;
+        size_t pos = 0, w = 0;
+        while (w < n && total - pos >= 4)
+        {
+            const unsigned code = get (pos, 4);
+            pos += 4;
+            if (code < 4)
+            {
+                for (unsigned i = 0; i < (code == 0 ? 10u : code) && w < n; ++i) { val += inc; out[w++] = (juce::int16) ((val & 0xFFF) << 4); }
+                continue;
+            }
+            const int k = 16 - (int) code;
+            if (total - pos < (size_t) (10 * (1 + k))) break;
+            for (int i = 0; i < 10 && w < n; ++i)
+            {
+                const unsigned dv = get (pos + 10 + (size_t) (i * k), k);
+                inc = get (pos + (size_t) i, 1) ? inc - dv : inc + dv;
+                val += inc;
+                out[w++] = (juce::int16) ((val & 0xFFF) << 4);
+            }
+            pos += (size_t) (10 * (1 + k));
+        }
+        return true;
+    }
+
+    // S900 program (akaiutil_file.h; Akai's S900 SysEx spec names the same fields): 38-byte header, keygroup
+    // count at 23, then 70-byte keygroups: high key 0, low key 1, velocity switch 2 (velocity >= it plays the
+    // 2nd, "loud", sample; 0 = no soft sample, 128 = no loud one), flags 18 (bit 0 transpose disabled: every
+    // key at the root pitch; bit 1 velocity crossfade; bit 3 one-shot trigger; bit 5 the crossfade's 50 %
+    // point is set), soft sample name 24-33, crossfade 50 % velocity 38, tune 42-43 (signed, 1/16 semitone),
+    // loudness 45 (signed, 0.375 dB steps); loud sample name 46-55, tune 64-65, loudness 67. Not read: filter
+    // (no cutoff scale), envelopes, positional crossfade, output assignment.
+    void addProgram900 (int part, const juce::String& vol, const File& f)
+    {
+        std::vector<u8> raw;
+        juce::String err;
+        if (! readFile ({ part, f }, raw, err)) { notes.add (vol + "/" + f.name + ": " + err); return; }
+        constexpr size_t hdr = 38, kgSize = 70;
+        if (raw.size() < hdr) { notes.add (vol + "/" + f.name + ": not an S900 program"); return; }
+        const int kgnum = raw[23];
+        if (raw.size() < hdr + (size_t) kgnum * kgSize) { notes.add (vol + "/" + f.name + ": shorter than its " + juce::String (kgnum) + " keygroups"); return; }
+        Program p;
+        const auto letter = juce::String::charToString (parts[(size_t) part].letter);
+        p.id = "P:" + letter + "/" + vol + "/" + f.name;
+        p.name = f.name;
+        p.folder = letter + " / " + vol;
+        Bytes view;
+        juce::MemoryBlock mb (raw.data(), raw.size());
+        view.own (std::move (mb));
+        bool approxFade = false;
+        for (int k = 0; k < kgnum; ++k)
+        {
+            const size_t kg = hdr + (size_t) k * kgSize;
+            const int hi = raw[kg], lo = raw[kg + 1], vsw = juce::jlimit (0, 128, (int) raw[kg + 2]), flags = raw[kg + 18];
+            const bool xfade = (flags & 0x02) != 0;
+            const int mid = (flags & 0x20) != 0 ? juce::jlimit (1, 126, (int) raw[kg + 38]) : 64;
+            approxFade |= xfade;
+            for (int which = 0; which < 2; ++which)                 // 0 soft, 1 loud
+            {
+                const size_t at = kg + (which == 0 ? 24 : 46);
+                const auto sname = name900 (view, at);
+                if (sname.isEmpty()) continue;
+                Zone zone;
+                zone.sampleId = letter + "/" + vol + "/" + sname;
+                zone.loKey = juce::jmin (lo, hi); zone.hiKey = juce::jmax (lo, hi);
+                if (xfade) { zone.velFade = which == 0 ? 2 : 1; zone.fadeMid = mid; }
+                else if (which == 0) { if (vsw == 0) continue; zone.hiVel = juce::jmin (127, vsw - 1); }
+                else                 { if (vsw >= 128) continue; zone.loVel = juce::jmax (1, vsw); }
+                const size_t tu = kg + (which == 0 ? 42 : 64);
+                zone.tune = (juce::int16) le16 (&raw[tu]) / 16.0;
+                zone.level = juce::Decibels::decibelsToGain ((signed char) raw[kg + (which == 0 ? 45 : 67)] * 0.375f);
+                zone.fixedPitch = (flags & 0x01) != 0;
+                zone.playMode = (flags & 0x08) != 0 ? 4 : 0;
+                p.zones.push_back (zone);
+            }
+        }
+        if (approxFade) p.note = "velocity crossfade: straight lines through its 50 % point (the curve is not documented)";
+        programs.push_back (std::move (p));
     }
 
     std::vector<Part> parts;
@@ -881,6 +1036,9 @@ namespace
                         z.loKey = juce::jlimit (0, 127, z.loKey); z.hiKey = juce::jlimit (z.loKey, 127, z.hiKey);
                         z.loVel = juce::jlimit (1, 127, z.loVel); z.hiVel = juce::jlimit (z.loVel, 127, z.hiVel);
                         z.root = juce::jlimit (-1, 127, z.root);
+                        z.tune = juce::jlimit (-96.0, 96.0, z.tune);              // damaged tune words reach +/-2048
+                        z.level = juce::jlimit (0.0f, 4.0f, z.level);
+                        z.fadeMid = juce::jlimit (1, 126, z.fadeMid);
                     }
                 return std::move (img);
             }

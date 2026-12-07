@@ -33,8 +33,8 @@ def akai_manifest(path):
     for p in img.partitions:
         for v in p.volumes:
             for f in v.files:
-                if f.ext not in ('S', 'S3'): continue
-                try: s = ar.parse_sample(img.read_file(p, f), f.type, f.name)
+                if f.ext not in ('S', 'S3', 'S9'): continue
+                try: s = ar.read_sample(img, p, f)
                 except ValueError: continue
                 # The plugin plays a hold loop if there is one, else the first timed loop (then plays on).
                 timed = [l for l in s.loops if 0 < l[3] < 9999]
@@ -143,6 +143,20 @@ def ensoniq_instrument(name, wavesamples):
     inst[45], inst[46] = 0x00, 0x29                       # layer 1 at 0x290
     inst[47], inst[48] = 0x00, 0x37                       # layer 2 at 0x370 (block(layer) is 0xE0 bytes)
     return bytes(block(inst) + block(layer) + block(layer2) + b''.join(parts))
+
+
+def akai900_program(name, keygroups):
+    """S900 program (akaiutil_file.h): 38-byte header, keygroup count at 23; 70-byte keygroups. keygroups:
+    (lo, hi, velocity switch, flags, 50 % velocity, (soft name, tune 1/16 st, loudness), (loud ...))."""
+    h = bytearray(38); h[0:10] = name.encode().ljust(10, bytes(1))[:10]; h[23] = len(keygroups)
+    for lo, hi, vsw, flags, mid, soft, loud in keygroups:
+        k = bytearray(70); k[0], k[1], k[2], k[18], k[38] = hi, lo, vsw, flags, mid
+        for at, tu, ld, s in ((24, 42, 45, soft), (46, 64, 67, loud)):
+            if s is None: continue
+            k[at:at + 10] = s[0].encode().ljust(10, bytes(1))[:10]
+            struct.pack_into('<h', k, tu, s[1]); k[ld] = s[2] & 0xFF
+        h += k
+    return bytes(h)
 
 
 def akai_program(name, keygroups):
@@ -269,6 +283,22 @@ def build(out, efe_dir=None, real_dir=None):
     for i in range(128): s50[pt + 40 + i] = 2 if i < 60 else 0; s50[pt + 168 + i] = 0
     open(os.path.join(out, 'roland50.out'), 'wb').write(s50)
     man['roland50.out'] = roland12_manifest(os.path.join(out, 'roland50.out'))
+
+    # S900 floppy: FLUTE C3 packed with a loop, ZAP compressed, alternate loop, reversed; two piano layers;
+    # program PIANO: 36-59 velocity switch at 64 (soft +1 semitone, loud +3 dB); 60-96 velocity crossfade
+    # with its 50 % point at 80; 97-108 transpose off (constant pitch) and one-shot, loud sample only.
+    w1, w2, w3 = ta.s900_words(4001), ta.s900_words(6000, 23.0), ta.s900_words(5000, 11.0)
+    p = os.path.join(out, 's900.img')
+    ta.build_floppy900(p, [
+        ('FLUTE C3', ord('S'), ta.sample900_file('FLUTE C3', 30000, w1, 'L', end=4000, llen=1500, pitch=62 * 16 + 3), 0),
+        ('ZAP', ord('S'), ta.sample900_file('ZAP', 15000, w2, 'A', end=6000, llen=2000, reverse=True, compressed=True), 18),
+        ('PIANO SOFT', ord('S'), ta.sample900_file('PIANO SOFT', 32000, w3), 0),
+        ('PIANO LOUD', ord('S'), ta.sample900_file('PIANO LOUD', 32000, w3, compressed=True), 15),
+        ('PIANO', ord('P'), akai900_program('PIANO', [
+            (36, 59, 64, 0x00, 64, ('PIANO SOFT', 16, 0), ('PIANO LOUD', 0, 8)),
+            (60, 96, 0, 0x22, 80, ('FLUTE C3', 0, 0), ('ZAP', -8, 0)),
+            (97, 108, 0, 0x09, 64, None, ('ZAP', 0, 0))]), 0)])
+    man['s900.img'] = akai_manifest(p)
 
     # The Akai floppy again as an HFE capture (MFM, 80 tracks x 2 sides x 5 or 10 x 1024 bytes): the plugin
     # must read the same samples from it.

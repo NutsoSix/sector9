@@ -171,6 +171,19 @@ int main (int argc, char** argv)
                         for (auto& z : p.zones) (p.name.endsWith ("[P3]") ? up3 : up0) += z.onRelease ? 1 : 0;
                 check (up3 > 0 && up0 == 0, "TAK PIANO: patch 3's key-up layer reads as release zones (" + juce::String (up3) + "), other patches have none");
             }
+        auto s9 = disk::open (dir.getChildFile ("s900.img"), error);
+        const auto* piano = s9 != nullptr ? s9->findProgram ("P:A/VOLUME 001/PIANO") : nullptr;
+        const auto* zap = s9 != nullptr ? s9->find ("A/VOLUME 001/ZAP") : nullptr;
+        auto zone = [piano] (int i) -> const disk::Zone& { return piano->zones[(size_t) i]; };
+        check (s9 != nullptr && s9->format.contains ("S900") && zap != nullptr && zap->loopType == 1 && zap->reverse
+                 && zap->loopStart == 4000 && zap->loopEnd == 5999,
+               "s900.img: an S900 floppy; ZAP's alternate loop runs back from the end point, reversed");
+        check (piano != nullptr && piano->zones.size() == 5
+                 && zone (0).sampleId.endsWith ("PIANO SOFT") && zone (0).hiVel == 63 && std::abs (zone (0).tune - 1.0) < 1e-9
+                 && zone (1).sampleId.endsWith ("PIANO LOUD") && zone (1).loVel == 64 && std::abs (zone (1).level - juce::Decibels::decibelsToGain (3.0f)) < 1e-4f
+                 && zone (2).velFade == 2 && zone (2).fadeMid == 80 && zone (3).velFade == 1 && std::abs (zone (3).tune + 0.5) < 1e-9
+                 && zone (4).loKey == 97 && zone (4).fixedPitch && zone (4).playMode == 4 && ! zone (0).fixedPitch,
+               "s900.img: program PIANO: velocity switch, crossfade with its 50 % point, 1/16-semitone tune, 0.375 dB loudness, constant pitch, one-shot");
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;
         check (patch != nullptr && patch->zones.size() == 2 && patch->zones[0].sampleId == "I11" && patch->zones[0].loKey == 12
