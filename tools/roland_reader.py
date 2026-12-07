@@ -15,6 +15,8 @@ The S-50 / S-550 / S-330 / W-30 12-bit format is different and is not read here.
 """
 import argparse, os, struct, sys
 from dataclasses import dataclass
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import stereo_join
 
 MAGIC = b'S770 MR25A'
 BLOCK = 512
@@ -154,6 +156,7 @@ def cmd_wav(img, outdir):
         fn = f'{s.index:04d} {safe(s.name)}.wav'
         write_wav(os.path.join(outdir, fn), s, pcm, rate); n += 1
     print(f'{n} sample(s) exported to {outdir}')
+    if n: stereo_join.join_folder(outdir)          # 0x7F L / R pairs, mono files kept
 
 
 def main(argv=None):

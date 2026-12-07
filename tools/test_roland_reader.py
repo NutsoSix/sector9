@@ -63,13 +63,14 @@ def run():
         ('PAD:Wide Pad\x7fL', 12000, (4000, 11990), 0, 3, 60, 0, True),     # scattered chain, 22.05 kHz
         ('KIK:TV Kik 2', 3000, (0, 2999), 2, 0, 60, 0, False),              # one-shot, 48 kHz
         ('BRS:Cut Short', 15000, (100, 14990), 0, 6, 58, 1, False),         # declares more than 1 cluster
+        ('PAD:Wide PadR', 12000, (4000, 11990), 0, 3, 60, 0, False),    # right side of the pair
     ])
     p = os.path.join(tmp, 'cd.iso'); open(p, 'wb').write(img_bytes)
     img = rr.RolandImage(p)
     s = img.samples
-    check(img.label.startswith('ID1:TEST DISC') and img.counts['samples'] == 4, 'header')
-    check([x.name for x in s] == ['STR:Vln Mt1 G_4', 'PAD:Wide Pad~L', 'KIK:TV Kik 2', 'BRS:Cut Short'], 'directory names win over stale record names')
-    check([x.rate for x in s] == [44100, 22050, 48000, 32000] and s[0].root == 67, 'rate codes and root key')
+    check(img.label.startswith('ID1:TEST DISC') and img.counts['samples'] == 5, 'header')
+    check([x.name for x in s] == ['STR:Vln Mt1 G_4', 'PAD:Wide Pad~L', 'KIK:TV Kik 2', 'BRS:Cut Short', 'PAD:Wide Pad~R'], 'directory names win over stale record names')
+    check([x.rate for x in s] == [44100, 22050, 48000, 32000, 22050] and s[0].root == 67, 'rate codes and root key')
     check(img.pcm(s[0]) == (pcms[0], False), 'contiguous audio')
     check(img.pcm(s[1]) == (pcms[1], False), 'scattered chain followed through the FAT')
     pcm3, clamped = img.pcm(s[3])
@@ -86,6 +87,10 @@ def run():
     check(smpl(os.path.join(out, '0002 KIK_TV Kik 2.wav')) == [], 'one-shot has no loop')
     with wave.open(os.path.join(out, '0001 PAD_Wide Pad~L.wav')) as wf:
         check(wf.getframerate() == 22050, '22.05 kHz kept, not forced to 44.1')
+    with wave.open(os.path.join(out, 'stereo', 'PAD_Wide Pad.wav')) as wf:
+        st = wf.readframes(12000)
+        check(wf.getnchannels() == 2 and st[0::4] + b'' == pcms[1][0::2] and st[2::4] == pcms[4][0::2], 'stereo pair joined L/R')
+    check(smpl(os.path.join(out, 'stereo', 'PAD_Wide Pad.wav')) == [(4000, 11990)], 'stereo file keeps the loop')
 
     fl, fpcm = build_floppy('VOX:Hey', 5000, (1000, 4990), 4, 60)
     p = os.path.join(tmp, 'fl.img'); open(p, 'wb').write(fl)

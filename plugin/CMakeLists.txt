@@ -10,12 +10,24 @@ FetchContent_Declare(JUCE
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
+# CLAP: JUCE 8 has no CLAP target of its own; clap-juce-extensions wraps the JUCE plugin.
+FetchContent_Declare(clap_juce_extensions
+    GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+    GIT_TAG 1a1f724153f7fe9960804b045d8d708f3eb29ac3      # main as of 2026-12-06
+    GIT_SUBMODULES_RECURSE TRUE)
+FetchContent_MakeAvailable(clap_juce_extensions)
+
+set(SECTOR9_FORMATS VST3 Standalone)
+if(APPLE)
+    list(APPEND SECTOR9_FORMATS AU)
+endif()
+
 juce_add_plugin(Sector9
     COMPANY_NAME "Sector9"
     PRODUCT_NAME "SECTOR-9"
     PLUGIN_MANUFACTURER_CODE S9ld
     PLUGIN_CODE S9sm
-    FORMATS VST3 Standalone
+    FORMATS ${SECTOR9_FORMATS}
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
@@ -37,3 +49,7 @@ target_compile_definitions(Sector9 PUBLIC
 target_link_libraries(Sector9
     PRIVATE juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
+
+clap_juce_extensions_plugin(TARGET Sector9
+    CLAP_ID "com.sector9.sampler"
+    CLAP_FEATURES instrument sampler stereo)

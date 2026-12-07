@@ -9,7 +9,7 @@ def an(s):  # ASCII -> Akai charset, 12 chars
     out = [c - 48 if 48 <= c <= 57 else c - 65 + 11 if 65 <= c <= 90 else m.get(chr(c), 10) for c in s.upper().encode()]
     return bytes((out + [10] * 12)[:12])
 
-def sample_file(name, rate, frames, loop=None, s3000=False, root=60):
+def sample_file(name, rate, frames, loop=None, s3000=False, root=60, dwell=9999):
     h = bytearray(192 if s3000 else 150)
     h[0], h[1], h[2] = 3, 1, root
     h[3:15] = an(name)
@@ -17,7 +17,7 @@ def sample_file(name, rate, frames, loop=None, s3000=False, root=60):
     if loop:
         h[16] = 1
         at, ln = loop
-        struct.pack_into('<IHIH', h, 38, at, 0, ln, 9999)
+        struct.pack_into('<IHIH', h, 38, at, 0, ln, dwell)
     struct.pack_into('<H', h, 138, rate)
     pcm = b''.join(struct.pack('<h', int(12000 * math.sin(i / 7))) for i in range(frames))
     return bytes(h) + pcm, pcm
@@ -55,14 +55,19 @@ def build_floppy(path, files):
     img[lbl:lbl + 12] = an('DRUMS 1'); struct.pack_into('<H', img, lbl + 14, 0x0428)
     open(path, 'wb').write(img)
 
-def build_hd(path, parts):
-    """parts: list of (size_blocks, [(volname, voltype, files)])"""
+def build_hd(path, parts, table=True, drop=()):
+    """parts: list of (size_blocks, [(volname, voltype, files)]). drop: partition indexes left blank."""
     img = bytearray(sum(p[0] for p in parts) * ar.HD_BLOCK); base = 0
-    for size, vols in parts:
+    for pi, (size, vols) in enumerate(parts):
+        if pi in drop: base += size; continue
         head = bytearray(3 * ar.HD_BLOCK); fat = [0] * size
         for i in range(3): fat[i] = ar.FAT_SYS
         struct.pack_into('<H', head, 0, size)
         for i in range(98): struct.pack_into('<H', head, 2 + 2 * i, (i * 3333) & 0xFFFF)
+        struct.pack_into('<HH', head, 0xC6, (size + 47573) & 0xFFFF, 47)
+        if pi == 0 and table:
+            head[ar.OFF_PART_TABLE] = len(parts)
+            struct.pack_into('<%dH' % (len(parts) + 1), head, ar.OFF_PART_TABLE + 2, *[p[0] for p in parts], sum(p[0] for p in parts))
         nxt = 3
         for vi, (vname, vtype, files) in enumerate(vols):
             dblocks = 2 if vtype == 3 else 1
@@ -129,7 +134,33 @@ def run():
     s = ar.parse_sample(img.read_file(p, f), f.type)
     check(s.pcm == s3_pcm and s.rate == 22050 and s.loops == [(13000, 19000, 6000, 9999)], 'S3000 sample')
 
-    # 3. not an Akai image
+    # 3. samplerdisc cross-check: deleted (type 0) volume, loop end past the data, timed loop,
+    #    displaced data, partitions from the table, a stale header copy in free space, a missing partition
+    over, over_pcm = sample_file('STR LONG', 44100, 5000, loop=(5003, 2000))
+    timed, _ = sample_file('BELL', 44100, 4000, loop=(3000, 1000), dwell=250)
+    cd = os.path.join(tmp, 'cd.iso')
+    build_hd(cd, [(40, [('LIVE', 1, [('STR LONG', ord('s'), over), ('BELL', ord('s'), timed)]),
+                        ('GONE', 0, [('PAD-C3', ord('s'), pad)])]),
+                  (30, [('VOX', 3, [('CHOIR 760', ord('s') | 0x80, s3)])]),
+                  (30, [('LAST', 1, [('AMEN 1', ord('s'), kick)])])], drop=(1,))
+    raw = bytearray(open(cd, 'rb').read())
+    raw[30 * 8192:31 * 8192] = raw[:8192]                 # stale copy of A's header in A's free space
+    open(cd, 'wb').write(raw)
+    img = ar.AkaiImage(cd)
+    check([p.letter for p in img.partitions] == ['A', 'C'] and img.missing == ['B'] and img.declared == 3,
+          f'partitions placed by the table, B reported missing: {[p.letter for p in img.partitions]} {img.missing}')
+    check([(v.name, v.type) for v in img.partitions[0].volumes] == [('LIVE', 'S1000'), ('GONE', 'deleted')], 'type-0 volume kept')
+    p, _, f = img.find('A/LIVE/STR LONG')
+    s = ar.parse_sample(img.read_file(p, f), f.type)
+    check(s.loops == [(3003, 4999, 2000, 9999)], f'loop start from declared end, end clamped: {s.loops}')
+    out = os.path.join(tmp, 'cdout'); ar.cmd_export(img, out)
+    check(smpl_loops(os.path.join(out, 'A', 'LIVE', 'BELL.wav')) == [], 'timed loop not written as a sustain loop')
+    try: ar.parse_sample(pad[:-2], ord('s')); check(False, 'size mismatch refused')
+    except ValueError: check(True, '')
+    try: ar.parse_sample(bytes(2) + pad[2:], ord('s')); check(False, 'non-header refused')
+    except ValueError: check(True, '')
+
+    # 4. not an Akai image
     junk = os.path.join(tmp, 'junk.img'); open(junk, 'wb').write(os.urandom(3 * 8192 * 4))
     try: ar.AkaiImage(junk); check(False, 'junk rejected')
     except ValueError: check(True, '')

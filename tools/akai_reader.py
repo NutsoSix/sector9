@@ -2,7 +2,8 @@
 """SECTOR-9 Akai disk reader: list and export S1000/S3000 floppy, hard disk and CD-ROM images.
 
 Read-only. Layout follows the structures documented in akaiutil (K. M. Indlekofer, GPL-2.0),
-used here as format documentation only; this file shares no code with it.
+cross-checked against samplerdisc's notes (MIT), which were measured on 44 real Akai CD-ROMs.
+Both are used as format documentation only; this file shares no code with either.
 
   python akai_reader.py ls      IMAGE                 list partitions, volumes and files
   python akai_reader.py info    IMAGE PATH            show a sample or program header
@@ -11,12 +12,16 @@ PATH is PARTITION/VOLUME/FILE, e.g. A/STRINGS/VIOLIN-C4.S
 """
 import argparse, os, struct, sys
 from dataclasses import dataclass, field
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import stereo_join
 
 FL_BLOCK, HD_BLOCK = 0x400, 0x2000
 FLL_BLOCKS, FLH_BLOCKS = 0x320, 0x640
 FAT_FREE, FAT_SYS, FAT_END_S3000_DIR, FAT_FILE_END = 0x0000, 0x4000, 0x8000, 0xC000
 PART_HEAD_BLOCKS, PART_MAX_BLOCKS, PART_MAX = 3, 0x1E00, 18
 ROOT_VOLS = 100
+OFF_PART_TABLE = 0x4500                   # partition table, first partition only
+VALID_TYPES = set(b'psdxmqthSP')          # type byte & 0x7F; anything else ends a hard-disk directory
 DIR_ENTRY = 24
 OFF_PART_VOLS = 2 + 98 * 2 + 4            # after size, magic, checksum
 OFF_PART_FAT = OFF_PART_VOLS + ROOT_VOLS * 16
@@ -81,7 +86,9 @@ class AkaiImage:
             self.data = f.read()
         self.partitions = []
         self.kind = ''
-        if len(self.data) in (FLL_BLOCKS * FL_BLOCK, FLH_BLOCKS * FL_BLOCK):
+        self.declared, self.missing = 0, []
+        # Size alone can't decide: a small hard-disk image can be exactly 800 KB or 1.6 MB.
+        if len(self.data) in (FLL_BLOCKS * FL_BLOCK, FLH_BLOCKS * FL_BLOCK) and not self._is_header(self.data[:HD_BLOCK]):
             self._floppy()
         else:
             self._harddisk()
@@ -108,18 +115,26 @@ class AkaiImage:
     def _harddisk(self):
         d, total = self.data, len(self.data) // HD_BLOCK
         self.kind = 'hard disk / CD-ROM, %d blocks of 8 KB' % total
+        if not self._is_header(d[:HD_BLOCK]):
+            raise ValueError('no S1000/S3000 partition header at block 0 '
+                             '(S900 hard disks and Ensoniq/Roland images are not handled here)')
+        # The disk lists its partitions at 0x4500 of the first one: count, flag, sizes, total.
+        # Use it when the sizes add up; otherwise walk partition to partition by each header's size.
+        # (Never scan for headers: free blocks can hold complete stale copies of one.)
+        n, sizes = d[OFF_PART_TABLE], []
+        if 0 < n <= PART_MAX:
+            sizes = [u16(d, OFF_PART_TABLE + 2 + 2 * i) for i in range(n)]
+            if sum(sizes) != u16(d, OFF_PART_TABLE + 2 + 2 * n): sizes = []
+        self.declared = len(sizes)
         start = 0
-        for pi in range(PART_MAX):
+        for pi in range(len(sizes) or PART_MAX):
             if start + PART_HEAD_BLOCKS > total: break
             off = start * HD_BLOCK
             head = d[off:off + PART_HEAD_BLOCKS * HD_BLOCK]
-            if not all(u16(head, 2 + 2 * i) == (i * 3333) & 0xFFFF for i in range(98)):
-                if pi == 0:
-                    raise ValueError('no S1000/S3000 partition header at block 0 '
-                                     '(S900 hard disks and Ensoniq/Roland images are not handled here)')
-                break
             size = u16(head, 0)
-            if size == 0: break
+            if not self._is_header(head) or (sizes and size != sizes[pi]):
+                if not sizes: break
+                self.missing.append(chr(65 + pi)); start += sizes[pi]; continue
             note = ''
             if start + size > total:
                 note, size = 'truncated image', total - start
@@ -127,8 +142,7 @@ class AkaiImage:
             p = Partition(chr(65 + pi), start, HD_BLOCK, fat, note=note)
             for vi in range(ROOT_VOLS):
                 e = OFF_PART_VOLS + 16 * vi
-                vt = head[e + 12]
-                if vt == 0: continue
+                vt = head[e + 12]            # 0 can still be a deleted volume with intact files
                 dblk = u16(head, e + 14)
                 if not (PART_HEAD_BLOCKS <= dblk < size): continue
                 vname = akai_name(head[e:e + 12])
@@ -137,19 +151,31 @@ class AkaiImage:
                     raw = self._blk(p, dblk) + self._blk(p, fat[dblk]); count = 510
                 else:
                     raw, count = self._blk(p, dblk), 126
-                p.volumes.append(Volume(vname, VOL_TYPES.get(vt, 'type %d' % vt), self._entries(raw, count)))
+                files = self._entries(raw, count, strict=True)
+                if vt == 0 and not files: continue      # never-used slot
+                p.volumes.append(Volume(vname, VOL_TYPES.get(vt, 'deleted' if vt == 0 else 'type %d' % vt), files))
             self.partitions.append(p)
-            start += size
+            start += sizes[pi] if sizes else size
+
+    @staticmethod
+    def _is_header(head):
+        """The 3333-ramp plus the size echoed at 0xC6 (size + 47573): both hold on every real header."""
+        return len(head) >= 0xC8 and u16(head, 0) > 0 \
+            and all(u16(head, 2 + 2 * i) == (i * 3333) & 0xFFFF for i in range(98)) \
+            and u16(head, 0xC6) == (u16(head, 0) + 47573) & 0xFFFF
 
     def _blk(self, p, n):
         o = (p.start + n) * p.block
         return self.data[o:o + p.block]
 
-    def _entries(self, raw, count):
+    def _entries(self, raw, count, strict=False):
         out = []
         for i in range(count):
             e = raw[i * DIR_ENTRY:(i + 1) * DIR_ENTRY]
-            if len(e) < DIR_ENTRY or e[16] in (0x00, 0xFF): continue
+            if len(e) < DIR_ENTRY: break
+            if e[16] in (0x00, 0xFF): continue                    # deleted or empty
+            if strict and (e[16] & 0x7F) not in VALID_TYPES: break  # past the directory's end
+            if strict and (u24(e, 17) == 0 or u16(e, 20) == 0): continue
             out.append(AkaiFile(akai_name(e[:12]), e[16], u24(e, 17), u16(e, 20), u16(e, 22)))
         return out
 
@@ -191,21 +217,36 @@ class Sample:
     end: int
     loops: list      # (start, end_inclusive, length, time_ms)
     pcm: bytes       # 16-bit signed little-endian mono
+    note: str = ''
+
+    @property
+    def held(self):  # dwell 9999 = loop while the key is held; timed dwells can't go in a WAV loop
+        return [l for l in self.loops if l[3] == 9999]
 
 
-def parse_sample(raw, ftype):
-    if raw[0] != 0x03: raise ValueError('not a sample header (block id %d)' % raw[0])
+def parse_sample(raw, ftype, entry_name=None):
+    """Header is 150 bytes (S1000) or 192 (S3000): the directory type's high bit says which.
+    The payload must be the file its entry placed: id 3 and words x 2 + header == the file size."""
+    if raw[0] != 0x03: raise ValueError('not a sample header (block id %d): data belongs to another file' % raw[0])
     hdr = 192 if ftype & 0x80 else 150
     frames = u32(raw, 26)
-    rate = u16(raw, 138) or (44100 if raw[1] else 22050)
+    if hdr + 2 * frames != len(raw):
+        raise ValueError(f'header says {frames} words, file holds {(len(raw) - hdr) // 2}: data belongs to another file')
+    rate = u16(raw, 138)
+    if not 4000 <= rate <= 50000: raise ValueError(f'unusable sample rate {rate} Hz in header')
+    name = akai_name(raw[3:15])
+    note = '' if entry_name is None or name == entry_name else f'header names it {name}'
     loops = []
     for i in range(min(raw[16], 8)):
         o = 38 + 12 * i
+        # Akai stores the loop END ("loop at") and the length back from it. Start comes from the
+        # declared end; only then is the end clamped to the audio present (an end a few words past
+        # the data is normal on real discs).
         at, ln, t = u32(raw, o), u32(raw, o + 6), u16(raw, o + 10)
-        if 0 < ln <= at < frames:      # Akai stores the loop END ("loop at") and the length back from it
-            loops.append((at - ln, at, ln, t))
+        if 0 < ln <= at and at - ln < frames - 1:
+            loops.append((at - ln, min(at, frames - 1), ln, t))
     pcm = raw[hdr:hdr + 2 * frames]
-    return Sample(akai_name(raw[3:15]), raw[2], rate, len(pcm) // 2, u32(raw, 30), u32(raw, 34), loops, pcm)
+    return Sample(name, raw[2], rate, len(pcm) // 2, u32(raw, 30), u32(raw, 34), loops, pcm, note)
 
 
 def parse_program(raw, ftype):
@@ -229,8 +270,8 @@ def note_name(n): return f'{NOTE[n % 12]}{n // 12 - 2}'   # Akai shows MIDI 60 a
 def write_wav(path, s: Sample):
     chunks = [b'fmt ' + struct.pack('<IHHIIHH', 16, 1, 1, s.rate, s.rate * 2, 2, 16),
               b'data' + struct.pack('<I', len(s.pcm)) + s.pcm + (b'\0' if len(s.pcm) % 2 else b'')]
-    smpl = struct.pack('<9I', 0, 0, round(1e9 / s.rate), s.root, 0, 0, 0, len(s.loops), 0)
-    for i, (a, b, _, _) in enumerate(s.loops):
+    smpl = struct.pack('<9I', 0, 0, round(1e9 / s.rate), s.root, 0, 0, 0, len(s.held), 0)
+    for i, (a, b, _, _) in enumerate(s.held):
         smpl += struct.pack('<6I', i, 0, a, b, 0, 0)
     chunks.append(b'smpl' + struct.pack('<I', len(smpl)) + smpl)
     body = b'WAVE' + b''.join(chunks)
@@ -241,6 +282,9 @@ def write_wav(path, s: Sample):
 # ---------- commands ----------
 def cmd_ls(img):
     print(img.kind)
+    if img.declared:
+        print(f'{img.declared} partition(s) declared, {len(img.partitions)} in this image'
+              + (f' (missing: {", ".join(img.missing)})' if img.missing else ''))
     for p in img.partitions:
         print(f'\nPARTITION {p.letter}' + (f'  ({p.note})' if p.note else ''))
         for v in p.volumes:
@@ -277,14 +321,17 @@ def cmd_export(img, outdir, vol=None):
             for f in v.files:
                 if f.ext not in ('S', 'S3'): continue
                 try:
-                    s = parse_sample(img.read_file(p, f), f.type)
+                    s = parse_sample(img.read_file(p, f), f.type, f.name)
                 except ValueError as e:
                     print('skip', f.fullname, '-', e); continue
                 os.makedirs(d, exist_ok=True)
                 out = os.path.join(d, f.name.replace(' ', '_') + '.wav')
                 write_wav(out, s); n += 1
-                print(f'{out}  {s.rate} Hz  {len(s.loops)} loop(s)')
+                timed = len(s.loops) - len(s.held)
+                print(f'{out}  {s.rate} Hz  {len(s.held)} loop(s)' + (f', {timed} timed loop(s) not written' if timed else '')
+                      + (f'  ({s.note})' if s.note else ''))
     print(f'{n} sample(s) exported')
+    if n: stereo_join.join_folder(outdir)          # -L / -R pairs, mono files kept
 
 
 def main(argv=None):

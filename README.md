@@ -21,7 +21,9 @@ python tools/ensoniq_reader.py extract disk.img out/    # every file -> .efe
 python tools/ensoniq_reader.py wav disk.img out/        # instruments -> WAV with root key and loops
 python tools/roland_reader.py ls disk.iso               # Roland S-750 / S-760 / S-770 / DJ-70
 python tools/roland_reader.py wav disk.iso out/         # every sample -> WAV at its own rate
-python tools/test_akai_reader.py && python tools/test_ensoniq_reader.py && python tools/test_roland_reader.py
+python tools/roland12_reader.py wav disk.out out/       # Roland S-50 / S-550 / S-330 / W-30 (12-bit)
+python tools/stereo_join.py out/                        # L/R pairs -> out/.../stereo/ (run by akai and roland export)
+python tools/test_akai_reader.py && python tools/test_ensoniq_reader.py && python tools/test_roland_reader.py && python tools/test_roland12_reader.py
 ```
 
 Verification status:
@@ -33,7 +35,11 @@ Verification status:
   not yet checked against real files.
 - Roland S-7xx: CD/hard-disk layout from samplerdisc (verified there on nine real CD-ROMs);
   rate code, loop mode and root key from the S-760 Emulator's firmware work. Floppies follow
-  the emulator's map only. S-50 / S-550 (12-bit) not supported yet.
+  the emulator's map only.
+- Akai: cross-checked against samplerdisc's notes from 44 real CD-ROMs (partition table, deleted
+  volumes, loop clamping, timed loops, displaced-data check).
+- Roland 12-bit: layout from rs12.h (Murakami, 1992) and s550util. Point addressing and sample
+  signedness are checked per tone, not proven; 720 KB floppies only; no de-emphasis.
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
 only. No code was copied from them.
@@ -42,7 +48,7 @@ only. No code was copied from them.
 
 JUCE 8.0.15 skeleton, fetched by CMake: 16 pads on MIDI notes 36-51, 16 stereo outputs,
 "Load folder" for WAVs exported by the readers (root key and loop read from the smpl chunk),
-and the seven machine models from the sound demo. VST3 and Standalone; CLAP to follow.
+and the seven machine models from the sound demo. VST3, CLAP (via clap-juce-extensions) and Standalone; AU on macOS.
 
 **Not compiled yet**: this machine has Visual Studio 2026 without the C++ workload. Install
 "Desktop development with C++" in the Visual Studio Installer, then:
