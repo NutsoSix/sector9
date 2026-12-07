@@ -46,14 +46,35 @@ only. No code was copied from them.
 
 ## Plugin (`plugin/`)
 
-JUCE 8.0.15 skeleton, fetched by CMake: 16 pads on MIDI notes 36-51, 16 stereo outputs,
-"Load folder" for WAVs exported by the readers (root key and loop read from the smpl chunk),
-and the seven machine models from the sound demo. VST3, CLAP (via clap-juce-extensions) and Standalone; AU on macOS.
+JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standalone; AU on macOS.
 
-Builds on Windows with Visual Studio Build Tools 2022 (VST3, CLAP, Standalone all compile;
-not yet tried in a DAW):
+- **Reads disks directly**: Akai S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.bin/.efe), Roland S-7xx and
+  Roland S-50/S-550/S-330/W-30. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
+- **ENGINE page** (design/Main.dc.html): disk browser, loop view, machine (DAC) picker, drive /
+  release / output, Pads or Keys mode, 16 pads. Drag a sample from the browser or library onto a
+  pad, or drop a WAV on one. Drop disk images anywhere to mount them.
+- **LIBRARY page** (design/Library.dc.html): search, family filter, crates, sample table, preview
+  with audition, load to pad, load a whole folder onto pads 1-16.
+- 16 pads on MIDI 36-51, 16 stereo outputs (Out 1 plus one per pad when the host enables it).
+  Keys mode plays one pad across the keyboard. Voice limit follows the selected machine.
+- Sessions remember pads loaded from a disk as "image path | sample id" and reload them from the image.
+- Fonts: Chakra Petch and VT323, SIL Open Font License 1.1 (`Resources/fonts`).
+
+Build (Windows, Visual Studio Build Tools 2022):
 
 ```
 cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A x64
 cmake --build plugin/build --config Release
 ```
+
+Tests:
+
+```
+plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe          # engine: pitch, loops, release, routing, voices, state
+python tools/make_fixtures.py out/fixtures                            # synthetic images of every format + manifest
+plugin/build/Sector9DiskTests_artefacts/Release/Sector9DiskTests.exe out/fixtures   # C++ readers == Python readers
+plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --snapshot out/fixtures out/shots   # PNGs of both pages
+```
+
+Not yet tried in a DAW. The canvas's other pages (DAC detail, preamp, chop, layers, choke, print,
+stretch, mod, outputs, prefs) have no engine behind them yet and are not in the plugin.

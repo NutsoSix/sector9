@@ -35,6 +35,11 @@ juce_add_plugin(Sector9
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Instrument Sampler)
 
+juce_add_binary_data(Sector9Data SOURCES
+    Resources/fonts/ChakraPetch-Bold.ttf
+    Resources/fonts/ChakraPetch-SemiBold.ttf
+    Resources/fonts/VT323-Regular.ttf)
+
 target_sources(Sector9 PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
@@ -48,7 +53,7 @@ target_compile_definitions(Sector9 PUBLIC
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
 target_link_libraries(Sector9
-    PRIVATE juce::juce_audio_utils juce::juce_dsp
+    PRIVATE juce::juce_audio_utils juce::juce_dsp Sector9Data
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 
 clap_juce_extensions_plugin(TARGET Sector9
@@ -60,7 +65,7 @@ juce_add_console_app(Sector9Tests PRODUCT_NAME "Sector9Tests")
 target_sources(Sector9Tests PRIVATE Tests/EngineTests.cpp
     Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Machines.cpp Source/Disk/DiskImage.cpp)
 target_compile_definitions(Sector9Tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
-target_link_libraries(Sector9Tests PRIVATE juce::juce_audio_utils juce::juce_dsp
+target_link_libraries(Sector9Tests PRIVATE juce::juce_audio_utils juce::juce_dsp Sector9Data
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 # Disk reader tests against the Python readers (fixtures from tools/make_fixtures.py).

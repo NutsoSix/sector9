@@ -6,7 +6,9 @@
 #include <functional>
 #include <memory>
 #include <vector>
+#include <juce_audio_basics/juce_audio_basics.h>
 #include "Machines.h"
+#include "Disk/DiskImage.h"
 
 class Sector9Processor final : public juce::AudioProcessor,
                                private juce::AudioProcessorValueTreeState::Listener,
@@ -18,6 +20,7 @@ public:
     static constexpr int firstNote = 36;          // C1: pads on MIDI notes 36-51 in Pads mode
     static constexpr int maxVoices = 32;
     static constexpr double fadeSeconds = 0.005;  // choke, steal and machine-switch fade
+    static constexpr int previewSlot = numPads;   // hidden 17th slot: library audition
 
     // What a pad was loaded from, before any machine model is applied.
     struct Source
@@ -62,8 +65,22 @@ public:
     void collectGarbage();                        // free retired samples no voice can still be reading
     size_t retiredCount() const { return retired.size(); }
 
-    // Resolves "image|id" origins when a session is restored; set by the disk library.
-    std::function<bool (int pad, const juce::String& origin)> restoreDiskSample;
+    // Mounted disk images. Pads loaded from one remember "image path|sample id", so a saved
+    // session reloads them straight from the disk image.
+    struct Mounted { juce::File file; std::unique_ptr<disk::Image> image; };
+    const std::vector<Mounted>& mounted() const { return disks; }
+    disk::Image* mount (const juce::File& image, juce::String& error);
+    void unmount (const juce::File& image);
+    bool loadFromDisk (int pad, const disk::Image&, const disk::SampleInfo&, juce::String& error);
+    int loadFolderFromDisk (const disk::Image&, const juce::String& folder, int firstPad);
+    std::function<void()> onLibraryChanged;          // editor refresh hook (message thread)
+
+    // Play from the screen: pads through the keyboard state, samples through the audition slot.
+    juce::MidiKeyboardState keyboard;
+    void audition (const disk::Image&, const disk::SampleInfo&);
+    void stopAudition() { previewStop = true; }
+    std::atomic<int> midiActivity { 0 };
+    std::array<std::atomic<int>, numPads> padHits {};   // per-pad trigger count, for the pad flash
 
     int activeVoices() const { return activeVoiceCount.load(); }
     std::atomic<int> lastTriggeredPad { -1 };
@@ -94,10 +111,14 @@ private:
     void startNote (int pad, int note, float velocity, double pitchRatio, int machineVoices);
     void renderVoices (juce::AudioBuffer<float>&, int from, int to, Interp interp, float outGain);
 
+    bool restoreFromDisk (int pad, const juce::String& origin);
+
     juce::AudioFormatManager formats;
-    std::array<Source, numPads> sources;
-    std::array<std::unique_ptr<PadSample>, numPads> owned;   // message thread
-    std::array<std::atomic<PadSample*>, numPads> pads {};     // what the audio thread reads
+    std::vector<Mounted> disks;
+    std::array<Source, numPads + 1> sources;
+    std::array<std::unique_ptr<PadSample>, numPads + 1> owned;   // message thread
+    std::array<std::atomic<PadSample*>, numPads + 1> pads {};     // what the audio thread reads
+    std::atomic<bool> previewStart { false }, previewStop { false };
     std::vector<Retired> retired;
     std::atomic<juce::int64> blocksDone { 0 }, samplesDone { 0 };
     std::atomic<int> activeVoiceCount { 0 };

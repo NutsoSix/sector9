@@ -111,7 +111,7 @@ void Sector9Processor::startNote (int pad, int note, float velocity, double pitc
     slot->step = ps->rate / hostRate * pitchRatio;
     slot->age = ++voiceAge;
     slot->filtered = filterOn;
-    lastTriggeredPad = pad;
+    if (pad < numPads) { lastTriggeredPad = pad; ++padHits[(size_t) pad]; }
 }
 
 void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from, int to, Interp interp, float outGain)
@@ -163,6 +163,15 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     const bool keysMode = params.getRawParameterValue ("mode")->load() > 0.5f;
     const int keysPad = juce::jlimit (0, numPads - 1, (int) params.getRawParameterValue ("keyspad")->load() - 1);
 
+    keyboard.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);   // pads clicked on screen
+    if (previewStop.exchange (false))
+        for (auto& v : voices) if (v.sample != nullptr && v.pad == previewSlot) v.fading = true;
+    if (previewStart.exchange (false))
+    {
+        for (auto& v : voices) if (v.sample != nullptr && v.pad == previewSlot) v.fading = true;
+        startNote (previewSlot, -1, 0.8f, 1.0, maxVoices);
+    }
+
     // A pad whose sample was replaced (load, machine or drive change) fades its old voices out.
     for (auto& v : voices)
         if (v.sample != nullptr && v.sample != pads[(size_t) v.pad].load()) v.fading = true;
@@ -178,6 +187,7 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
         if (msg.isNoteOn())
         {
+            ++midiActivity;
             const int note = msg.getNoteNumber();
             if (keysMode)
             {
@@ -290,7 +300,82 @@ void Sector9Processor::collectGarbage()
 
 void Sector9Processor::rerenderAll()
 {
-    for (int p = 0; p < numPads; ++p) rerender (p);
+    for (int p = 0; p <= numPads; ++p) rerender (p);
+}
+
+// ---------------------------------------------------------------- disk library (message thread)
+
+disk::Image* Sector9Processor::mount (const juce::File& image, juce::String& error)
+{
+    for (auto& m : disks) if (m.file == image) return m.image.get();
+    auto img = disk::open (image, error);
+    if (img == nullptr) return nullptr;
+    disks.push_back ({ image, std::move (img) });
+    if (onLibraryChanged) onLibraryChanged();
+    return disks.back().image.get();
+}
+
+void Sector9Processor::unmount (const juce::File& image)
+{
+    // Pads keep their audio (it was copied when loaded); only the listing goes.
+    disks.erase (std::remove_if (disks.begin(), disks.end(), [&] (const Mounted& m) { return m.file == image; }), disks.end());
+    if (onLibraryChanged) onLibraryChanged();
+}
+
+namespace
+{
+    bool sourceFromDisk (const disk::Image& img, const disk::SampleInfo& s, Sector9Processor::Source& out, juce::String& error)
+    {
+        if (! img.load (s, out.audio, error)) return false;
+        out.name = s.name;
+        out.rate = s.rate;
+        out.root = s.root;
+        out.loopStart = s.loopStart;
+        out.loopEnd = s.loopEnd;
+        return true;
+    }
+}
+
+bool Sector9Processor::loadFromDisk (int pad, const disk::Image& img, const disk::SampleInfo& s, juce::String& error)
+{
+    Source src;
+    if (! sourceFromDisk (img, s, src, error)) return false;
+    for (auto& m : disks)
+        if (m.image.get() == &img) src.origin = m.file.getFullPathName() + "|" + s.id;
+    setPad (pad, std::move (src));
+    return true;
+}
+
+int Sector9Processor::loadFolderFromDisk (const disk::Image& img, const juce::String& folder, int firstPad)
+{
+    int pad = firstPad;
+    juce::String error;
+    for (auto& s : img.samples)
+    {
+        if (pad >= numPads) break;
+        if (s.folder != folder || s.rightId.isNotEmpty()) continue;
+        if (loadFromDisk (pad, img, s, error)) ++pad;
+    }
+    return pad - firstPad;
+}
+
+void Sector9Processor::audition (const disk::Image& img, const disk::SampleInfo& s)
+{
+    Source src;
+    juce::String error;
+    if (! sourceFromDisk (img, s, src, error)) return;
+    setPad (previewSlot, std::move (src));
+    previewStart = true;
+}
+
+bool Sector9Processor::restoreFromDisk (int pad, const juce::String& origin)
+{
+    const juce::File file (origin.upToFirstOccurrenceOf ("|", false, false));
+    const auto id = origin.fromFirstOccurrenceOf ("|", false, false);
+    juce::String error;
+    auto* img = mount (file, error);
+    const auto* s = img != nullptr ? img->find (id) : nullptr;
+    return s != nullptr && loadFromDisk (pad, *img, *s, error);
 }
 
 void Sector9Processor::applyParameterChangesNow()
@@ -327,7 +412,7 @@ void Sector9Processor::setStateInformation (const void* data, int size)
     for (int p = 0; p < numPads; ++p)
     {
         const auto origin = state.getProperty ("pad" + juce::String (p)).toString();
-        if (origin.contains ("|")) { if (restoreDiskSample) restoreDiskSample (p, origin); }
+        if (origin.contains ("|")) restoreFromDisk (p, origin);
         else if (juce::File (origin).existsAsFile()) loadPad (p, juce::File (origin));
         else if (origin.isEmpty()) clearPad (p);
     }

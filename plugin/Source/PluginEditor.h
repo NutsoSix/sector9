@@ -1,27 +1,52 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "PluginProcessor.h"
+#include "UI/Theme.h"
 
-// Placeholder editor: working controls only. The 1999-style interface from the design
-// canvas (design/*.dc.html) replaces this once the engine is settled.
-class Sector9Editor final : public juce::AudioProcessorEditor, private juce::Timer
+// The interface from the design canvas: ENGINE (design/Main.dc.html) and LIBRARY
+// (design/Library.dc.html), laid out on the canvas's 1280 x 860 grid and scaled to the window.
+// Only pages with an engine behind them are built; the canvas's other tabs come later.
+class Sector9Editor final : public juce::AudioProcessorEditor,
+                            public juce::DragAndDropContainer,
+                            public juce::FileDragAndDropTarget,
+                            private juce::Timer
 {
 public:
     explicit Sector9Editor (Sector9Processor&);
+    ~Sector9Editor() override;
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
+    void filesDropped (const juce::StringArray& files, int, int) override;
+
+    // What both pages share: the selected pad and the selected disk sample.
+    struct Shared
+    {
+        Sector9Processor& proc;
+        int pad = 0;
+        const disk::Image* image = nullptr;
+        juce::String sampleId;
+        std::function<void()> changed;            // selection or library changed: refresh views
+        std::function<void (const juce::String&)> say;   // status-line message
+        const disk::SampleInfo* sample() const { return image != nullptr ? image->find (sampleId) : nullptr; }
+        void notify() { if (changed) changed(); }
+        juce::File imageFile (const disk::Image*) const;
+        const disk::Image* imageFor (const juce::String& path) const;
+    };
+
+    static constexpr int designW = 1280, designH = 860;
+    void showPage (int page);                    // 0 = ENGINE, 1 = LIBRARY
+    Shared& state() { return shared; }           // for tests and screenshots
+
 private:
-    void timerCallback() override { repaint(); }
+    void timerCallback() override;
 
     Sector9Processor& proc;
-    juce::TextButton loadButton { "LOAD FOLDER" };
-    juce::ComboBox machine;
-    juce::Slider drive, output;
-    juce::Label machineLabel { {}, "MACHINE" }, driveLabel { {}, "DRIVE" }, outputLabel { {}, "OUTPUT" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> machineAtt;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> driveAtt, outputAtt;
-    std::unique_ptr<juce::FileChooser> chooser;
+    ui::Theme theme;
+    Shared shared { proc };
+    struct Root;
+    std::unique_ptr<Root> root;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Sector9Editor)
 };

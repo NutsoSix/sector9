@@ -3,6 +3,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_events/juce_events.h>
 #include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -110,10 +111,43 @@ int machineIndex (const char* name)
 }
 }
 
-int main()
+// Renders ENGINE and LIBRARY with fixture disks mounted, so the interface can be looked at.
+int snapshots (const juce::File& fixtures, const juce::File& outDir)
+{
+    Sector9Processor p;
+    juce::String error;
+    for (auto name : { "akai_hd.iso", "ensoniq.img", "roland_cd.iso", "roland12.out" })
+        if (p.mount (fixtures.getChildFile (name), error) == nullptr) { std::printf ("mount %s: %s\n", name, error.toRawUTF8()); return 1; }
+    const auto& akai = *p.mounted()[0].image;
+    p.loadFolderFromDisk (akai, akai.samples[0].folder, 0);
+    p.loadFolderFromDisk (*p.mounted()[2].image, p.mounted()[2].image->samples[0].folder, 4);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+    e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+    auto& st = e->state();
+    st.pad = 4;
+    st.image = p.mounted()[2].image.get();
+    st.sampleId = st.image->samples[0].id;
+    st.notify();
+    outDir.createDirectory();
+    for (int page : { 0, 1 })
+    {
+        e->showPage (page);
+        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream os (outDir.getChildFile (page == 0 ? "engine.png" : "library.png"));
+        os.setPosition (0); os.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, os);
+    }
+    std::printf ("snapshots written to %s\n", outDir.getFullPathName().toRawUTF8());
+    return 0;
+}
+
+int main (int argc, char** argv)
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI juceInit;
+    if (argc == 4 && juce::String (argv[1]) == "--snapshot")
+        return snapshots (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]));
 
     // 1. Pitch: a 22.05 kHz pad plays at its recorded pitch at 48 kHz; Keys mode follows the keyboard.
     {
