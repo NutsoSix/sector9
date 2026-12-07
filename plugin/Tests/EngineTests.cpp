@@ -201,6 +201,19 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
         juce::PNGImageFormat().writeImageToStream (img, os);
     }
     p.learn ({});
+    // MOD: pad 1 with an LFO on pitch, steps on level
+    {
+        auto& m = p.padMod (st.pad);
+        m.slots[0].src = (int) Sector9Processor::srcLfo; m.slots[0].dst = (int) Sector9Processor::dstPitch; m.slots[0].amount = 0.1f;
+        m.slots[1].src = (int) Sector9Processor::srcStep; m.slots[1].dst = (int) Sector9Processor::dstLevel; m.slots[1].amount = -0.5f;
+        m.lfoShape = 1; m.lfoSync = 3; m.steps = 0xB5AD;
+        e->showPage (10);
+        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream os (outDir.getChildFile ("mod.png"));
+        os.setPosition (0); os.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, os);
+        p.setModText ({});
+    }
     // PREAMP: DIODE at +12 dB
     {
         auto set = [&] (const char* id, float v) { auto* q = p.params.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
@@ -221,6 +234,7 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
 
 int main (int argc, char** argv)
 {
+    std::setvbuf (stdout, nullptr, _IONBF, 0);       // a crash keeps every line printed before it
     std::setvbuf (stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI juceInit;
     if (argc == 4 && juce::String (argv[1]) == "--snapshot")
@@ -1133,6 +1147,83 @@ int main (int argc, char** argv)
         const auto down = stretch::repitch (in, 2.0);
         check (down.getNumSamples() == 88200 && std::abs (hz (down, 4410, 80000) / 220.0 - 1) < 0.002,
                "REPITCH 2x: twice as long, an octave down (" + juce::String (hz (down, 4410, 80000), 1) + " Hz)");
+    }
+
+    // 32. MOD: LFO -> PITCH swings +/-1 semitone at its rate; STEP SEQ -> LEVEL gates 1/16 steps at the host
+    //     tempo (120 without one); MOD WHEEL -> CUTOFF closes the filter; VELOCITY -> START skips in;
+    //     the matrix is saved with the session.
+    {
+        using P = Sector9Processor;
+        auto make = [] (P& p, std::function<float (int)> wave, int len)
+        {
+            auto set = [&] (const juce::String& id, float v) { auto* q = p.params.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+            set ("machine", (float) machineIndex ("Clean 32F"));
+            P::Source s;
+            s.audio.setSize (1, len);
+            for (int i = 0; i < len; ++i) s.audio.setSample (0, i, wave (i));
+            s.rate = 48000.0; s.root = 60; s.name = "T";
+            p.setPad (0, std::move (s));
+            p.applyParameterChangesNow();
+        };
+        auto sine = [] (double hz) { return [hz] (int i) { return 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * hz * i / 48000.0); }; };
+        auto hit = [] (P& p, int total, std::vector<std::pair<int, juce::MidiMessage>> extra = {}, int vel = 127)
+        {
+            extra.push_back ({ 0, juce::MidiMessage::noteOn (1, P::firstNote, (juce::uint8) vel) });
+            return render (p, 48000.0, total, extra);
+        };
+        auto zcHz = [] (const Run& r, int from, int to)
+        { int up = 0, first = -1, last = -1; for (int i = from + 1; i < to; ++i) if (r.sample (0, 0, i - 1) < 0 && r.sample (0, 0, i) >= 0) { if (first < 0) first = i; last = i; ++up; } return up > 1 ? (up - 1) * 48000.0 / (last - first) : 0.0; };
+        {
+            P p;
+            make (p, sine (1000.0), 96000);
+            auto& m = p.padMod (0);
+            m.slots[0].src = (int) P::srcLfo; m.slots[0].dst = (int) P::dstPitch; m.slots[0].amount = 1.0f / 12.0f;   // +/-1 st
+            m.lfoHz = 1.0f;                                                       // sine LFO: peak at 0.25 s, trough at 0.75 s
+            const auto r = hit (p, 48000);
+            const double up = zcHz (r, 11000, 13000), down = zcHz (r, 35000, 37000);
+            check (std::abs (up / (1000.0 * std::pow (2.0, 1.0 / 12.0)) - 1) < 0.01 && std::abs (down / (1000.0 * std::pow (2.0, -1.0 / 12.0)) - 1) < 0.01,
+                   "MOD LFO -> PITCH +/-1 st at 1 Hz: " + juce::String (up, 1) + " Hz at the peak, " + juce::String (down, 1) + " Hz at the trough (1059.5 / 943.9)");
+        }
+        {
+            P p;
+            make (p, sine (500.0), 96000);
+            auto& m = p.padMod (0);
+            m.slots[0].src = (int) P::srcStep; m.slots[0].dst = (int) P::dstLevel; m.slots[0].amount = -1.0f;   // on steps: -24 dB
+            m.steps = 0x5555;                                                      // steps 1, 3, 5... on
+            const auto r = hit (p, 48000);
+            const int stepLen = 6000;                                              // a 1/16 at 120 bpm, 48 kHz
+            auto rms = [&] (int k) { float s = 0; for (int i = k * stepLen + 500; i < (k + 1) * stepLen - 500; ++i) s += r.sample (0, 0, i) * r.sample (0, 0, i); return std::sqrt (s / (stepLen - 1000)); };
+            const float diff = juce::Decibels::gainToDecibels (rms (1) / rms (2));   // step 2 (index 1) off, step 3 (index 2) on
+            check (std::abs (diff - 24.0f) < 1.0f, "MOD STEP SEQ -> LEVEL: off steps " + juce::String (diff, 1) + " dB above on steps (24) at 1/16 of 120 bpm");
+        }
+        {
+            P p;
+            make (p, sine (5000.0), 48000);
+            auto& m = p.padMod (0);
+            m.slots[0].src = (int) P::srcModWheel; m.slots[0].dst = (int) P::dstCutoff; m.slots[0].amount = -1.0f;   // wheel up: 4 octaves down
+            const auto open = hit (p, 24000, { { 0, juce::MidiMessage::controllerEvent (1, 1, 0) } });
+            const auto shut = hit (p, 24000, { { 0, juce::MidiMessage::controllerEvent (1, 1, 127) } });
+            const float drop = juce::Decibels::gainToDecibels (open.buses[0].getRMSLevel (0, 4800, 12000) / shut.buses[0].getRMSLevel (0, 4800, 12000));
+            check (drop > 15.0f, "MOD MOD WHEEL -> CUTOFF: a 5 kHz tone " + juce::String (drop, 1) + " dB quieter with the wheel up (cutoff 20 kHz -> 1.25 kHz)");
+        }
+        {
+            P p;
+            make (p, [] (int i) { return i < 24000 ? 0.0f : 0.5f; }, 48000);          // silent first half
+            auto& m = p.padMod (0);
+            m.slots[0].src = (int) P::srcVelocity; m.slots[0].dst = (int) P::dstStart; m.slots[0].amount = 0.5f;
+            const auto hard = hit (p, 2400, {}, 127), soft = hit (p, 2400, {}, 1);
+            check (peak (hard, 0, 0, 0, 2400) > 0.1f && peak (soft, 0, 0, 0, 2400) < 0.01f,
+                   "MOD VELOCITY -> START: a hard hit starts halfway in, a soft one at the start");
+            m.lfoShape = 3; m.lfoSync = 2; m.steps = 0x00FF;
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            P q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const auto& n = q.padMod (0);
+            check (n.slots[0].src.load() == (int) P::srcVelocity && n.slots[0].dst.load() == (int) P::dstStart && n.slots[0].amount.load() == 0.5f
+                     && n.lfoShape.load() == 3 && n.lfoSync.load() == 2 && n.steps.load() == 0x00FF && q.padMod (1).slots[0].src.load() == (int) P::srcOff,
+                   "the MOD matrix, LFO and steps are saved with the session: " + q.modText());
+        }
     }
 
     // 25. MIDI learn: the next CC moved maps to the parameter and moves it at once, on its own channel only;

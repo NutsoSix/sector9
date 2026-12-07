@@ -222,6 +222,7 @@ void Sector9Processor::handleController (const juce::MidiMessage& msg)
     if (cc >= ccPerChannel) return;
     const int slot = (msg.getChannel() - 1) * ccPerChannel + cc;
     const int v = msg.getControllerValue();
+    if (cc == 1) modWheel = (float) v / 127.0f;            // also a MOD page source, learned or not
     const int last = std::exchange (ccLast[(size_t) slot], v);
     if (const int l = learnIndex.exchange (-1); l >= 0) { ccModeOf[slot] = 0; ccTarget[slot] = l; learnedSlot = slot; }
     const int i = ccTarget[slot].load();
@@ -346,6 +347,8 @@ Sector9Processor::Voice* Sector9Processor::startNote (int pad, int note, float v
     if (ctl >= 0 && padParams[(size_t) ctl].attack->load() > 0.0005f) { slot->env = 0.0f; slot->attacking = true; }
     slot->age = ++voiceAge;
     slot->filtered = filterOn;
+    slot->rnd = nextRandom();
+    slot->held = nextRandom();
     if (pad < numPads) { lastTriggeredPad = pad; ++padHits[(size_t) pad]; }
     return slot;
 }
@@ -370,10 +373,54 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
         double step = v.step;
         bool padFilter = false;
         double sa1 = 0, sa2 = 0, sa3 = 0, sk = 0;
+        // Modulation for the next chunk: offsets in semitones, octaves, pan and dB
+        const PadMod* pm = v.ctl >= 0 ? &mods[(size_t) v.ctl] : nullptr;
+        double mPitch = 0.0, mCut = 0.0;
+        float mPan = 0.0f, mLevel = 0.0f;
+        bool cutMod = false;
+        const double bpm = hostBpm.load() > 0.0 ? hostBpm.load() : 120.0;
+        auto modulate = [&] (int len)
+        {
+            mPitch = mCut = 0.0; mPan = mLevel = 0.0f; cutMod = false;
+            if (pm == nullptr) return;
+            const int shape = pm->lfoShape.load(), sync = pm->lfoSync.load();
+            static constexpr double perBeat[] = { 0.0, 0.5, 1.0, 2.0, 4.0 };
+            const double hz = sync > 0 && sync < 5 ? bpm / 60.0 * perBeat[sync] : (double) juce::jlimit (0.01f, 50.0f, pm->lfoHz.load());
+            const int stepIndex = (int) (v.elapsed / (hostRate * 15.0 / bpm)) % 16;
+            for (auto& s : pm->slots)
+            {
+                const int src = s.src.load(), dst = s.dst.load();
+                const float amt = s.amount.load();
+                if (src == srcOff || amt == 0.0f) continue;
+                const float x = src == srcLfo ? lfoValue (shape, v.lfoPhase, v.held)
+                              : src == srcStep ? (float) ((pm->steps.load() >> stepIndex) & 1)
+                              : src == srcVelocity ? v.gain
+                              : src == srcModWheel ? modWheel.load()
+                              : src == srcRandom ? v.rnd
+                              : src == srcEnvelope ? v.env : 0.0f;
+                const float a = amt * x;
+                switch (dst)
+                {
+                    case dstPitch:  mPitch += 12.0 * a; break;
+                    case dstCutoff: mCut += 4.0 * a; cutMod = true; break;
+                    case dstPan:    mPan += a; break;
+                    case dstLevel:  mLevel += 24.0f * a; break;
+                    case dstStart:  if (v.elapsed == 0.0) v.pos += juce::jlimit (0.0, 1.0, (double) a) * (v.sample->length() - 2); break;
+                    default: break;
+                }
+            }
+            const double next = v.lfoPhase + hz * len / hostRate;
+            if (next >= 1.0) v.held = nextRandom();      // S+H: a new value each cycle
+            v.lfoPhase = next - std::floor (next);
+            v.elapsed += len;
+        };
+        auto setup = [&]
+        {
+        gl = gr = 1.0f; step = v.step * std::exp2 (mPitch / 12.0); padFilter = false;
         if (v.ctl >= 0)
         {
             const auto& pp = padParams[(size_t) v.ctl];
-            const float level = juce::Decibels::decibelsToGain (pp.level->load(), -48.0f), pan = juce::jlimit (-1.0f, 1.0f, pp.pan->load() + v.zonePan);
+            const float level = juce::Decibels::decibelsToGain (pp.level->load() + mLevel, -48.0f), pan = juce::jlimit (-1.0f, 1.0f, pp.pan->load() + v.zonePan + mPan);
             gl = level * juce::jmin (1.0f, 1.0f - pan);     // balance law: centre leaves both sides at full level
             gr = level * juce::jmin (1.0f, 1.0f + pan);
             step *= std::exp2 (pp.tune->load() / 12.0);
@@ -383,8 +430,8 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             attackInc = (float) (1.0 / (juce::jmax (0.0005f, pp.attack->load()) * hostRate));
             decayMul = (float) std::exp (std::log (0.0001) / (pp.decay->load() * hostRate));
             // 12 dB/oct resonant low-pass (TPT state variable). Velocity can close it by up to 4 octaves.
-            const double cutoff = pp.cutoff->load() * std::exp2 (pp.velCut->load() * (v.gain - 1.0) * 4.0);
-            if (cutoff < 19900.0 || pp.reso->load() > 0.0f)
+            const double cutoff = juce::jlimit (20.0, 20000.0, pp.cutoff->load() * std::exp2 (pp.velCut->load() * (v.gain - 1.0) * 4.0 + mCut));
+            if (cutoff < 19900.0 || pp.reso->load() > 0.0f || cutMod)     // modulated: stays on, so no state jumps
             {
                 padFilter = true;
                 const double g = std::tan (juce::MathConstants<double>::pi * juce::jmin (cutoff, 0.45 * hostRate) / hostRate);
@@ -392,6 +439,7 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
                 sa1 = 1.0 / (1.0 + g * (g + sk)); sa2 = g * sa1; sa3 = g * sa2;
             }
         }
+        };
         const int n = ps.length(), chans = ps.data.getNumChannels();
         // "Loop until release" stops looping at note-off and plays on to the end.
         bool looped = ps.looped() && ! ((ps.loopType == 2 || v.playMode == 2) && v.releasing) && ! v.loopDone
@@ -400,7 +448,12 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
         const double dwell = ps.dwellMs * 0.001 * hostRate;
         const bool alternate = looped && ps.loopType == 1;
         const int ls = looped ? ps.loopStart : -1, le = looped ? ps.loopEnd : -1;
-        for (int i = from; i < to; ++i)
+        for (int c0 = from; c0 < to && v.sample != nullptr; c0 += 32)
+        {
+        const int c1 = juce::jmin (to, c0 + 32);
+        modulate (c1 - c0);
+        setup();
+        for (int i = c0; i < c1; ++i)
         {
             if (alternate)
             {
@@ -445,6 +498,74 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             }
             v.pos += step;
         }
+        }
+    }
+}
+
+float Sector9Processor::lfoValue (int shape, double phase, float held)
+{
+    const float p = (float) phase;
+    switch (shape)
+    {
+        case 1:  return p < 0.25f ? 4.0f * p : p < 0.75f ? 2.0f - 4.0f * p : 4.0f * p - 4.0f;   // triangle from 0, rising
+        case 2:  return 1.0f - 2.0f * p;                                                       // saw down
+        case 3:  return p < 0.5f ? 1.0f : -1.0f;
+        case 4:  return held;
+        default: return std::sin (juce::MathConstants<float>::twoPi * p);
+    }
+}
+
+juce::String Sector9Processor::modText() const
+{
+    // "pad=src,dst,amt;src,dst,amt;...|shape,hz,sync|steps" for pads that differ from the default, joined by "/"
+    juce::StringArray pads;
+    for (int p = 0; p < numPads; ++p)
+    {
+        const auto& m = mods[(size_t) p];
+        bool used = m.steps.load() != 0 || m.lfoShape.load() != 0 || m.lfoSync.load() != 0 || m.lfoHz.load() != 2.0f;
+        juce::StringArray slots;
+        for (auto& s : m.slots)
+        {
+            used |= s.src.load() != srcOff;
+            slots.add (juce::String (s.src.load()) + "," + juce::String (s.dst.load()) + "," + juce::String (s.amount.load(), 4));
+        }
+        if (used)
+            pads.add (juce::String (p) + "=" + slots.joinIntoString (";") + "|" + juce::String (m.lfoShape.load()) + "," + juce::String (m.lfoHz.load(), 4)
+                      + "," + juce::String (m.lfoSync.load()) + "|" + juce::String (m.steps.load()));
+    }
+    return pads.joinIntoString ("/");
+}
+
+void Sector9Processor::setModText (const juce::String& text)
+{
+    for (auto& m : mods)
+    {
+        for (auto& s : m.slots) { s.src = (int) srcOff; s.dst = (int) dstPitch; s.amount = 0.0f; }
+        m.lfoShape = 0; m.lfoHz = 2.0f; m.lfoSync = 0; m.steps = 0;
+    }
+    for (auto& entry : juce::StringArray::fromTokens (text, "/", {}))
+    {
+        const int p = entry.upToFirstOccurrenceOf ("=", false, false).getIntValue();
+        if (p < 0 || p >= numPads || ! entry.containsChar ('=')) continue;
+        auto& m = mods[(size_t) p];
+        const auto parts = juce::StringArray::fromTokens (entry.fromFirstOccurrenceOf ("=", false, false), "|", {});
+        const auto slots = juce::StringArray::fromTokens (parts[0], ";", {});
+        for (int k = 0; k < juce::jmin (modSlots, slots.size()); ++k)
+        {
+            const auto f = juce::StringArray::fromTokens (slots[k], ",", {});
+            if (f.size() != 3) continue;
+            m.slots[(size_t) k].src = juce::jlimit (0, numModSources - 1, f[0].getIntValue());
+            m.slots[(size_t) k].dst = juce::jlimit (0, numModDests - 1, f[1].getIntValue());
+            m.slots[(size_t) k].amount = juce::jlimit (-1.0f, 1.0f, f[2].getFloatValue());
+        }
+        const auto lfo = juce::StringArray::fromTokens (parts[1], ",", {});
+        if (lfo.size() == 3)
+        {
+            m.lfoShape = juce::jlimit (0, 4, lfo[0].getIntValue());
+            m.lfoHz = juce::jlimit (0.01f, 50.0f, lfo[1].getFloatValue());
+            m.lfoSync = juce::jlimit (0, 4, lfo[2].getIntValue());
+        }
+        m.steps = parts[2].getIntValue() & 0xFFFF;
     }
 }
 
@@ -681,7 +802,8 @@ juce::File Sector9Processor::defaultPrintFolder()
 juce::AudioBuffer<float> Sector9Processor::renderThrough (const Source& src, int machine, float driveDb, double rate, int clip)
 {
     // A private engine, so the print uses exactly the playback path a pad hit uses.
-    Sector9Processor tmp;
+    auto engine = std::make_unique<Sector9Processor>();     // on the heap: it is large, and the FFT uses the stack
+    auto& tmp = *engine;
     tmp.recording = false;
     auto setRaw = [&] (const char* id, float v) { auto* p = tmp.params.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
     setRaw ("machine", (float) machine);
@@ -760,7 +882,8 @@ Sector9Processor::ToneSpectrum Sector9Processor::toneSpectrum (int machine)
 {
     constexpr double rate = 48000.0;
     constexpr int order = 14, size = 1 << order, skip = 8192, block = 512;
-    Sector9Processor tmp;
+    auto engine = std::make_unique<Sector9Processor>();     // on the heap: it is large, and the FFT uses the stack
+    auto& tmp = *engine;
     tmp.recording = false;
     auto setRaw = [&] (const juce::String& id, float v) { auto* p = tmp.params.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
     setRaw ("machine", (float) machine);
@@ -1241,6 +1364,7 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
     }
     state.setProperty ("program", programOrigin.isNotEmpty() ? programOrigin : missingProgram, nullptr);
     state.setProperty ("midimap", midiMapText(), nullptr);
+    state.setProperty ("modmatrix", modText(), nullptr);
     // Zone edits: the live program's, or those still waiting for a missing program
     state.setProperty ("programzones", zonesEdited ? zoneEditsText() : pendingZoneEdits, nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
@@ -1273,6 +1397,7 @@ void Sector9Processor::setStateInformation (const void* data, int size)
         if (p == nullptr || ! loadProgram (*img, *p, error)) missingProgram = prog;
     }
     setMidiMap (state.getProperty ("midimap").toString());
+    setModText (state.getProperty ("modmatrix").toString());
     undoSteps.clear();
     applyParameterChangesNow();
 }

@@ -164,6 +164,30 @@ public:
     std::atomic<int> lastTriggeredPad { -1 };
     std::atomic<double> hostBpm { 0.0 };                      // the host's tempo, 0 when it gives none
 
+    // MOD page: per pad, a modulation matrix of six slots, one LFO and a 16-step sequencer
+    // (design/ModMatrix.dc.html). Evaluated every 32 samples per voice. Program zones follow the keys
+    // pad's matrix, as they follow its other controls. Written by the message thread, read by the audio
+    // thread: every field is atomic. Saved with the session.
+    enum ModSource { srcOff, srcLfo, srcStep, srcVelocity, srcModWheel, srcRandom, srcEnvelope, numModSources };
+    enum ModDest { dstPitch, dstCutoff, dstPan, dstLevel, dstStart, numModDests };
+    static constexpr int modSlots = 6;
+    // amount -1..1 of: PITCH +/-12 semitones, CUTOFF +/-4 octaves, PAN full left / right, LEVEL +/-24 dB,
+    // START up to the whole sample (read at note-on only)
+    struct ModSlot { std::atomic<int> src { srcOff }, dst { dstPitch }; std::atomic<float> amount { 0.0f }; };
+    struct PadMod
+    {
+        std::array<ModSlot, modSlots> slots;
+        std::atomic<int> lfoShape { 0 };          // SINE, TRI, SAW, SQR, S+H
+        std::atomic<float> lfoHz { 2.0f };        // when free running
+        std::atomic<int> lfoSync { 0 };           // 0 free, 1 1/2, 2 1/4, 3 1/8, 4 1/16 of the host tempo (120 without one)
+        std::atomic<int> steps { 0 };             // bit k = step k on; steps are 1/16 notes, restarted by each note
+    };
+    PadMod& padMod (int pad) { return mods[(size_t) pad]; }
+    juce::String modText() const;                             // saved in the state
+    void setModText (const juce::String&);
+    static float lfoValue (int shape, double phase, float held);   // -1..1
+    std::atomic<float> modWheel { 0.0f };                     // CC 1 on any channel, 0..1
+
     juce::AudioProcessorValueTreeState params;
 
     // MIDI learn: a controller (CC 0-119, on its own channel) moves one parameter. The audio thread
@@ -204,7 +228,12 @@ private:
         bool releasing = false, fading = false, filtered = false, loopDone = false;   // filter on/off is fixed at note start
         juce::uint64 age = 0;
         double z[2][4] {};                   // output filter state per channel
+        double elapsed = 0.0, lfoPhase = 0.0;    // modulation: samples since the note started, LFO phase 0..1
+        float held = 0.0f, rnd = 0.0f;           // S+H value, the note's random value (-1..1)
     };
+    std::array<PadMod, numPads> mods;
+    juce::uint32 modSeed = 1234567u;                          // audio thread: per-note random values
+    float nextRandom() { modSeed = modSeed * 1664525u + 1013904223u; return (float) (modSeed >> 8) / 8388608.0f - 1.0f; }
     // Which zones a key and velocity play. Built on the message thread, swapped in whole.
     struct Keymap
     {

@@ -67,6 +67,10 @@ juce_add_console_app(Sector9Tests PRODUCT_NAME "Sector9Tests")
 target_sources(Sector9Tests PRIVATE Tests/EngineTests.cpp
     Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Machines.cpp Source/Chop.cpp Source/Stretch.cpp Source/Disk/DiskImage.cpp)
 target_compile_definitions(Sector9Tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
+# The test program keeps many engines alive in one main(); an 8 MB stack leaves room for JUCE's FFT scratch.
+if(MSVC)
+    target_link_options(Sector9Tests PRIVATE /STACK:8388608)
+endif()
 target_link_libraries(Sector9Tests PRIVATE juce::juce_audio_utils juce::juce_dsp Sector9Data
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 

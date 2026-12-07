@@ -138,6 +138,18 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   filter), writes a 24-bit WAV (root and loop in its smpl chunk) to the print folder, loads it on the next
   empty pad. "+ PASS" prints the print (next generation). Measures 99 %-energy bandwidth before and after.
   Drag prints from HISTORY into the DAW. The print equals a live hit sample for sample (tested).
+- MOD page, per pad: six matrix slots (source -> destination x amount -100..100 %), an LFO (sine,
+  triangle, saw, square, sample-and-hold; free 0.05-20 Hz or 1/2-1/16 of the host tempo, 120 bpm
+  without one; restarted by each hit) and a 16-step sequencer (1/16 notes of the host tempo, restarted
+  by each hit). Sources: LFO, STEP SEQ, VELOCITY, MOD WHEEL (CC 1), RANDOM (one value per hit),
+  ENVELOPE (the pad's ENV). Destinations: PITCH +/-12 st, CUTOFF +/-4 octaves (the pad filter stays on
+  while modulated, so it never jumps), PAN, LEVEL +/-24 dB, SAMPLE START (read at the hit). Evaluated
+  every 32 samples per voice; a loaded program follows the keys pad's matrix; saved with the session (not
+  host parameters, so not automatable). Tested: LFO pitch swing and rate, step gating at 1/16 of 120 bpm,
+  mod wheel closing the filter, velocity moving the start, the session round trip; print still equals a
+  live hit with the matrix empty. Not built from the canvas: per-slice matrices on CHOP slices (slices go
+  to pads, which have their own), a VIA (second source) column, a DADSR envelope, DAC CLOCK and DRIVE
+  as destinations.
 - STRETCH page: the selected pad to a new tempo. Its tempo comes from its length as 1, 2, 4 or 8 bars of
   4/4; the target is typed in steps, picked from presets or follows the host tempo. TIME-STRETCH keeps
   the pitch: WSOLA (40 ms Hann frames, each shifted up to 10 ms to continue the last), and with SPLIT
@@ -219,6 +231,5 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 ```
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
-Not yet tried in a DAW. Canvas pages not built:
-the mod page's matrix, LFO and step sequencer (its
-envelope is the per-pad ENV). The LAYERS page edits zones but cannot add or delete them.
+Not yet tried in a DAW. Every canvas page now has a working page; what each leaves out of its canvas is
+listed with it above. The LAYERS page edits zones but cannot add or delete them.

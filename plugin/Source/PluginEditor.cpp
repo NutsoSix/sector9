@@ -2504,6 +2504,186 @@ struct StretchPage : juce::Component, private juce::Timer
     }
 };
 
+// MOD: per-pad modulation (design/ModMatrix.dc.html): six slots of source -> destination x amount, an LFO
+// and a 16-step sequencer. The envelope source is the pad's own ENV (ENGINE page).
+struct ModPage : juce::Component, private juce::Timer
+{
+    using P = Sector9Processor;
+    Shared& sh;
+    Panel padsP { "PAD" }, matrix { "MATRIX - SOURCE -> DESTINATION x AMOUNT" }, lfoP { "LFO" }, stepP { "STEP SEQUENCER - 1/16 NOTES, RESTARTED BY EACH HIT" };
+    juce::OwnedArray<juce::TextButton> padB, shapeB, syncB, stepB;
+    juce::OwnedArray<juce::ComboBox> srcBox, dstBox;
+    juce::OwnedArray<juce::Slider> amount;
+    juce::Slider rate { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+    juce::TextButton clearB { "CLEAR" }, allB { "ALL" }, invertB { "INVERT" };
+    int shownPad = -1;
+    static constexpr const char* sources[] = { "OFF", "LFO", "STEP SEQ", "VELOCITY", "MOD WHEEL", "RANDOM", "ENVELOPE" };
+    static constexpr const char* dests[] = { "PITCH +/-12 ST", "CUTOFF +/-4 OCT", "PAN", "LEVEL +/-24 DB", "SAMPLE START" };
+    static constexpr const char* shapes[] = { "SINE", "TRI", "SAW", "SQR", "S+H" };
+    static constexpr const char* syncs[] = { "FREE", "1/2", "1/4", "1/8", "1/16" };
+
+    explicit ModPage (Shared& s) : sh (s)
+    {
+        for (auto* c : { &padsP, &matrix, &lfoP, &stepP }) addAndMakeVisible (c);
+        for (int p = 0; p < P::numPads; ++p)
+        {
+            auto* b = padB.add (new juce::TextButton (juce::String (p + 1).paddedLeft ('0', 2)));
+            b->onClick = [this, p] { sh.pad = p; sh.notify(); refresh(); };
+            padsP.addAndMakeVisible (b);
+        }
+        for (int k = 0; k < P::modSlots; ++k)
+        {
+            auto* sb = srcBox.add (new juce::ComboBox());
+            auto* db = dstBox.add (new juce::ComboBox());
+            for (int i = 0; i < P::numModSources; ++i) sb->addItem (sources[i], i + 1);
+            for (int i = 0; i < P::numModDests; ++i) db->addItem (dests[i], i + 1);
+            sb->onChange = [this, k, sb] { slot (k).src = sb->getSelectedId() - 1; repaint(); };
+            db->onChange = [this, k, db] { slot (k).dst = db->getSelectedId() - 1; repaint(); };
+            auto* a = amount.add (new juce::Slider (juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight));
+            a->setRange (-100.0, 100.0, 1.0);
+            a->setTextValueSuffix (" %");
+            a->setDoubleClickReturnValue (true, 0.0);
+            a->onValueChange = [this, k, a] { slot (k).amount = (float) (a->getValue() / 100.0); };
+            for (auto* c : { (juce::Component*) sb, (juce::Component*) db, (juce::Component*) a }) matrix.addAndMakeVisible (c);
+        }
+        for (int i = 0; i < 5; ++i)
+        {
+            auto* b = shapeB.add (new juce::TextButton (shapes[i]));
+            b->onClick = [this, i] { mod().lfoShape = i; refresh (true); };
+            auto* y = syncB.add (new juce::TextButton (syncs[i]));
+            y->onClick = [this, i] { mod().lfoSync = i; refresh (true); };
+            lfoP.addAndMakeVisible (b); lfoP.addAndMakeVisible (y);
+        }
+        rate.setRange (0.05, 20.0, 0.01);
+        rate.setSkewFactorFromMidPoint (2.0);
+        rate.setTextValueSuffix (" HZ");
+        rate.onValueChange = [this] { mod().lfoHz = (float) rate.getValue(); repaint(); };
+        lfoP.addAndMakeVisible (rate);
+        for (int k = 0; k < 16; ++k)
+        {
+            auto* b = stepB.add (new juce::TextButton (juce::String (k + 1)));
+            b->setClickingTogglesState (true);
+            b->onClick = [this, k, b] { auto m = mod().steps.load(); m = b->getToggleState() ? m | (1 << k) : m & ~(1 << k); mod().steps = m; repaint(); };
+            stepP.addAndMakeVisible (b);
+        }
+        clearB.onClick = [this] { mod().steps = 0; refresh (true); };
+        allB.onClick = [this] { mod().steps = 0xFFFF; refresh (true); };
+        invertB.onClick = [this] { mod().steps = ~mod().steps.load() & 0xFFFF; refresh (true); };
+        for (auto* b : { &clearB, &allB, &invertB }) stepP.addAndMakeVisible (b);
+        startTimerHz (8);
+    }
+    P::PadMod& mod() { return sh.proc.padMod (sh.pad); }
+    P::ModSlot& slot (int k) { return mod().slots[(size_t) k]; }
+    void timerCallback() override { if (isShowing() && sh.pad != shownPad) refresh(); }
+    void visibilityChanged() override { if (isVisible()) refresh (true); }
+    void refresh (bool force = false)
+    {
+        if (! force && sh.pad == shownPad) return;
+        shownPad = sh.pad;
+        auto& m = mod();
+        for (int p = 0; p < padB.size(); ++p) padB[p]->setToggleState (p == sh.pad, juce::dontSendNotification);
+        for (int k = 0; k < P::modSlots; ++k)
+        {
+            srcBox[k]->setSelectedId (slot (k).src.load() + 1, juce::dontSendNotification);
+            dstBox[k]->setSelectedId (slot (k).dst.load() + 1, juce::dontSendNotification);
+            amount[k]->setValue (std::round (slot (k).amount.load() * 100.0f), juce::dontSendNotification);
+        }
+        for (int i = 0; i < 5; ++i)
+        {
+            shapeB[i]->setToggleState (i == m.lfoShape.load(), juce::dontSendNotification);
+            syncB[i]->setToggleState (i == m.lfoSync.load(), juce::dontSendNotification);
+        }
+        rate.setValue (m.lfoHz.load(), juce::dontSendNotification);
+        rate.setEnabled (m.lfoSync.load() == 0);
+        for (int k = 0; k < 16; ++k) stepB[k]->setToggleState (((m.steps.load() >> k) & 1) != 0, juce::dontSendNotification);
+        repaint();
+    }
+    void resized() override
+    {
+        auto b = getLocalBounds();
+        padsP.setBounds (b.removeFromTop (64)); b.removeFromTop (10);
+        auto bottom = b.removeFromBottom (150); b.removeFromTop (0);
+        lfoP.setBounds (b.removeFromRight (420)); b.removeFromRight (10);
+        matrix.setBounds (b);
+        stepP.setBounds (bottom.withTrimmedTop (10));
+        auto pr = padsP.content();
+        const int pw = (pr.getWidth() - 15 * 4) / 16;
+        for (auto* x : padB) { x->setBounds (pr.removeFromLeft (pw)); pr.removeFromLeft (4); }
+        auto m = matrix.content().withTrimmedTop (22);
+        for (int k = 0; k < P::modSlots; ++k)
+        {
+            auto row = m.removeFromTop (42).reduced (0, 5);
+            row.removeFromLeft (34);
+            srcBox[k]->setBounds (row.removeFromLeft (150)); row.removeFromLeft (8);
+            dstBox[k]->setBounds (row.removeFromLeft (170)); row.removeFromLeft (8);
+            amount[k]->setBounds (row);
+        }
+        auto l = lfoP.content();
+        auto sh1 = l.removeFromTop (30);
+        const int sw = (sh1.getWidth() - 4 * 4) / 5;
+        for (auto* x : shapeB) { x->setBounds (sh1.removeFromLeft (sw)); sh1.removeFromLeft (4); }
+        l.removeFromTop (6);
+        auto sy = l.removeFromTop (30);
+        for (auto* x : syncB) { x->setBounds (sy.removeFromLeft (sw)); sy.removeFromLeft (4); }
+        l.removeFromTop (6);
+        rate.setBounds (l.removeFromTop (28));
+        auto st = stepP.content();
+        auto tools = st.removeFromRight (90);
+        const int th = juce::jmin (32, tools.getHeight() / 3);
+        for (auto* x : { &clearB, &allB, &invertB }) x->setBounds (tools.removeFromTop (th).reduced (0, 2));
+        st.removeFromRight (10);
+        const int cw = (st.getWidth() - 15 * 4) / 16;
+        for (auto* x : stepB) { x->setBounds (st.removeFromLeft (cw).withSizeKeepingCentre (cw, juce::jmin (st.getHeight(), 70))); st.removeFromLeft (4); }
+    }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        auto m = matrix.getBounds().reduced (8).withTrimmedTop (20);
+        auto head = m.removeFromTop (22);
+        g.setColour (col::ink);
+        g.setFont (Fonts::label (10.0f));
+        head.removeFromLeft (34);
+        g.drawText ("SOURCE", head.removeFromLeft (158), juce::Justification::left);
+        g.drawText ("DESTINATION", head.removeFromLeft (178), juce::Justification::left);
+        g.drawText ("AMOUNT", head, juce::Justification::left);
+        for (int k = 0; k < P::modSlots; ++k)
+        {
+            auto row = m.removeFromTop (42);
+            g.setColour (slot (k).src.load() != P::srcOff ? col::orange : col::inkSoft);
+            g.drawText (juce::String (k + 1).paddedLeft ('0', 2), row.removeFromLeft (30), juce::Justification::centred);
+        }
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.0f));
+        g.drawFittedText ("EVALUATED EVERY 32 SAMPLES PER VOICE. SAMPLE START IS READ AT THE HIT. A LOADED PROGRAM FOLLOWS THE KEYS PAD'S MATRIX. "
+                          "MOD WHEEL IS CC 1. ENVELOPE IS THE PAD'S ENV.", matrix.getBounds().reduced (12).removeFromBottom (28), juce::Justification::bottomLeft, 2);
+        // LFO preview: two cycles of the shape
+        auto pv = lfoP.getBounds().reduced (12).withTrimmedTop (20 + 30 + 6 + 30 + 6 + 28 + 10).withTrimmedBottom (24);
+        lcdBox (g, pv.toFloat());
+        auto& md = mod();
+        juce::Path path;
+        juce::Random r (7);
+        float held = r.nextFloat() * 2 - 1;
+        for (int x = 0; x <= pv.getWidth() - 12; ++x)
+        {
+            const double ph = 2.0 * x / (pv.getWidth() - 12);
+            if (md.lfoShape.load() == 4 && std::floor (ph) != std::floor (2.0 * (x - 1) / (pv.getWidth() - 12))) held = r.nextFloat() * 2 - 1;
+            const float y = P::lfoValue (md.lfoShape.load(), ph - std::floor (ph), held);
+            const float px = (float) (pv.getX() + 6 + x), py = (float) pv.getCentreY() - y * (float) (pv.getHeight() / 2 - 8);
+            if (x == 0) path.startNewSubPath (px, py); else path.lineTo (px, py);
+        }
+        g.setColour (col::cyan);
+        g.strokePath (path, juce::PathStrokeType (2.0f));
+        const int sync = md.lfoSync.load();
+        static constexpr double perBeat[] = { 0.0, 0.5, 1.0, 2.0, 4.0 };
+        const double bpm = sh.proc.hostBpm.load() > 0.0 ? sh.proc.hostBpm.load() : 120.0;
+        g.setColour (col::ink);
+        g.setFont (Fonts::label (10.0f));
+        g.drawText (sync == 0 ? juce::String (md.lfoHz.load(), 2) + " HZ FREE, RESTARTED BY EACH HIT"
+                              : juce::String (syncs[sync]) + " AT " + juce::String (bpm, 1) + " BPM" + (sh.proc.hostBpm.load() > 0.0 ? "" : " (NO HOST: 120)")
+                                  + " = " + juce::String (bpm / 60.0 * perBeat[sync], 2) + " HZ",
+                    lfoP.getBounds().reduced (12).removeFromBottom (16), juce::Justification::left);
+    }
+};
+
 struct PrefsPage : juce::Component, juce::ListBoxModel
 {
     Shared& sh;
@@ -2630,7 +2810,7 @@ struct Sector9Editor::Root : juce::Component
 {
     Shared& sh;
     juce::TextButton engineTab { "ENGINE" }, chopTab { "CHOP" }, printTab { "PRINT" }, outputsTab { "OUTPUTS" },
-                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" }, preampTab { "PREAMP" }, dacTab { "DAC" }, stretchTab { "STRETCH" };
+                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" }, preampTab { "PREAMP" }, dacTab { "DAC" }, stretchTab { "STRETCH" }, modTab { "MOD" };
     EnginePage engine;
     LibraryPage library;
     ChopPage chop;
@@ -2641,18 +2821,20 @@ struct Sector9Editor::Root : juce::Component
     PreampPage preamp;
     DacPage dac;
     StretchPage stretchPage;
-    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS, 7 PREAMP, 8 DAC, 9 STRETCH (tabs in the canvas order)
+    ModPage modPage;
+    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS, 7 PREAMP, 8 DAC, 9 STRETCH, 10 MOD
+    // (tabs in the canvas order)
     std::vector<std::pair<juce::TextButton*, juce::Component*>> pages() 
     {
         return { { &engineTab, &engine }, { &libraryTab, &library }, { &chopTab, &chop }, { &printTab, &printPage }, { &outputsTab, &outputs }, { &prefsTab, &prefs },
-                 { &layersTab, &layers }, { &preampTab, &preamp }, { &dacTab, &dac }, { &stretchTab, &stretchPage } };
+                 { &layersTab, &layers }, { &preampTab, &preamp }, { &dacTab, &dac }, { &stretchTab, &stretchPage }, { &modTab, &modPage } };
     }
     juce::String message = "DROP A DISK IMAGE ANYWHERE TO MOUNT IT";
     int lastMidi = 0;
     float midiLed = 0.0f;
     int page = 0;
 
-    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s), preamp (s), dac (s), stretchPage (s)
+    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s), preamp (s), dac (s), stretchPage (s), modPage (s)
     {
         int i = 0;
         for (auto [tab, pageComp] : pages())
@@ -2694,7 +2876,7 @@ struct Sector9Editor::Root : juce::Component
         g.drawText ("SECTOR-9", bar.withTrimmedLeft (12).withWidth (160), juce::Justification::centredLeft);
         g.setColour (col::titleSub);
         g.setFont (Fonts::text (11.0f).withExtraKerningFactor (0.18f));
-        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS", "INPUT DRIVE PREAMP", "VINTAGE DAC SETTINGS", "TIME-STRETCH" };
+        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS", "INPUT DRIVE PREAMP", "VINTAGE DAC SETTINGS", "TIME-STRETCH", "MODULATION MATRIX" };
         g.drawText (subtitles[page], bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
         auto led = [&] (int x, const char* label, juce::Colour c, bool on)
         {
@@ -2728,7 +2910,7 @@ struct Sector9Editor::Root : juce::Component
     {
         auto bar = titleBar();
         // canvas order; each tab as wide as its name
-        const std::vector<juce::TextButton*> order { &engineTab, &dacTab, &preampTab, &chopTab, &layersTab, &stretchTab, &printTab, &libraryTab, &outputsTab, &prefsTab };
+        const std::vector<juce::TextButton*> order { &engineTab, &dacTab, &preampTab, &chopTab, &layersTab, &stretchTab, &modTab, &printTab, &libraryTab, &outputsTab, &prefsTab };
         auto width = [] (juce::TextButton* t) { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (Fonts::label (10.0f).withExtraKerningFactor (0.1f), t->getButtonText())) + 22; };
         int total = 0;
         for (auto* t : order) total += width (t) + 3;
