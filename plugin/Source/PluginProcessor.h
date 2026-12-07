@@ -43,6 +43,8 @@ public:
     juce::AudioProcessorValueTreeState params;
 
 private:
+    static BusesProperties makeBuses();   // BusesProperties is protected in AudioProcessor
+
     struct Source
     {
         juce::File file;

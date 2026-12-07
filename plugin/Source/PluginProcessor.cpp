@@ -4,15 +4,6 @@
 
 namespace
 {
-    juce::AudioProcessor::BusesProperties makeBuses()
-    {
-        auto b = juce::AudioProcessor::BusesProperties()
-                     .withOutput ("Out 1", juce::AudioChannelSet::stereo(), true);
-        for (int i = 2; i <= Sector9Processor::numPads; ++i)
-            b = b.withOutput ("Out " + juce::String (i), juce::AudioChannelSet::stereo(), false);
-        return b;
-    }
-
     juce::AudioProcessorValueTreeState::ParameterLayout makeParams()
     {
         juce::StringArray names;
@@ -30,6 +21,14 @@ namespace
     {
         return md.containsKey (key) ? md[key].getFloatValue() : fallback;
     }
+}
+
+juce::AudioProcessor::BusesProperties Sector9Processor::makeBuses()
+{
+    auto b = BusesProperties().withOutput ("Out 1", juce::AudioChannelSet::stereo(), true);
+    for (int i = 2; i <= numPads; ++i)
+        b = b.withOutput ("Out " + juce::String (i), juce::AudioChannelSet::stereo(), false);
+    return b;
 }
 
 Sector9Processor::Sector9Processor()

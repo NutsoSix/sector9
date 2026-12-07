@@ -50,10 +50,10 @@ JUCE 8.0.15 skeleton, fetched by CMake: 16 pads on MIDI notes 36-51, 16 stereo o
 "Load folder" for WAVs exported by the readers (root key and loop read from the smpl chunk),
 and the seven machine models from the sound demo. VST3, CLAP (via clap-juce-extensions) and Standalone; AU on macOS.
 
-**Not compiled yet**: this machine has Visual Studio 2026 without the C++ workload. Install
-"Desktop development with C++" in the Visual Studio Installer, then:
+Builds on Windows with Visual Studio Build Tools 2022 (VST3, CLAP, Standalone all compile;
+not yet tried in a DAW):
 
 ```
-cmake -S plugin -B plugin/build -G "Visual Studio 18 2026" -A x64
+cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A x64
 cmake --build plugin/build --config Release
 ```
