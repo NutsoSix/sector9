@@ -335,7 +335,8 @@ struct PadWave : Panel
 {
     Shared& sh;
     Waveform wave;
-    juce::TextButton playB { "AUDITION PAD" }, clearB { "CLEAR PAD" }, loopB { "LOOP: FWD" }, undoB { "UNDO" };
+    juce::TextButton playB { "AUDITION PAD" }, clearB { "CLEAR PAD" }, loopB { "LOOP: FWD" }, undoB { "UNDO" }, locateB { "LOCATE FOLDER..." };
+    std::unique_ptr<juce::FileChooser> chooser;
     int dragEdge = -1;            // 0 start, 1 end, 2 new loop
     float anchor = 0.0f;
 
@@ -343,6 +344,10 @@ struct PadWave : Panel
     {
         for (auto* c : { (juce::Component*) &wave, (juce::Component*) &playB, (juce::Component*) &clearB, (juce::Component*) &loopB, (juce::Component*) &undoB })
             addAndMakeVisible (c);
+        addChildComponent (locateB);
+        locateB.getProperties().set ("hot", true);
+        locateB.setTooltip ("Pick a folder: every missing file is searched for there (and in its subfolders) by name");
+        locateB.onClick = [this] { locate (sh, chooser); };
         wave.emptyText = "EMPTY PAD - DRAG A SAMPLE ONTO A PAD BELOW";
         playB.onClick = [this] { sh.proc.keyboard.noteOn (1, Sector9Processor::firstNote + sh.pad, 0.9f);
                                  juce::Timer::callAfterDelay (1500, [this] { sh.proc.keyboard.noteOff (1, Sector9Processor::firstNote + sh.pad, 0.0f); }); };
@@ -353,6 +358,19 @@ struct PadWave : Panel
         undoB.onClick = [this] { undo (sh); };
         wave.onMouse = [this] (const juce::MouseEvent&, float f, int phase) { mouse (f, phase); };
         refresh();
+    }
+    static void locate (Shared& sh, std::unique_ptr<juce::FileChooser>& chooser)
+    {
+        const auto first = [&] { for (int p = 0; p < Sector9Processor::numPads; ++p) if (sh.proc.missingOrigin (p).isNotEmpty()) return sh.proc.missingOrigin (p); return juce::String(); }();
+        chooser = std::make_unique<juce::FileChooser> ("Where are the missing files? (subfolders are searched too)",
+                                                       Sector9Processor::originFile (first).getParentDirectory());
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [&sh] (const juce::FileChooser& fc)
+        {
+            if (fc.getResult() == juce::File()) return;
+            const int before = sh.proc.missingCount(), back = sh.proc.relink (fc.getResult());
+            sh.say (juce::String (back) + " of " + juce::String (before) + " missing pad(s) relinked from " + fc.getResult().getFileName());
+            sh.notify();
+        });
     }
     static void undo (Shared& sh)
     {
@@ -408,6 +426,10 @@ struct PadWave : Panel
         aside = src.empty() ? "" : khz (src.rate) + (src.audio.getNumChannels() > 1 ? " STEREO" : " MONO");
         wave.set (src.empty() ? nullptr : &src.audio, src.loopStart, src.loopEnd);
         wave.loopLabel = loopTypeName (src.loopType);
+        const auto& lost = sh.proc.missingOrigin (sh.pad);
+        wave.emptyText = lost.isNotEmpty() ? "MISSING: " + Sector9Processor::originFile (lost).getFullPathName().toUpperCase()
+                                           : juce::String ("EMPTY PAD - DRAG A SAMPLE ONTO A PAD BELOW");
+        locateB.setVisible (sh.proc.missingCount() > 0);
         wave.caption = src.empty() ? "" : "ROOT " + noteName (src.root) + "  -  "
                      + (src.loopStart >= 0 ? juce::String (loopTypeName (src.loopType)) + " " + juce::String (src.loopStart) + "-" + juce::String (src.loopEnd)
                                            : juce::String ("ONE-SHOT - DRAG ACROSS THE WAVE TO LOOP"))
@@ -426,7 +448,8 @@ struct PadWave : Panel
         playB.setBounds (b.removeFromLeft (130)); b.removeFromLeft (6);
         clearB.setBounds (b.removeFromLeft (110)); b.removeFromLeft (6);
         loopB.setBounds (b.removeFromLeft (120));
-        undoB.setBounds (b.removeFromRight (90));
+        undoB.setBounds (b.removeFromRight (90)); b.removeFromRight (6);
+        locateB.setBounds (b.removeFromRight (150));
     }
 };
 
@@ -567,8 +590,10 @@ struct Pad : juce::Component, juce::DragAndDropTarget, juce::FileDragAndDropTarg
         g.drawText (noteName (Sector9Processor::firstNote + index), in.withHeight (13).translated (0, -13), juce::Justification::right);
         auto foot = in.removeFromBottom (16);
         g.setFont (Fonts::label (12.0f));
-        g.setColour (src.empty() ? col::inkSoft : col::ink);
-        g.drawFittedText (src.empty() ? "--" : src.name.toUpperCase(), in, juce::Justification::centredLeft, 2);
+        const auto& lost = sh.proc.missingOrigin (index);
+        g.setColour (lost.isNotEmpty() ? col::orangeDark : src.empty() ? col::inkSoft : col::ink);
+        g.drawFittedText (lost.isNotEmpty() ? "MISSING\n" + Sector9Processor::originFile (lost).getFileName().toUpperCase()
+                                            : src.empty() ? juce::String ("--") : src.name.toUpperCase(), in, juce::Justification::centredLeft, 2);
         if (! src.empty())
         {
             g.setFont (Fonts::screen (16.0f));
@@ -1846,6 +1871,8 @@ Sector9Editor::Sector9Editor (Sector9Processor& p) : AudioProcessorEditor (p), p
     root->setWantsKeyboardFocus (true);          // Ctrl+Z reaches it when nothing else has focus
     if (Prefs::get().mountCratesOnOpen() && proc.mounted().empty() && ! Prefs::get().crateFolders().isEmpty())
         PrefsPage::mountCrates (shared);         // PREFS: crate folders mount when SECTOR-9 opens
+    if (const int lost = proc.missingCount(); lost > 0)
+        shared.say (juce::String (lost) + " pad(s) could not find their files - LOCATE FOLDER on the loop view");
     root->setBounds (0, 0, designW, designH);
     setResizable (true, true);
     setResizeLimits (800, 800 * designH / designW, 1920, 1920 * designH / designW);

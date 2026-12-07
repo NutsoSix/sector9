@@ -7,7 +7,22 @@
 #include "../Source/Chop.h"
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
+#include <atomic>
 #include <functional>
+
+// Allocation watch: every heap allocation or free made while `inAudio` is set on this thread is
+// counted. The audio thread must make none (an allocation can block on a lock and cause a dropout).
+namespace { std::atomic<long> audioAllocs { 0 }; thread_local bool inAudio = false; }
+void* operator new (std::size_t n)                  { if (inAudio) ++audioAllocs; if (void* p = std::malloc (n ? n : 1)) return p; throw std::bad_alloc(); }
+void* operator new[] (std::size_t n)                { return operator new (n); }
+void* operator new (std::size_t n, const std::nothrow_t&) noexcept   { if (inAudio) ++audioAllocs; return std::malloc (n ? n : 1); }
+void* operator new[] (std::size_t n, const std::nothrow_t&) noexcept { if (inAudio) ++audioAllocs; return std::malloc (n ? n : 1); }
+void operator delete (void* p) noexcept             { if (p != nullptr && inAudio) ++audioAllocs; std::free (p); }
+void operator delete[] (void* p) noexcept           { operator delete (p); }
+void operator delete (void* p, std::size_t) noexcept   { operator delete (p); }
+void operator delete[] (void* p, std::size_t) noexcept { operator delete (p); }
 
 namespace
 {
@@ -64,7 +79,9 @@ Run render (Sector9Processor& p, double rate, int total, std::vector<std::pair<i
         juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), chans, n);
         juce::MidiBuffer midi;
         for (auto& [pos, m] : events) if (pos >= start && pos < start + n) midi.addEvent (m, pos - start);
+        inAudio = true;
         p.processBlock (view, midi);
+        inAudio = false;
         for (int b = 0; b < p.getBusCount (false); ++b)
         {
             const int off = p.getChannelIndexInProcessBlockBuffer (false, b, 0);
@@ -588,6 +605,112 @@ int main (int argc, char** argv)
         check (pr2.ok && p.padSource (4).name == "sine P2", "printing a print is generation 2");
         check (p.undo() && p.padSource (4).empty(), "a print is one undo step");
         folder.deleteRecursively();
+    }
+
+    // 21. The audio thread never allocates: a busy session with every feature in use.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Akai S950"));
+        auto layout = p.getBusesLayout();
+        for (int b = 1; b < 4; ++b) layout.outputBuses.getReference (b) = juce::AudioChannelSet::stereo();
+        p.setBusesLayout (layout);
+        for (int k = 0; k < Sector9Processor::numPads; ++k)
+        {
+            auto s = sine (200.0 + 50 * k, 44100.0, 0.5, k % 2 ? 2000 : -1, k % 2 ? 2999 : -1, 60, false, k % 3 == 0 ? 2 : 1);
+            s.loopType = k % 4 == 1 ? 1 : 0;
+            p.setPad (k, std::move (s));
+            setParam (p, Sector9Processor::padParam (k, "cutoff").toRawUTF8(), 2000.0f);
+            setParam (p, Sector9Processor::padParam (k, "reso").toRawUTF8(), 0.5f);
+            setParam (p, Sector9Processor::padParam (k, "attack").toRawUTF8(), 0.01f);
+            setParam (p, Sector9Processor::padParam (k, "choke").toRawUTF8(), (float) (k % 3));
+            setParam (p, Sector9Processor::padParam (k, "out").toRawUTF8(), (float) (k % 4));
+        }
+        std::vector<std::pair<int, juce::MidiMessage>> ev;
+        for (int k = 0; k < 64; ++k) ev.push_back ({ 300 * k, on (36 + k % 16) });
+        for (int k = 0; k < 64; ++k) ev.push_back ({ 300 * k + 150, off (36 + (k + 5) % 16) });
+        std::sort (ev.begin(), ev.end(), [] (auto& a, auto& b) { return a.first < b.first; });
+        audioAllocs = 0;
+        render (p, 48000.0, 48000, ev, 64, [&] (int start)
+        {
+            if (start % 4096 == 0)                  // automation while it plays
+            {
+                auto* prm = p.params.getParameter (Sector9Processor::padParam (3, "tune"));
+                prm->setValueNotifyingHost (prm->convertTo0to1 ((float) ((start / 4096) % 7)));
+            }
+        });
+        const long seen = audioAllocs.load();
+        inAudio = true; auto* probe = new int (7); delete probe; inAudio = false;      // the watch itself must see these two
+        check (audioAllocs.load() - seen == 2, "allocation watch works (counted a deliberate new + delete)");
+        check (seen == 0, "no heap allocation or free on the audio thread in a busy session: " + juce::String ((int) seen));
+    }
+
+    // 22. CPU: 32 held voices, filter and resonance on, envelope, 96 kHz, 64-sample blocks.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));      // 32 voices, cubic: the heaviest path
+        setParam (p, "mode", 1.0f);
+        p.setPad (0, sine (441.0, 44100.0, 1.0, 2000, 40000, 60, false, 2));
+        setParam (p, Sector9Processor::padParam (0, "cutoff").toRawUTF8(), 3000.0f);
+        setParam (p, Sector9Processor::padParam (0, "reso").toRawUTF8(), 0.6f);
+        setParam (p, Sector9Processor::padParam (0, "velcut").toRawUTF8(), 0.5f);
+        setParam (p, Sector9Processor::padParam (0, "attack").toRawUTF8(), 0.05f);
+        std::vector<std::pair<int, juce::MidiMessage>> ev;
+        for (int k = 0; k < 32; ++k) ev.push_back ({ k, on (36 + k) });
+        const double seconds = 10.0;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        render (p, 96000.0, (int) (seconds * 96000), ev, 64);
+        const double load = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0 / seconds;
+        std::printf ("      cpu: %d voices at 96 kHz use %.1f %% of one core (render-copy overhead included)\n", p.activeVoices(), load * 100.0);
+        check (p.activeVoices() == 32 && load < 0.5, "32 filtered voices at 96 kHz run well inside real time: " + juce::String (load * 100.0, 1) + " % of a core");
+    }
+
+    // 23. Moved files: pads come back MISSING, keep their references through a save, and relink.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9_relink");
+        tmp.deleteRecursively();
+        auto oldDir = tmp.getChildFile ("old").getChildFile ("kit"), newDir = tmp.getChildFile ("moved").getChildFile ("library").getChildFile ("kit");
+        oldDir.createDirectory();
+        fixtures.getChildFile ("akai_hd.iso").copyFileTo (oldDir.getChildFile ("akai_hd.iso"));
+        auto wavFile = oldDir.getChildFile ("break.wav");
+        {
+            auto src = sine (441.0, 44100.0, 1.0);
+            juce::WavAudioFormat wav;
+            auto* os = wavFile.createOutputStream().release();
+            JUCE_BEGIN_IGNORE_DEPRECATION_WARNINGS
+            std::unique_ptr<juce::AudioFormatWriter> w (os != nullptr ? wav.createWriterFor (os, 44100.0, 1, 24, {}, 0) : nullptr);
+            JUCE_END_IGNORE_DEPRECATION_WARNINGS
+            if (w != nullptr) w->writeFromAudioSampleBuffer (src.audio, 0, src.audio.getNumSamples());
+        }
+        juce::MemoryBlock state;
+        {
+            Sector9Processor a;
+            a.loadPad (0, wavFile);
+            a.chopToPads (a.padSource (0), chop::grid (44100, 4), 1);                 // pads 2-5: slices
+            juce::String error;
+            auto* img = a.mount (oldDir.getChildFile ("akai_hd.iso"), error);
+            a.loadFromDisk (6, *img, img->samples[0], error);                          // pad 7: disk sample
+            a.setLoop (2, 100, 4000, 1);
+            a.getStateInformation (state);
+        }
+        tmp.getChildFile ("moved").createDirectory();
+        check (tmp.getChildFile ("old").moveFileTo (tmp.getChildFile ("moved").getChildFile ("library")) && ! oldDir.exists(), "test setup: kit folder moved");
+        juce::MemoryBlock again;
+        {
+            Sector9Processor b;
+            b.setStateInformation (state.getData(), (int) state.getSize());
+            check (b.missingCount() == 6 && b.padSource (2).empty() && b.missingOrigin (2).endsWith ("#11025-22050"),
+                   "after moving the folder, 6 pads come back missing with their references: " + juce::String (b.missingCount()));
+            b.getStateInformation (again);                                             // saving now must not lose them
+        }
+        Sector9Processor c;
+        c.setStateInformation (again.getData(), (int) again.getSize());
+        const int back = c.relink (tmp.getChildFile ("moved"));
+        check (back == 6 && c.missingCount() == 0 && c.padSource (2).audio.getNumSamples() == 11025 && c.padSource (2).loopType == 1
+                 && c.padSource (2).loopStart == 100 && ! c.padSource (6).empty() && c.padSource (6).origin.startsWith (newDir.getFullPathName()),
+               "a save keeps missing pads; relink finds all 6 (WAV, slices with their loop edit, disk sample): " + juce::String (back));
+        tmp.deleteRecursively();
     }
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);

@@ -90,6 +90,17 @@ public:
         Sector9Processor& proc;
     };
     bool undo();                                               // false when there is nothing to undo
+
+    // Pads whose file or disk image was not found when a session loaded. They keep their origin, so
+    // saving again doesn't lose it; relink() searches a folder (and its subfolders) for the files by
+    // name and reloads every pad it can. Returns how many came back.
+    const juce::String& missingOrigin (int pad) const { return missing[(size_t) pad]; }
+    int missingCount() const { return (int) std::count_if (missing.begin(), missing.end(), [] (const juce::String& m) { return m.isNotEmpty(); }); }
+    int relink (const juce::File& folder);
+    static juce::File originFile (const juce::String& origin)     // the file part of "path", "path|id", "path#a-b"
+    {
+        return juce::File (origin.upToFirstOccurrenceOf ("|", false, false).upToFirstOccurrenceOf ("#", false, false));
+    }
     juce::String undoName() const { return undoSteps.empty() ? juce::String() : undoSteps.back().what; }
     const Source& padSource (int pad) const { return sources[(size_t) pad]; }
     juce::String padDescription (int pad) const;
@@ -155,6 +166,8 @@ private:
 
     struct UndoStep { juce::String what; std::vector<std::pair<int, Source>> pads; };
     std::vector<UndoStep> undoSteps;
+    std::array<juce::String, numPads> missing, missingLoop;    // origin and loop edit of pads not found
+    void applyLoopEdit (int pad, const juce::String& loop);
     int undoDepth = 0;
     bool recording = true;                                     // off while restoring a session or undoing
     static constexpr size_t maxUndo = 16;

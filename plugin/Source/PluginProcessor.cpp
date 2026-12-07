@@ -236,9 +236,10 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             else if (v.env != sustain) v.env = sustain + (v.env - sustain) * decayMul;
             if (v.fading && (v.fade -= fadeStep) <= 0.0f) { v.sample = nullptr; break; }
             const float g = velGain * v.env * v.fade * outGain;
-            for (int c = 0; c < 2; ++c)
+            // A mono sample is computed once and sent to both sides (the two results would be identical).
+            for (int c = 0; c < juce::jmin (chans, 2); ++c)
             {
-                const auto* d = ps.data.getReadPointer (juce::jmin (c, chans - 1));
+                const auto* d = ps.data.getReadPointer (c);
                 double s = alternate ? interpolate (d, n, foldAlternate (v.pos, ls, le), interp, ls, le,
                                                     v.pos > le ? Seam::mirrorBoth : Seam::mirrorEnd)
                                      : interpolate (d, n, v.pos, interp, looped ? ls : -1, looped ? le : -1);
@@ -255,7 +256,8 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
                     f[0] = 2.0 * v1 - f[0]; f[1] = 2.0 * v2 - f[1];
                     s = v2;
                 }
-                out.addSample (c, i, (float) s * g * (c == 0 ? gl : gr));
+                if (chans > 1) out.addSample (c, i, (float) s * g * (c == 0 ? gl : gr));
+                else { out.addSample (0, i, (float) s * g * gl); out.addSample (1, i, (float) s * g * gr); }
             }
             v.pos += step;
         }
@@ -383,6 +385,7 @@ int Sector9Processor::loadFolder (const juce::File& folder)
 
 void Sector9Processor::setPad (int pad, Source source)
 {
+    if (pad < numPads) missing[(size_t) pad].clear();         // anything put on the pad replaces a missing file
     if (recording && pad < numPads)
     {
         if (undoDepth == 0) openStep ("pad " + juce::String (pad + 1));
@@ -711,6 +714,40 @@ void Sector9Processor::audition (const disk::Image& img, const disk::SampleInfo&
     auditionSource (std::move (src));
 }
 
+void Sector9Processor::applyLoopEdit (int pad, const juce::String& loop)
+{
+    if (loop == "none") setLoop (pad, -1, -1, 0);
+    else if (loop.isNotEmpty())
+    {
+        juce::StringArray f; f.addTokens (loop, ",", {});
+        setLoop (pad, f[0].getIntValue(), f[1].getIntValue(), f[2].getIntValue());
+    }
+}
+
+int Sector9Processor::relink (const juce::File& folder)
+{
+    UndoGroup group (*this, "relink " + folder.getFileName());
+    int found = 0;
+    for (int p = 0; p < numPads; ++p)
+    {
+        const auto origin = missing[(size_t) p];
+        if (origin.isEmpty()) continue;
+        const auto oldFile = originFile (origin);
+        auto candidates = folder.findChildFiles (juce::File::findFiles, true, oldFile.getFileName());
+        if (candidates.isEmpty()) continue;
+        // Prefer the candidate whose parent folder names match the old path's the furthest up.
+        std::sort (candidates.begin(), candidates.end(), [&] (const juce::File& a, const juce::File& b)
+        {
+            auto score = [&] (juce::File f) { int s = 0; for (auto o = oldFile; o.getParentDirectory() != o && f.getFileName().equalsIgnoreCase (o.getFileName()); o = o.getParentDirectory(), f = f.getParentDirectory()) ++s; return s; };
+            return score (a) > score (b);
+        });
+        const auto fresh = candidates.getFirst().getFullPathName() + origin.substring (oldFile.getFullPathName().length());
+        const auto loop = missingLoop[(size_t) p];
+        if (restorePad (p, fresh)) { ++found; applyLoopEdit (p, loop); missingLoop[(size_t) p].clear(); }
+    }
+    return found;
+}
+
 bool Sector9Processor::restorePad (int pad, const juce::String& origin)
 {
     const auto base = origin.upToFirstOccurrenceOf ("#", false, false);
@@ -757,8 +794,10 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
     auto state = params.copyState();
     for (int p = 0; p < numPads; ++p)
     {
-        state.setProperty ("pad" + juce::String (p), sources[(size_t) p].origin, nullptr);
-        state.setProperty ("loop" + juce::String (p), sources[(size_t) p].loopEdit, nullptr);
+        state.setProperty ("pad" + juce::String (p), sources[(size_t) p].empty() && missing[(size_t) p].isNotEmpty()
+                                                         ? missing[(size_t) p] : sources[(size_t) p].origin, nullptr);
+        state.setProperty ("loop" + juce::String (p), sources[(size_t) p].empty() && missing[(size_t) p].isNotEmpty()
+                                                          ? missingLoop[(size_t) p] : sources[(size_t) p].loopEdit, nullptr);
     }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
@@ -775,14 +814,9 @@ void Sector9Processor::setStateInformation (const void* data, int size)
     {
         const auto origin = state.getProperty ("pad" + juce::String (p)).toString();
         if (origin.isEmpty()) clearPad (p);
-        else restorePad (p, origin);
         const auto loop = state.getProperty ("loop" + juce::String (p)).toString();
-        if (loop == "none") setLoop (p, -1, -1, 0);
-        else if (loop.isNotEmpty())
-        {
-            juce::StringArray f; f.addTokens (loop, ",", {});
-            setLoop (p, f[0].getIntValue(), f[1].getIntValue(), f[2].getIntValue());
-        }
+        if (origin.isNotEmpty() && ! restorePad (p, origin)) { clearPad (p); missing[(size_t) p] = origin; missingLoop[(size_t) p] = loop; }
+        else applyLoopEdit (p, loop);
     }
     undoSteps.clear();
     applyParameterChangesNow();
