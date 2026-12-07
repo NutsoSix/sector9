@@ -158,7 +158,8 @@ int main (int argc, char** argv)
 
         const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
         worst = juce::jmax (worst, ms);
-        if (ms > 2000.0) { ++slow; std::printf ("slow: %.0f ms in case %lld (%s)\n", ms, currentCase, currentBase); }
+        // An HFE capture is MFM-decoded bit by bit first: about 2 s under ASan for 1.6 MB, 0.2 s in Release.
+        if (ms > (juce::String (currentBase).endsWithIgnoreCase (".hfe") ? 6000.0 : 2000.0)) { ++slow; std::printf ("slow: %.0f ms in case %lld (%s)\n", ms, currentCase, currentBase); }
         if ((currentCase + 1) % 5000 == 0) std::printf ("%lld cases...\n", currentCase + 1);
     }
     std::printf ("%lld cases from %d fixtures: %lld opened (%lld samples decoded), %lld refused, %lld slow, %lld absurd lengths; %lld program zones, %lld bad; slowest %.0f ms\n",

@@ -4,7 +4,10 @@ Python readers find in each: id, rate, root key, loop, length and a checksum of 
 The plugin's C++ readers are tested against this manifest (plugin/Tests/DiskTests.cpp), so the two
 implementations must agree sample for sample.
 
-  python make_fixtures.py OUTDIR [EFE_DIR]     EFE_DIR: optional folder of real Ensoniq .efe files
+  python make_fixtures.py OUTDIR [EFE_DIR] [--real DIR]
+      EFE_DIR: optional folder of real Ensoniq .efe files
+      --real DIR: real disk images (any supported format; .HFE floppy captures first go through
+                  hfe_to_img.py). They stay where they are: the manifest only points at them.
 """
 import json, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -62,22 +65,29 @@ def ensoniq_manifest(path):
     return out
 
 
-def ensoniq_layer1(b):
-    """Layer 1's zones from its key map alone (layer words 19-106 = keys A0-C8, MIDI 21-108):
-    [{id, lo, hi}]. The C++ reader takes the same zones from each wavesample's own key-range words,
-    so agreement checks one against the other."""
-    o = er._ptr(b, 45)
-    if not o or o + er.BLK_HDR + 2 * er.LAYER_WORDS > len(b): return []
-    keys = {}
-    for key in range(88):
-        w = er._hi(b, o, 19 + key)
-        if w: keys.setdefault(w, []).append(key + 21)
+def ensoniq_patch0(b):
+    """Patch 0's zones (EPS spec MKB2: instrument word 17 = patch 0's layers, 21 = key-down layers,
+    26-27 = key range; layer words 19-106 = one wavesample per key, A0-C8 = MIDI 21-108): [{id, lo, hi}],
+    one per run of keys, layer by layer. The C++ reader must build the same zones."""
+    layers = er._hi(b, 0, 17) & er._hi(b, 0, 21)
+    lo_key, hi_key = er._hi(b, 0, 26), er._hi(b, 0, 27)
     out = []
-    for w, ks in sorted(keys.items()):
-        wo = er._ptr(b, 61 + 2 * w)
-        if not wo: continue
-        copy = er._hi(b, wo, 12)
-        out.append({'id': 'WS%03d' % (copy or w), 'lo': min(ks), 'hi': max(ks)})
+    for L in range(8):
+        if not (layers >> L) & 1: continue
+        o = er._ptr(b, 45 + 2 * L)
+        if not o or o + er.BLK_HDR + 2 * er.LAYER_WORDS > len(b): continue
+        key = 0
+        while key < 88:
+            w = er._hi(b, o, 19 + key)
+            end = key
+            while end + 1 < 88 and er._hi(b, o, 19 + end + 1) == w: end += 1
+            first, last, key = key + 21, end + 21, end + 1
+            wo = er._ptr(b, 61 + 2 * w) if 0 < w <= 127 else 0
+            if not wo or wo + er.BLK_HDR + 2 * er.WS_WORDS > len(b): continue
+            lo, hi = max(first, lo_key), min(last, hi_key)
+            if hi < lo: continue
+            copy = er._hi(b, wo, 12)
+            out.append({'id': 'WS%03d' % (copy or w), 'lo': lo, 'hi': hi})
     return out
 
 
@@ -105,15 +115,20 @@ def roland12_manifest(path):
 
 # ---------- images ----------
 def ensoniq_instrument(name, wavesamples):
-    """wavesamples: list of (audio words, root, loop mode, period, loop start, loop end). Layer 1 spreads them over the keys."""
+    """wavesamples: list of (audio words, root, loop mode, period, loop start, loop end). Layer 1 spreads them over
+    the keys for velocities 0-63; layer 2 plays wavesample 1 over the whole keyboard for 64-127. Patch 0 plays
+    both on key-down (words 17, 21); key range A0-C8 (26-27)."""
     def block(words):
         out = bytearray(10)
         for v in words: out += bytes([v & 0xFF, 0])
         return out
     inst = [0] * er.INST_WORDS; inst[:12] = list(name.ljust(12).encode())
-    layer = [0] * er.LAYER_WORDS; layer[:12] = list(b'LAYER 1     ')
+    inst[17], inst[21], inst[26], inst[27] = 0b11, 0xFF, 21, 108
+    layer = [0] * er.LAYER_WORDS; layer[:12] = list(b'LAYER 1     '); layer[15], layer[16] = 0, 63
     for k in range(88): layer[19 + k] = 1 + k * len(wavesamples) // 88
-    body = bytearray(); ws_off = 0x290 + 0xE0; parts = []
+    layer2 = [0] * er.LAYER_WORDS; layer2[:12] = list(b'LAYER 2     '); layer2[15], layer2[16] = 64, 127
+    for k in range(88): layer2[19 + k] = 1
+    body = bytearray(); ws_off = 0x290 + 2 * 0xE0; parts = []
     for i, (audio, root, mode, period, ls, le) in enumerate(wavesamples):
         inst[61 + 2 * (i + 1)], inst[62 + 2 * (i + 1)] = (ws_off // 16) >> 8, (ws_off // 16) & 0xFF
         ws = [0] * er.WS_WORDS; ws[:12] = list(f'WS {i + 1}'.ljust(12).encode())
@@ -123,29 +138,43 @@ def ensoniq_instrument(name, wavesamples):
         blob = block(ws) + struct.pack('>%dh' % len(audio), *audio)
         blob += bytes(-len(blob) % 16)
         parts.append(blob); ws_off += len(blob)
-    inst[45], inst[46] = 0x00, 0x29
-    return bytes(block(inst) + block(layer) + b''.join(parts))
+    inst[45], inst[46] = 0x00, 0x29                       # layer 1 at 0x290
+    inst[47], inst[48] = 0x00, 0x37                       # layer 2 at 0x370 (block(layer) is 0xE0 bytes)
+    return bytes(block(inst) + block(layer) + block(layer2) + b''.join(parts))
 
 
 def akai_program(name, keygroups):
     """S1000 program (akaiutil_file.h): 150-byte header, keygroup count at 42; 150-byte keygroups with key
     range at 3-4, cents/semitones at 5-6, four 24-byte velocity zones from 34 (name, vel lo/hi, cents, semitones).
-    keygroups: [(lo, hi, semis, [(sample, vel_lo, vel_hi, zone_semis), ...])]"""
+    keygroups: [(lo, hi, semis, [(sample, vel_lo, vel_hi, zone_semis[, pan, play_mode]), ...])]
+    Zone pan (+/-50) at 18, playback mode at 19."""
     h = bytearray(150); h[0] = 1; h[3:15] = ta.an(name); h[42] = len(keygroups)
     for lo, hi, semis, zones in keygroups:
         k = bytearray(150); k[0] = 2; k[3], k[4] = lo, hi; k[6] = semis & 0xFF
         for z in range(4):
             o = 34 + 24 * z
             if z < len(zones):
-                s, vlo, vhi, zs = zones[z]
+                s, vlo, vhi, zs, pan, mode = (tuple(zones[z]) + (0, 0))[:6]
                 k[o:o + 12] = ta.an(s); k[o + 12], k[o + 13] = vlo, vhi; k[o + 15] = zs & 0xFF
+                k[o + 18] = pan & 0xFF; k[o + 19] = mode
             else:
                 k[o:o + 12] = ta.an('')
         h += k
     return bytes(h)
 
 
-def build(out, efe_dir=None):
+def real_manifest(path):
+    """Whichever Python reader accepts the image (same order of signature strength as the plugin)."""
+    for read in (roland7_manifest, ensoniq_manifest, akai_manifest, roland12_manifest):
+        try:
+            got = read(path)
+            if got: return got
+        except Exception:
+            continue
+    return None
+
+
+def build(out, efe_dir=None, real_dir=None):
     os.makedirs(out, exist_ok=True)
     man = {}
     # Akai: floppy, and a hard disk with a partition table, a deleted volume and an L/R pair
@@ -163,7 +192,7 @@ def build(out, efe_dir=None):
                                        ('KIT', ord('p'), akai_program('KIT', [
                                            (36, 36, 0, [('AMEN 1', 1, 127, 0)]),
                                            (48, 59, 0, [('STR LONG', 1, 127, 0)]),
-                                           (60, 60, 2, [('BELL', 1, 63, 0), ('AMEN 1', 64, 127, -12), ('NOT HERE', 1, 127, 0)])]))]),
+                                           (60, 60, 2, [('BELL', 1, 63, 0, -50), ('AMEN 1', 64, 127, -12, 0, 4), ('NOT HERE', 1, 127, 0)])]))]),
                           ('GONE', 0, [('PAD-C3', ord('s'), pad)])]),
                     (30, [('VOX', 3, [('CHOIR-L', ord('s') | 0x80, left), ('CHOIR-R', ord('s') | 0x80, right)])])])
     man['akai_hd.iso'] = akai_manifest(p)
@@ -193,7 +222,7 @@ def build(out, efe_dir=None):
             try: man['real/' + fn] = ensoniq_manifest(src)
             except ValueError: continue
             man['real/' + fn + '#path'] = src
-            man['real/' + fn + '#zones'] = ensoniq_layer1(open(src, 'rb').read()[512:])
+            man['real/' + fn + '#zones'] = {'P:': ensoniq_patch0(open(src, 'rb').read()[512:])}
 
     # Roland S-7xx: CD image and HD floppy, including an L/R pair
     cd, _ = t7.build_hd([('STR:Vln Mt1 G_4', 30000, (20000, 29990), 0, 1, 67, 0, False),
@@ -216,11 +245,48 @@ def build(out, efe_dir=None):
                            t12.tone('KICK', 1, 36, 1, 3, 1, 3 * 12288 + 10, 3 * 12288 + 9000, 3 * 12288 + 9000, 2),
                            t12.tone('ALT LOOP', 0, 48, 0, 0, 1, 0, 12000, 6000, 1)]):
         img[r12.OFF_TONES + i * 128:r12.OFF_TONES + (i + 1) * 128] = t
-    # one patch (rs12.h): name at 0xFC00, tone-to-key map 1 at +17: keys 0-59 tone 0 (I11), 60-108 tone 2 (I13)
-    img[0xFC00:0xFC00 + 12] = b'PIANO SPLIT '
-    for key in range(109): img[0xFC00 + 17 + key] = 0 if key < 60 else 2
+    s50 = bytearray(img)
+    # S-550 patches (rs12.h; S-550 manual): 256 bytes from 0xFC00, key mode +15, threshold +16, maps at
+    # +17 and +126 over C0-C9 (MIDI 12-120). Patch 1, Normal: I11 below C4, I13 from C4.
+    # Patch 2, V-Sw at 64: I11 everywhere soft, I13 everywhere hard. Output level (+237) 127.
+    for pi, name, mode in ((0, b'PIANO SPLIT ', 0), (1, b'VEL SWITCH  ', 1)):
+        pt = 0xFC00 + pi * 256
+        img[pt:pt + 12] = name; img[pt + 15] = mode; img[pt + 16] = 64; img[pt + 237] = 127
+        for i in range(109):
+            img[pt + 17 + i] = (0 if i + 12 < 60 else 2) if mode == 0 else 0
+            img[pt + 126 + i] = 2
     open(os.path.join(out, 'roland12.out'), 'wb').write(img)
     man['roland12.out'] = roland12_manifest(os.path.join(out, 'roland12.out'))
+    # The same tones on an S-50 disk (s50dir.h): 512-byte patches, key mode +19, threshold +20, maps at
+    # +40 and +168 with index = MIDI note, output level at +298. One patch: I13 up to B3, I11 from C4.
+    pt = 0xFC00
+    s50[pt:pt + 12] = b'S50 SPLIT   '; s50[pt + 298] = 127
+    for i in range(128): s50[pt + 40 + i] = 2 if i < 60 else 0; s50[pt + 168 + i] = 0
+    open(os.path.join(out, 'roland50.out'), 'wb').write(s50)
+    man['roland50.out'] = roland12_manifest(os.path.join(out, 'roland50.out'))
+
+    # The Akai floppy again as an HFE capture (MFM, 80 tracks x 2 sides x 5 or 10 x 1024 bytes): the plugin
+    # must read the same samples from it.
+    import hfe_to_img
+    fl = open(os.path.join(out, 'akai_floppy.img'), 'rb').read()
+    nsec = 5 if len(fl) == 819200 else 10
+    open(os.path.join(out, 'akai_floppy.hfe'), 'wb').write(hfe_to_img.encode(fl, len(fl) // (2 * nsec * 1024), 2, nsec, 1024))
+    man['akai_floppy.hfe'] = man['akai_floppy.img']
+
+    if real_dir:
+        for fn in sorted(os.listdir(real_dir)):
+            src = os.path.join(real_dir, fn)
+            if not os.path.isfile(src) or fn.lower().endswith('.hfe'): continue
+            got = real_manifest(src)
+            if got is None: print('real: no reader accepts', fn); continue
+            man['real/' + fn] = got
+            man['real/' + fn + '#path'] = os.path.abspath(src)
+            try:                                            # Ensoniq disks: every instrument's patch-0 zones
+                img = er.EnsoniqImage(src)
+                zones = {'P:' + e.path + '/': ensoniq_patch0(img.read(e)) for e in img.walk() if e.type == 0x03 and not e.multi}
+                if zones: man['real/' + fn + '#zones'] = zones
+            except Exception:
+                pass
 
     json.dump(man, open(os.path.join(out, 'manifest.json'), 'w'), indent=1)
     print(f'{len([k for k in man if "#" not in k])} images, '
@@ -228,5 +294,11 @@ def build(out, efe_dir=None):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) not in (2, 3): sys.exit(__doc__)
-    build(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)
+    args = sys.argv[1:]
+    real = None
+    if '--real' in args:
+        i = args.index('--real')
+        if i + 1 >= len(args): sys.exit(__doc__)
+        real = args[i + 1]; del args[i:i + 2]
+    if len(args) not in (1, 2): sys.exit(__doc__)
+    build(args[0], args[1] if len(args) == 2 else None, real)

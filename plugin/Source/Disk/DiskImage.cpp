@@ -1,4 +1,5 @@
 #include "DiskImage.h"
+#include <tuple>
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -133,6 +134,12 @@ public:
                 zone.loVel = juce::jlimit (1, 127, (int) raw[vz + 12]);
                 zone.hiVel = juce::jlimit (zone.loVel, 127, (int) raw[vz + 13]);
                 zone.tune = kgTune + (signed char) raw[vz + 15] + (signed char) raw[vz + 14] / 100.0;
+                // Pan +/-50 at 18 (the factory WORK STATION floppy pans every L/R pair -50/+50) and playback
+                // mode at 19 (akaiutil: 0 as sample, 1 loop in release, 2 loop until release, 3 no loop, 4 to end;
+                // the factory drum kit uses 4). Loudness (16) and filter (17) offsets are not read: no source
+                // gives their scale.
+                zone.pan = juce::jlimit (-1.0f, 1.0f, (signed char) raw[vz + 18] / 50.0f);
+                zone.playMode = raw[vz + 19] <= 4 ? raw[vz + 19] : 0;
                 p.zones.push_back (zone);
             }
         }
@@ -422,34 +429,58 @@ public:
     static size_t ptr (const std::vector<u8>& b, int w) { return ((size_t) hi (b, 0, w) << 8 | (size_t) hi (b, 0, w + 1)) * 16; }
     static juce::String nm (const std::vector<u8>& b, size_t o) { juce::String s; for (int i = 0; i < 12; ++i) { auto c = hi (b, o, i); s += (c >= 32 && c < 127) ? (juce::juce_wchar) c : ' '; } return s.trimEnd(); }
 
-    // The instrument as a program: layer 1's wavesamples, each over its own key range. Word 45 points
-    // at layer 1; its words 19-106 name the wavesample for keys A0-C8 (MIDI 21-108). A wavesample's
-    // key range (words 132-133) and root (word 80) are MIDI note numbers: across the 30 factory
-    // instruments every range equals its layer-map keys + 21. Other layers (patch selects) and
-    // velocity are not mapped: their parameters are not documented in the sources used.
+    // The instrument as programs, following its own patch settings (EPS External Command Specification,
+    // MKB2, 7.1/7.2): instrument word 17 + n is patch n's layer bitmap (patch 0 = no patch button held),
+    // word 21 the layers that sound on key-down, 26-27 the key range, 28 the transposition; layer offsets
+    // at 45-60; a layer's words 15-16 are its velocity range and 19-106 its map: one wavesample per key,
+    // A0-C8 (MIDI 21-108). Each run of keys on one wavesample is a zone, at the wavesample's root (word 80).
+    // The map decides, not the wavesample's own key-range words (132-133): on the real ASR-10 "BLUES DRUMS"
+    // they overlap by a key where the map gives it to the neighbour. Patch 0 is the program; patches 1-3,
+    // when they differ, are offered as "NAME [Pn]". Key-up layers (release sounds) are not played.
     void addProgram (const std::vector<u8>& b, const juce::String& prefix, const juce::String& folder, const juce::String& inst)
     {
-        const size_t lo = ptr (b, 45);
-        if (lo == 0 || lo + blkHdr + 2 * (size_t) layerWords > b.size()) return;
-        std::set<int> layer1;
-        for (int key = 0; key < 88; ++key) if (const int w = hi (b, lo, 19 + key)) layer1.insert (w);
-        Program p;
-        p.id = "P:" + prefix;
-        p.name = inst;
-        p.folder = folder.isEmpty() ? inst : folder;
-        for (int k : layer1)
+        if (b.size() < blkHdr + 2 * 64) return;
+        const int keyDown = hi (b, 0, 21), keyUp = hi (b, 0, 22), lo = hi (b, 0, 26), top = hi (b, 0, 27);
+        const int transpose = (signed char) hi (b, 0, 28);
+        std::set<int> seen;
+        for (int patch = 0; patch < 4; ++patch)
         {
-            const size_t o = ptr (b, 61 + 2 * k);
-            if (o == 0 || o + blkHdr + 2 * (size_t) wsWords > b.size()) continue;
-            const int copyOf = hi (b, o, 12);             // a copy plays another wavesample's audio
-            Zone z;
-            z.sampleId = prefix + "WS" + juce::String (copyOf ? copyOf : k).paddedLeft ('0', 3);
-            z.loKey = hi (b, o, 132); z.hiKey = juce::jmax (z.loKey, hi (b, o, 133));
-            z.root = hi (b, o, 80);
-            p.zones.push_back (z);
+            const int layers = hi (b, 0, 17 + patch) & keyDown;
+            if (layers == 0 || ! seen.insert (layers).second) continue;
+            Program p;
+            p.id = "P:" + prefix + (patch > 0 ? "#" + juce::String (patch) : juce::String());
+            p.name = inst + (patch > 0 ? " [P" + juce::String (patch) + "]" : juce::String());
+            p.folder = folder.isEmpty() ? inst : folder;
+            if (hi (b, 0, 17 + patch) & keyUp) p.note = "its key-up (release) layer is not played";
+            for (int L = 0; L < 8; ++L)
+            {
+                if (((layers >> L) & 1) == 0) continue;
+                const size_t lo8 = ptr (b, 45 + 2 * L);
+                if (lo8 == 0 || lo8 + blkHdr + 2 * (size_t) layerWords > b.size()) continue;
+                const int vlo = juce::jlimit (1, 127, hi (b, lo8, 15)), vhi = juce::jlimit (vlo, 127, hi (b, lo8, 16));
+                // (Factory layers all carry 0-127; a layer with an empty range would never sound.)
+                for (int key = 0; key < 88;)
+                {
+                    const int k = hi (b, lo8, 19 + key);
+                    int end = key;
+                    while (end + 1 < 88 && hi (b, lo8, 19 + end + 1) == k) ++end;
+                    const int first = key + 21, last = end + 21;
+                    key = end + 1;
+                    const size_t o = k > 0 && k <= 127 ? ptr (b, 61 + 2 * k) : 0;
+                    if (o == 0 || o + blkHdr + 2 * (size_t) wsWords > b.size()) continue;
+                    const int copyOf = hi (b, o, 12);             // a copy plays another wavesample's audio
+                    Zone z;
+                    z.sampleId = prefix + "WS" + juce::String (copyOf ? copyOf : k).paddedLeft ('0', 3);
+                    z.loKey = juce::jmax (first, lo); z.hiKey = juce::jmin (last, top);
+                    if (z.hiKey < z.loKey) continue;                  // outside the instrument's key range
+                    z.loVel = vlo; z.hiVel = vhi;
+                    z.root = hi (b, o, 80);
+                    z.tune = transpose;
+                    if (find (z.sampleId) != nullptr) p.zones.push_back (z);
+                }
+            }
+            if (! p.zones.empty()) programs.push_back (std::move (p));
         }
-        p.zones.erase (std::remove_if (p.zones.begin(), p.zones.end(), [this] (const Zone& z) { return find (z.sampleId) == nullptr; }), p.zones.end());
-        if (! p.zones.empty()) programs.push_back (std::move (p));
     }
 
     void addInstrument (size_t fi, const std::vector<u8>& b, const juce::String& prefix, const juce::String& folder)
@@ -622,7 +653,7 @@ public:
     bool parse (juce::String& error)
     {
         if (bytes.n != diskSize) { error = "not a 720 KB Roland 12-bit sound disk"; return false; }
-        format = "Roland S-50 / S-550 / S-330 / W-30 sound disk (unverified on real disks)";
+        format = "Roland S-550 / S-330 / W-30 sound disk";
         label = "Sound disk";
         int found = 0;
         for (int i = 0; i < 32; ++i)
@@ -659,35 +690,68 @@ public:
             samples.push_back (s);
         }
         if (found == 0) { error = "no tones with wave data"; return false; }
-        // Patches (rs12.h, s550util): 16 x 256 bytes at 0xFC00, name 0-11, tone-to-key map 1 at 17-125.
-        // The map is read as MIDI note = index; s550util declares the table but never uses it, so this
-        // numbering is unverified until a real disk is checked.
-        for (int pi = 0; pi < 16; ++pi)
+        // Patches. S-550 / S-330 / W-30 (rs12.h, field order confirmed by the S-550 owner's manual's MIDI
+        // chart): 16 x 256 bytes at 0xFC00; name 0-11, key mode 15, V-Sw threshold 16, tone-to-key map 1
+        // at 17 and map 2 at 126, 109 keys each, C0-C9 (the manual's key range), so index + 12 = MIDI note.
+        // On a factory drum kit (RSB-5503 "Rok Drums 1") that puts the kick on 35/36, snare 38, toms and
+        // hi-hats alternating from 41: the General MIDI layout. S-50 (s50dir.h): 8 x 512 bytes; key mode
+        // 19, threshold 20, maps at 40 and 168, 128 keys, index = MIDI note (factory splits span A0-C8).
+        // Key modes (manual): 0 Normal, 1 V-Sw, 2 X-Fade, 3 V-Mix, 4 Unison.
+        const size_t pa = 0xFC00;
+        bool s50 = bytes[pa + 298] > 31 && bytes[pa + 237] <= 31;            // where the output level sits
+        for (int k = 1; k < 16 && ! s50; k += 2)                              // or: map bytes where S-550 names are
+            for (size_t i = 0; i < 12; ++i)
+                if (const int c = bytes[pa + (size_t) k * 256 + i]; c > 0 && c < 32) { s50 = true; break; }
+        const int count = s50 ? 8 : 16, keys = s50 ? 128 : 109, base = s50 ? 0 : 12;
+        const size_t size = s50 ? 512 : 256, modeAt = s50 ? 19 : 15, map1 = s50 ? 40 : 17;
+        if (s50) format = "Roland S-50 sound disk";
+        for (int pi = 0; pi < count; ++pi)
         {
-            const size_t pt = 0xFC00 + (size_t) pi * 256;
-            const auto pname = ascii (bytes, pt, 12);
+            const size_t pt = pa + (size_t) pi * size;
+            const auto pname = ascii (bytes, pt, 12).trim();
             if (pname.isEmpty()) continue;
             Program p;
             p.id = "P:" + juce::String (pi + 1);
-            p.name = "P" + juce::String (pi / 8 + 1) + juce::String (pi % 8 + 1) + " " + pname;
+            p.name = (s50 ? "P" + juce::String (pi + 1) : "P" + juce::String (pi / 8 + 1) + juce::String (pi % 8 + 1)) + " " + pname;
             p.folder = "Patches";
-            p.note = "tone-to-key numbering unverified on real disks";
-            int runStart = -1, runTone = -1;
-            auto close = [&] (int endKey)
+            const int mode = bytes[pt + modeAt], threshold = juce::jlimit (1, 128, (int) bytes[pt + modeAt + 1]);
+            if (mode == 2) p.note = "X-Fade plays as a layer here (no velocity crossfade)";
+            if (mode == 4) p.note = "Unison plays one voice here (no detuned double)";
+            auto addMap = [&] (size_t mapAt, int loVel, int hiVel)
             {
-                if (runStart < 0) return;
-                Zone z;
-                z.sampleId = "I" + juce::String (runTone / 8 + 1) + juce::String (runTone % 8 + 1);
-                z.loKey = runStart; z.hiKey = endKey;
-                if (find (z.sampleId) != nullptr) p.zones.push_back (z);
+                int runStart = -1, runTone = -1;
+                auto close = [&] (int endKey)
+                {
+                    if (runStart < 0) return;
+                    // A sub-tone plays its source tone's wave at its own root.
+                    const size_t t = offTones + (size_t) runTone * 128;
+                    const int src = bytes[t + 10] != 0 ? bytes[t + 9] : runTone;
+                    Zone z;
+                    z.sampleId = "I" + juce::String (src / 8 + 1) + juce::String (src % 8 + 1);
+                    z.loKey = runStart + base; z.hiKey = endKey + base;
+                    z.loVel = loVel; z.hiVel = hiVel;
+                    if (bytes[t + 10] != 0) z.root = bytes[t + 12];
+                    if (src < 32 && find (z.sampleId) != nullptr) p.zones.push_back (z);
+                };
+                for (int key = 0; key < keys; ++key)
+                {
+                    const int tone = bytes[pt + mapAt + (size_t) key];
+                    if (tone > 31) { close (key - 1); runStart = -1; continue; }
+                    if (tone != runTone || runStart < 0) { close (key - 1); runStart = key; runTone = tone; }
+                }
+                close (keys - 1);
             };
-            for (int key = 0; key <= 108; ++key)
+            const size_t map2 = map1 + (size_t) keys;
+            if (mode == 1)                                 // V-Sw: harder than the threshold plays the 2nd tone
             {
-                const int tone = bytes[pt + 17 + (size_t) key];
-                if (tone > 31) { close (key - 1); runStart = -1; continue; }
-                if (tone != runTone || runStart < 0) { close (key - 1); runStart = key; runTone = tone; }
+                if (threshold > 1) addMap (map1, 1, threshold - 1);
+                if (threshold <= 127) addMap (map2, threshold, 127);
             }
-            close (108);
+            else
+            {
+                addMap (map1, 1, 127);
+                if (mode == 2 || mode == 3) addMap (map2, 1, 127);
+            }
             if (! p.zones.empty()) programs.push_back (std::move (p));
         }
         return true;
@@ -811,15 +875,133 @@ namespace
     }
 }
 
-std::unique_ptr<Image> open (const juce::File& file, juce::String& error)
+// HxC HFE v1 floppy capture -> sector image (tools/hfe_to_img.py; HxC2001's HFE notes). Header:
+// "HXCPICFE", revision, tracks (9), sides (10), encoding (11), track list at block (18-19). Each track
+// entry: data offset in 512-byte blocks, length in bytes; data blocks hold 256 bytes of side 0 then 256
+// of side 1, MFM cells least significant bit first. Sectors: sync A1* x3 (cells 0x4489), FE C H R N CRC,
+// then sync + FB/F8 + 128 << N bytes + CRC; both CRCs (CCITT) must check. Written track by track, side 0
+// then 1, in sector-number order; an unreadable sector is left zero.
+bool decodeHfe (const u8* p, size_t n, juce::MemoryBlock& out, juce::String& error)
 {
-    if (! file.existsAsFile()) { error = "file not found"; return nullptr; }
-    return detect ([&] (Bytes& b) { return b.openFile (file); }, file.getFileNameWithoutExtension(), error);
+    if (n < 512 || std::memcmp (p, "HXCPICFE", 8) != 0) return false;
+    const int tracks = p[9], sides = p[10];
+    const size_t list = (size_t) (p[18] | p[19] << 8) * 512;
+    if (tracks == 0 || tracks > 100 || sides < 1 || sides > 2 || list + 4 * (size_t) tracks > n)
+    { error = "HFE header out of range"; return true; }
+    auto crc16 = [] (const u8* d, size_t len, juce::uint16 crc)
+    {
+        for (size_t i = 0; i < len; ++i)
+        {
+            crc ^= (juce::uint16) (d[i] << 8);
+            for (int k = 0; k < 8; ++k) crc = (juce::uint16) ((crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1);
+        }
+        return crc;
+    };
+    struct Sector { int size; std::vector<u8> data; };
+    std::map<std::tuple<int, int, int>, Sector> got;
+    std::vector<u8> side[2], bits;
+    for (int t = 0; t < tracks; ++t)
+    {
+        const size_t off = (size_t) (p[list + 4 * (size_t) t] | p[list + 4 * (size_t) t + 1] << 8) * 512;
+        const size_t len = (size_t) (p[list + 4 * (size_t) t + 2] | p[list + 4 * (size_t) t + 3] << 8);
+        side[0].clear(); side[1].clear();
+        for (size_t blk = 0; blk < len && off + blk < n; blk += 512)
+        {
+            const size_t take = juce::jmin ((size_t) 256, (len - blk) / 2);
+            for (int s = 0; s < 2; ++s)
+                for (size_t i = 0; i < take && off + blk + (size_t) s * 256 + i < n; ++i) side[s].push_back (p[off + blk + (size_t) s * 256 + i]);
+        }
+        for (int s = 0; s < sides; ++s)
+        {
+            bits.clear();
+            for (auto b : side[s]) for (int k = 0; k < 8; ++k) bits.push_back ((u8) ((b >> k) & 1));
+            const size_t wrap = juce::jmin ((size_t) 4096, bits.size());
+            for (size_t i = 0; i < wrap; ++i) bits.push_back (bits[i]);   // a sector can straddle the index
+            const size_t nb = bits.size();
+            auto byteAt = [&] (size_t q) -> int
+            {
+                if (q + 16 > nb) return -1;
+                int v = 0;
+                for (int k = 0; k < 8; ++k) v = (v << 1) | bits[q + 2 * (size_t) k + 1];
+                return v;
+            };
+            std::vector<size_t> marks;
+            juce::uint16 word = 0;
+            for (size_t i = 0; i < nb; ++i) { word = (juce::uint16) ((word << 1) | bits[i]); if (word == 0x4489) marks.push_back (i + 1); }
+            int idC = -1, idR = -1, idN = -1;
+            for (size_t j = 0; j + 2 < marks.size(); ++j)
+            {
+                const size_t q0 = marks[j];
+                if (marks[j + 1] != q0 + 16 || marks[j + 2] != q0 + 32) continue;
+                const size_t q = q0 + 32;
+                const int mark = byteAt (q);
+                u8 buf[4 + 6];
+                buf[0] = buf[1] = buf[2] = 0xA1;
+                if (mark == 0xFE)
+                {
+                    buf[3] = 0xFE;
+                    bool ok = true;
+                    for (int k = 0; k < 6 && ok; ++k) { const int v = byteAt (q + 16 + 16 * (size_t) k); ok = v >= 0; buf[4 + k] = (u8) v; }
+                    if (ok && crc16 (buf, 8, 0xFFFF) == (juce::uint16) (buf[8] << 8 | buf[9])) { idC = buf[4]; idR = buf[6]; idN = buf[7] & 3; }
+                    else idC = -1;
+                }
+                else if ((mark == 0xFB || mark == 0xF8) && idC >= 0)
+                {
+                    const size_t size = (size_t) 128 << idN;
+                    std::vector<u8> d (4 + size + 2);
+                    d[0] = d[1] = d[2] = 0xA1; d[3] = (u8) mark;
+                    bool ok = true;
+                    for (size_t k = 0; k < size + 2 && ok; ++k) { const int v = byteAt (q + 16 + 16 * k); ok = v >= 0; d[4 + k] = (u8) v; }
+                    if (ok && crc16 (d.data(), 4 + size, 0xFFFF) == (juce::uint16) (d[4 + size] << 8 | d[5 + size]))
+                        got.emplace (std::make_tuple (t, s, idR), Sector { idN, std::vector<u8> (d.begin() + 4, d.begin() + 4 + (long) size) });
+                    idC = -1;
+                }
+            }
+        }
+    }
+    if (got.empty()) { error = "HFE capture holds no readable sectors"; return true; }
+    std::set<int> numbers;
+    int sizeCode = 0;
+    for (auto& [k, s] : got) { numbers.insert (std::get<2> (k)); sizeCode = juce::jmax (sizeCode, s.size); }
+    const size_t size = (size_t) 128 << sizeCode;
+    if (numbers.size() > 64) { error = "HFE capture has implausible sector numbering"; return true; }
+    out.setSize ((size_t) tracks * (size_t) sides * numbers.size() * size, true);
+    size_t at = 0;
+    for (int t = 0; t < tracks; ++t)
+        for (int s = 0; s < sides; ++s)
+            for (int r : numbers)
+            {
+                if (auto it = got.find (std::make_tuple (t, s, r)); it != got.end())
+                    std::memcpy ((u8*) out.getData() + at, it->second.data.data(), juce::jmin (size, it->second.data.size()));
+                at += size;
+            }
+    return true;
 }
 
 std::unique_ptr<Image> open (const juce::MemoryBlock& data, const juce::String& name, juce::String& error)
 {
+    juce::MemoryBlock sectors;
+    error.clear();
+    if (decodeHfe ((const u8*) data.getData(), data.getSize(), sectors, error))
+    {
+        if (sectors.getSize() == 0) return nullptr;
+        auto img = detect ([&] (Bytes& b) { b.own (juce::MemoryBlock (sectors)); return true; }, name, error);
+        if (img != nullptr) img->format += " (HFE capture)";
+        return img;
+    }
     return detect ([&] (Bytes& b) { b.own (juce::MemoryBlock (data)); return true; }, name, error);
+}
+
+std::unique_ptr<Image> open (const juce::File& file, juce::String& error)
+{
+    if (! file.existsAsFile()) { error = "file not found"; return nullptr; }
+    if (file.getFileExtension().equalsIgnoreCase (".hfe"))
+    {
+        juce::MemoryBlock m;
+        if (! file.loadFileAsData (m)) { error = "could not read the file"; return nullptr; }
+        return open (m, file.getFileNameWithoutExtension(), error);
+    }
+    return detect ([&] (Bytes& b) { return b.openFile (file); }, file.getFileNameWithoutExtension(), error);
 }
 
 juce::uint64 fnv1a (const std::vector<juce::int16>& pcm)

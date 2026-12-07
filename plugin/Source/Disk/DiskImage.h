@@ -33,6 +33,8 @@ struct Zone
     int loKey = 0, hiKey = 127, loVel = 1, hiVel = 127;   // MIDI, inclusive
     int root = -1;            // -1: the sample's own root key
     double tune = 0.0;        // semitones added (Akai keygroup + zone tune)
+    float pan = 0.0f;         // -1 left .. 1 right (Akai zone pan)
+    int playMode = 0;         // Akai: 0 as the sample, 1 loop in release, 2 loop until release, 3 no loop, 4 play to the end
 };
 struct Program
 {

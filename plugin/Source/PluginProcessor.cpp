@@ -132,10 +132,11 @@ void Sector9Processor::updateFilter (int machine)
     fb0 = (1.0 - c) / 2.0 / a0; fb1 = (1.0 - c) / a0; fb2 = fb0; fa1 = -2.0 * c / a0; fa2 = (1.0 - al) / a0;
 }
 
-void Sector9Processor::startNote (int pad, int note, float velocity, double pitchRatio, int machineVoices)
+Sector9Processor::Voice* Sector9Processor::startNote (int pad, int note, float velocity, double pitchRatio, int machineVoices, int ctl)
 {
     const auto* ps = pads[(size_t) pad].load();
-    if (ps == nullptr || ps->length() < 2) return;
+    if (ps == nullptr || ps->length() < 2) return nullptr;
+    if (ctl == -2) ctl = pad < numPads ? pad : -1;
 
     // Count voices that will keep sounding; past the machine's limit, the oldest one fades out.
     int sounding = 0;
@@ -158,13 +159,15 @@ void Sector9Processor::startNote (int pad, int note, float velocity, double pitc
     *slot = {};
     slot->sample = ps;
     slot->pad = pad;
+    slot->ctl = ctl;
     slot->note = note;
     slot->gain = velocity;
     slot->step = ps->rate / hostRate * pitchRatio;
-    if (pad < numPads && padParams[(size_t) pad].attack->load() > 0.0005f) { slot->env = 0.0f; slot->attacking = true; }
+    if (ctl >= 0 && padParams[(size_t) ctl].attack->load() > 0.0005f) { slot->env = 0.0f; slot->attacking = true; }
     slot->age = ++voiceAge;
     slot->filtered = filterOn;
     if (pad < numPads) { lastTriggeredPad = pad; ++padHits[(size_t) pad]; }
+    return slot;
 }
 
 int Sector9Processor::padBus (int pad) const
@@ -182,15 +185,15 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
     {
         if (v.sample == nullptr) continue;
         const auto& ps = *v.sample;
-        auto out = getBusBuffer (buffer, false, padBus (v.pad));
+        auto out = getBusBuffer (buffer, false, padBus (v.ctl >= 0 ? v.ctl : numPads));
         float gl = 1.0f, gr = 1.0f, velGain = v.gain, sustain = 1.0f, attackInc = 1.0f, decayMul = 0.0f;
         double step = v.step;
         bool padFilter = false;
         double sa1 = 0, sa2 = 0, sa3 = 0, sk = 0;
-        if (v.pad < numPads)
+        if (v.ctl >= 0)
         {
-            const auto& pp = padParams[(size_t) v.pad];
-            const float level = juce::Decibels::decibelsToGain (pp.level->load(), -48.0f), pan = pp.pan->load();
+            const auto& pp = padParams[(size_t) v.ctl];
+            const float level = juce::Decibels::decibelsToGain (pp.level->load(), -48.0f), pan = juce::jlimit (-1.0f, 1.0f, pp.pan->load() + v.zonePan);
             gl = level * juce::jmin (1.0f, 1.0f - pan);     // balance law: centre leaves both sides at full level
             gr = level * juce::jmin (1.0f, 1.0f + pan);
             step *= std::exp2 (pp.tune->load() / 12.0);
@@ -211,7 +214,8 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
         }
         const int n = ps.length(), chans = ps.data.getNumChannels();
         // "Loop until release" stops looping at note-off and plays on to the end.
-        bool looped = ps.looped() && ! (ps.loopType == 2 && v.releasing) && ! v.loopDone;
+        bool looped = ps.looped() && ! ((ps.loopType == 2 || v.playMode == 2) && v.releasing) && ! v.loopDone
+                      && v.playMode != 3 && v.playMode != 4;
         const bool timed = looped && ps.loopType == 3;
         const double dwell = ps.dwellMs * 0.001 * hostRate;
         const bool alternate = looped && ps.loopType == 1;
@@ -311,8 +315,11 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     for (auto& z : km->zones)
                         if (note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel)
                             if (const auto* ps = pads[(size_t) z.slot].load())
-                                startNote (z.slot, note, msg.getFloatVelocity(),
-                                           std::pow (2.0, (note - (z.root >= 0 ? z.root : ps->rootNote) + z.tune) / 12.0), spec.voices);
+                                // A program plays through the keys pad's controls (tune, level, pan, out, ENV, FILTER).
+                                if (auto* v = startNote (z.slot, note, msg.getFloatVelocity(),
+                                                         std::pow (2.0, (note - (z.root >= 0 ? z.root : ps->rootNote) + z.tune) / 12.0),
+                                                         spec.voices, keysPad))
+                                { v->zonePan = z.pan; v->playMode = z.playMode; }
                 }
                 else if (const auto* ps = pads[(size_t) keysPad].load())
                     startNote (keysPad, note, msg.getFloatVelocity(), std::pow (2.0, (note - ps->rootNote) / 12.0), spec.voices);
@@ -333,9 +340,10 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             // In Pads mode one-shots play to the end, like drum pads on the hardware, and looped
             // samples release. In Keys mode every note releases, like a keyboard sampler's envelope.
             for (auto& v : voices)
-                if (v.sample != nullptr && v.note == msg.getNoteNumber() && ! v.releasing && (keysMode || v.sample->looped()))
+                if (v.sample != nullptr && v.note == msg.getNoteNumber() && ! v.releasing && (keysMode || v.sample->looped())
+                    && v.playMode != 4)                       // a program zone set to play to the end ignores note-off
                 {
-                    const float own = v.pad < numPads ? padParams[(size_t) v.pad].release->load() : 0.0f;
+                    const float own = v.ctl >= 0 ? padParams[(size_t) v.ctl].release->load() : 0.0f;
                     v.releasing = true;
                     v.attacking = false;
                     v.envMul = (float) std::exp (std::log (0.0001) / ((own > 0.0f ? own : release) * hostRate));
@@ -712,7 +720,7 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
             at = slot++;
             setPad (at, std::move (src));
         }
-        km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune });
+        km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode });
     }
     for (int p = slot; p < slotCount; ++p) if (! sources[(size_t) p].empty()) setPad (p, {});
     if (km->zones.empty()) { if (error.isEmpty()) error = "none of its samples could be read"; return false; }

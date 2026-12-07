@@ -10,7 +10,7 @@ using Shared = Sector9Editor::Shared;
 namespace
 {
 const juce::String dragPrefix = "S9SAMPLE|";
-const juce::StringArray imageExtensions { ".iso", ".bin", ".img", ".efe", ".ede", ".eda", ".out", ".s50", ".s55", ".s33", ".w30" };
+const juce::StringArray imageExtensions { ".iso", ".bin", ".img", ".efe", ".ede", ".eda", ".out", ".s50", ".s55", ".s33", ".w30", ".hfe" };
 const juce::StringArray audioExtensions { ".wav", ".aif", ".aiff", ".flac" };
 
 juce::String noteName (int n) { return juce::MidiMessage::getMidiNoteName (n, true, true, 3); }
@@ -191,7 +191,7 @@ void mountFiles (Shared& sh, const juce::StringArray& files)
 void chooseImages (Shared& sh, std::unique_ptr<juce::FileChooser>& chooser)
 {
     chooser = std::make_unique<juce::FileChooser> ("Mount sampler disk images", juce::File(),
-                                                   "*.iso;*.bin;*.img;*.efe;*.ede;*.eda;*.out;*.s50;*.s55;*.s33;*.w30;*");
+                                                   "*.iso;*.bin;*.img;*.efe;*.ede;*.eda;*.out;*.s50;*.s55;*.s33;*.w30;*.hfe;*");
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                             | juce::FileBrowserComponent::canSelectMultipleItems,
                           [&sh] (const juce::FileChooser& fc)
@@ -217,7 +217,7 @@ struct Browser : Panel, juce::ListBoxModel
 
     explicit Browser (Shared& s) : Panel ("DISK - SECTOR BROWSER"), sh (s)
     {
-        aside = ".ISO .BIN .IMG .EFE .OUT";
+        aside = ".ISO .BIN .IMG .EFE .OUT .HFE";
         list.setRowHeight (19);
         list.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
         addAndMakeVisible (list);
@@ -708,8 +708,10 @@ struct PadInfo : Panel
         };
         follow();
     }
+    juce::String shownProgram;
     void follow()            // attach the controls to the selected pad's parameters, for the shown page
     {
+        if (sh.proc.programName() != shownProgram) { shownProgram = sh.proc.programName(); repaint(); }
         if (bound == sh.pad && boundPage == page) return;
         bound = sh.pad; boundPage = page;
         auto& ps = sh.proc.params;
@@ -760,6 +762,15 @@ struct PadInfo : Panel
         r = r.reduced (10, 4);
         const auto& src = sh.proc.padSource (sh.pad);
         auto line = [&] (const juce::String& s, juce::Colour c) { lcdText (g, s, r.removeFromTop (19), c, 18.0f); };
+        // With a program loaded, the keys pad's knobs play it: say so where they are.
+        const int keysPad = (int) sh.proc.params.getRawParameterValue ("keyspad")->load() - 1;
+        if (sh.proc.programName().isNotEmpty() && sh.pad == keysPad)
+        {
+            line ("KEYS PAD - CONTROLS PROGRAM", col::amber);
+            line (sh.proc.programName().toUpperCase() + "  " + juce::String (sh.proc.programZones()) + " ZONES", col::cyan);
+            line ("ITS MIX, ENV AND FILTER PLAY IT", col::dim);
+            return;
+        }
         if (src.empty()) { line ("EMPTY", col::dim); return; }
         line (src.name.toUpperCase(), col::amber);
         line (khz (src.rate) + (src.audio.getNumChannels() > 1 ? " ST" : " MONO") + "  ROOT " + noteName (src.root)

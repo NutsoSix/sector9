@@ -28,31 +28,52 @@ python tools/test_akai_reader.py && python tools/test_ensoniq_reader.py && pytho
 
 Verification status:
 
-- Akai: built from akaiutil's documented structures; tested only on synthetic images so far.
+- Akai: built from akaiutil's documented structures. Real disk: Akai's S3000 "WORK STATION" factory
+  floppy (a Gotek HFE capture on archive.org): all 62 samples decode identically in Python and C++ and
+  look like audio (median neighbour correlation 0.97), 15 programs read.
 - Ensoniq disks: layout from EnsoniqFS, confirmed by Gary Giebler's format article.
 - Ensoniq instruments: Ensoniq's EPS External Command Specification (MKB2, 1989), checked
-  against the 30 EPS factory instruments (all 41 wavesamples). EPS-16+ / ASR-10 instruments
-  not yet checked against real files.
+  against the 30 EPS factory instruments (all 41 wavesamples). ASR-10: the real OS 3.53 disk
+  (archive.org, HFE capture plus a separately made sector image; our HFE decoder reproduces the image
+  byte for byte) carries 9 instruments: all 45 samples decode identically in Python and C++.
 - Roland S-7xx: CD/hard-disk layout from samplerdisc (verified there on nine real CD-ROMs);
   rate code, loop mode and root key from the S-760 Emulator's firmware work. Floppies follow
   the emulator's map only.
 - Akai: cross-checked against samplerdisc's notes from 44 real CD-ROMs (partition table, deleted
   volumes, loop clamping, timed loops, displaced-data check).
-- Roland 12-bit: layout from rs12.h (Murakami, 1992) and s550util. Point addressing and sample
-  signedness are checked per tone, not proven; 720 KB floppies only; no de-emphasis.
+- Roland 12-bit: layout from rs12.h (Murakami, 1992) and s550util. Real disks: 7 factory sound disks
+  (5 S-50, 2 S-550, from an archived Roland samplers group): all 92 tones use segment-relative points,
+  decode identically in Python and C++, and look like audio (median neighbour correlation 0.98).
+  720 KB floppies only; no de-emphasis.
+- HFE floppy captures (Gotek / HxC): MFM decoder in tools/hfe_to_img.py and the plugin; every sector's
+  CRC must check. Real captures: the Akai and ASR-10 disks above, no unreadable sectors.
 
 Programs (whole instruments across the keyboard), read by the plugin only:
 
 - Akai S1000/S3000 programs: header and keygroup layout from akaiutil_file.h (keygroup count, key range,
-  tune, four velocity zones each with sample name, velocity range and tune); akaiutil's own dump code walks
-  keygroups the same way. Checked only on a synthetic program. Not read: filter, loudness, pan, envelopes,
-  crossfades, playback-mode overrides. S900 programs are not read.
-- Ensoniq instruments: layer 1 only, each wavesample over its own key range (words 132-133) with its root
-  (word 80). On all 30 factory instruments these ranges equal layer 1's key map + 21, computed both ways
-  (Python from the map, C++ from the wavesamples). Other layers and velocity are not mapped: their
-  parameters are not in the sources used.
-- Roland 12-bit patches: the tone-to-key map 1 from rs12.h. s550util declares it but never uses it, so
-  the map's key numbering (index = MIDI note) is unverified. S-7xx performances/patches are not read.
+  tune, four velocity zones each with sample name, velocity range, tune, pan and playback mode). On the
+  real WORK STATION floppy every zone names a sample on the disk, splits are contiguous, the drum kit sits
+  on the General MIDI keys with playback mode "to end", SLAP BASS splits by velocity at 93, and every L/R
+  pair is panned -50/+50. Not read: loudness and filter offsets (no source gives their scale), envelopes,
+  crossfades. S900 programs are not read.
+- Ensoniq instruments, by their patch settings (EPS External Command Specification, MKB2, 7.1-7.2):
+  patch 0 (no patch button held) is the program; patches 1-3, when they select other layers, are offered
+  too, as "NAME [P1]" etc. A patch plays its layers that sound on key-down (word 21); each layer adds its
+  velocity range (words 15-16) and its map, one wavesample per key A0-C8, as one zone per run of keys, at
+  the wavesample's root, clipped to the instrument's key range and shifted by its transposition. The map
+  decides the keys, not the wavesample's own range words: on the real ASR-10 "BLUES DRUMS" those overlap
+  by a key where the map gives it to the neighbour. Python and C++ build the same zones for all 30 EPS
+  factory instruments and the 9 on the ASR-10 OS disk. Every factory layer carries velocity 0-127, so
+  velocity splits are checked only on a synthetic instrument. Not played: key-up (release) layers, glide,
+  legato, pitch tables.
+- Roland 12-bit patches. S-550/S-330/W-30: 16 x 256 bytes (rs12.h; the field order matches the S-550
+  owner's manual's MIDI chart), two tone-to-key maps over C0-C9 (the manual's key range), so map index + 12
+  = MIDI note: the factory "Rok Drums 1" kit then lands on the General MIDI drum keys. Key modes from the
+  manual: Normal and Unison play map 1, V-Sw plays map 2 from the threshold velocity, V-Mix layers both;
+  X-Fade is played as a layer (no crossfade) and Unison without its detuned double. S-50: 8 x 512 bytes
+  (s50dir.h), maps of 128 keys with index = MIDI note (factory splits span A0-C8 exactly). Keys outside an
+  instrument's range carry tone 1 as filler on factory disks; they play it, as the table says. S-7xx
+  performances/patches are not read.
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
 only. No code was copied from them.
@@ -62,15 +83,16 @@ only. No code was copied from them.
 JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standalone; AU on macOS.
 
 - **Reads disks directly**: Akai S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.bin/.efe), Roland S-7xx and
-  Roland S-50/S-550/S-330/W-30. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
+  Roland S-50/S-550/S-330/W-30, and HFE floppy captures of any of the floppy formats. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
 - **ENGINE page** (design/Main.dc.html): disk browser, loop view, machine (DAC) picker, drive /
   release / output, Pads or Keys mode, 16 pads. Drag a sample from the browser or library onto a
   pad, or drop a WAV on one. Drop disk images anywhere to mount them.
 - **LIBRARY page** (design/Library.dc.html): search, family filter, crates, sample table, preview
   with audition, load to pad, load a whole folder onto pads 1-16. Programs are listed as [P] rows:
   LOAD PROGRAM -> KEYS (or double-click) plays the whole instrument in Keys mode, each zone at its own
-  root and tune, split by key and velocity; CLEAR PROGRAM gives Keys mode back to the keys pad. A program
-  plays through Out 1 with the global release; its zones have no per-pad controls. Up to 128 samples.
+  root, tune and pan, split by key and velocity; CLEAR PROGRAM gives Keys mode back to the keys pad. A
+  program plays through the keys pad's controls: tune, level, pan, output, ENV and FILTER (PAD INFO says
+  so when the keys pad is selected). Up to 128 samples.
   Sessions reload it from the disk image; a moved image is found by LOCATE FOLDER.
 - 16 pads on MIDI 36-51, 16 stereo outputs (Out 1 plus one per pad when the host enables it).
   Keys mode plays one pad across the keyboard, or a loaded program. Voice limit follows the selected machine.
@@ -111,7 +133,9 @@ Tests:
 
 ```
 plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe          # engine: pitch, loops, release, routing, voices, state
-python tools/make_fixtures.py out/fixtures                            # synthetic images of every format + manifest
+python tools/make_fixtures.py out/fixtures [EFE_DIR] [--real DIR]   # synthetic images + manifest; real disks are
+                                                                      # only pointed at, never copied into the repo
+plugin/build/Sector9DiskTests_artefacts/Release/Sector9DiskTests.exe --dump DISK   # what the plugin reads on any disk
 plugin/build/Sector9DiskTests_artefacts/Release/Sector9DiskTests.exe out/fixtures   # C++ readers == Python readers
 plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --snapshot out/fixtures out/shots   # PNGs of both pages
 ```

@@ -176,6 +176,7 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
         juce::String err;
         p.loadProgram (akai, *kit, err);
         st.image = &akai; st.sampleId = {}; st.programId = kit->id;
+        st.pad = (int) p.params.getRawParameterValue ("keyspad")->load() - 1;
         st.notify();
         for (auto [page, file] : { std::pair { 1, "library_program.png" }, { 0, "engine_program.png" } })
         {
@@ -754,6 +755,33 @@ int main (int argc, char** argv)
         check (near (low, 1002.7 / 2), "C3 plays STR LONG an octave below its root: " + juce::String (low, 1) + " Hz");
         auto none = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (61, 100) } });
         check (peak (none, 0, 0, 2000, 9000) == 0.0f, "C#4 is outside every keygroup: silent");
+
+        // The zone's own settings: BELL is panned hard left; the hard AMEN zone plays to the end through note-off.
+        {
+            auto bell = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (60, 40) } });
+            const float left = peak (bell, 0, 0, 500, 3000), right = peak (bell, 0, 1, 500, 3000);
+            check (left > 0.02f && right < 1e-6f, "an Akai zone panned -50 plays only on the left: L " + juce::String (left, 3) + ", R " + juce::String (right, 6));
+            auto held = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (60, 100) }, { 1000, off (60) } });
+            auto cut  = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (48, 100) }, { 1000, off (48) } });
+            check (peak (held, 0, 0, 6000, 7000) > 0.1f && peak (cut, 0, 0, 6000, 7000) < 0.01f,
+                   "play mode 'to end' ignores note-off (AMEN 1 rings on); a normal zone releases (STR LONG fades)");
+        }
+        // The program follows the keys pad's controls: its tune and its output.
+        {
+            setParam (p, "keyspad", 3.0f);
+            setParam (p, "pad3tune", 12.0f);
+            const double up = hz (vel (48, 100));
+            check (near (up, 1002.7), "keys pad tune +12 raises the whole program an octave: " + juce::String (up, 1) + " Hz");
+            setParam (p, "pad3tune", 0.0f);
+            auto layout = p.getBusesLayout();
+            layout.outputBuses.getReference (2) = juce::AudioChannelSet::stereo();
+            p.setBusesLayout (layout);
+            setParam (p, "pad3out", 3.0f);                 // choice 3 = Out 3
+            auto routed = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (48, 100) } });
+            check (peak (routed, 2, 0, 500, 5000) > 0.1f && peak (routed, 0, 0, 500, 5000) == 0.0f,
+                   "routing the keys pad to Out 3 moves the program there");
+            setParam (p, "pad3out", 0.0f);
+        }
 
         juce::MemoryBlock state;
         p.getStateInformation (state);

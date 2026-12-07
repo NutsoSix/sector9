@@ -8,7 +8,26 @@
 int main (int argc, char** argv)
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);
-    if (argc != 2) { std::printf ("usage: Sector9DiskTests FIXTURE_DIR\n"); return 2; }
+    // --dump IMAGE: what the C++ reader sees on any disk (samples, then programs with their zones)
+    if (argc == 3 && juce::String (argv[1]) == "--dump")
+    {
+        juce::String error;
+        auto img = disk::open (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), error);
+        if (img == nullptr) { std::printf ("cannot open: %s\n", error.toRawUTF8()); return 1; }
+        std::printf ("%s | %s | %d samples, %d programs\n", img->format.toRawUTF8(), img->label.toRawUTF8(), (int) img->samples.size(), (int) img->programs.size());
+        for (auto& n : img->notes) std::printf ("note: %s\n", n.toRawUTF8());
+        for (auto& s : img->samples)
+            std::printf ("S %-28s rate %6.0f root %3d frames %7d loop %d..%d type %d dwell %d%s\n", s.id.toRawUTF8(), s.rate, s.root, s.frames,
+                         s.loopStart, s.loopEnd, s.loopType, s.dwellMs, s.rightId.isNotEmpty() ? " stereo" : "");
+        for (auto& p : img->programs)
+        {
+            std::printf ("P %s (%d zones)%s%s\n", p.id.toRawUTF8(), (int) p.zones.size(), p.note.isNotEmpty() ? " note: " : "", p.note.toRawUTF8());
+            for (auto& z : p.zones)
+                std::printf ("    %-28s keys %3d-%3d vel %3d-%3d root %3d tune %+.2f\n", z.sampleId.toRawUTF8(), z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune);
+        }
+        return 0;
+    }
+    if (argc != 2) { std::printf ("usage: Sector9DiskTests FIXTURE_DIR | --dump IMAGE\n"); return 2; }
     const juce::File dir (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
     const auto manifest = juce::JSON::parse (dir.getChildFile ("manifest.json"));
     auto* images = manifest.getDynamicObject();
@@ -27,20 +46,26 @@ int main (int argc, char** argv)
         if (key.endsWith ("#path")) continue;
         if (key.endsWith ("#zones"))
         {
-            // Ensoniq layer 1: zones from the key map (Python) against zones from the wavesamples (C++)
+            // Ensoniq patch 0: zones from the layer maps (Python) against zones from the wavesamples (C++)
             juce::String error;
             auto img = disk::open (juce::File (images->getProperty (key.upToLastOccurrenceOf ("#", false, false) + "#path").toString()), error);
-            const auto* want = prop.value.getArray();
-            const auto* prog = img != nullptr && ! img->programs.empty() ? &img->programs[0] : nullptr;
-            bool same = prog != nullptr && (int) prog->zones.size() == want->size();
-            for (int i = 0; same && i < want->size(); ++i)
+            // value: { program id: [ {id, lo, hi} ] }, one entry per instrument
+            auto* byProgram = prop.value.getDynamicObject();
+            for (auto& entry : byProgram->getProperties())
             {
-                const auto& z = prog->zones[(size_t) i];
-                const auto& w = (*want)[i];
-                same = z.sampleId == w["id"].toString() && z.loKey == (int) w["lo"] && z.hiKey == (int) w["hi"];
+                const auto* want = entry.value.getArray();
+                const auto* prog = img != nullptr ? img->findProgram (entry.name.toString()) : nullptr;
+                if (want->isEmpty()) { check (prog == nullptr, key + " " + entry.name.toString() + ": no sounding layers, no program"); continue; }
+                bool same = prog != nullptr && (int) prog->zones.size() == want->size();
+                for (int i = 0; same && i < want->size(); ++i)
+                {
+                    const auto& z = prog->zones[(size_t) i];
+                    const auto& w = (*want)[i];
+                    same = z.sampleId.endsWith (w["id"].toString()) && z.loKey == (int) w["lo"] && z.hiKey == (int) w["hi"];
+                }
+                check (same, key + " " + entry.name.toString() + ": patch-0 zones agree with the layer maps (" + juce::String (want->size()) + " zones)");
+                ++zonesChecked;
             }
-            check (same, key + ": layer-1 zones agree with the key map (" + juce::String (want->size()) + " zones)");
-            ++zonesChecked;
             continue;
         }
         const juce::File file = key.startsWith ("real/") ? juce::File (images->getProperty (key + "#path").toString())
@@ -118,17 +143,37 @@ int main (int argc, char** argv)
         check (kit != nullptr && kit->zones.size() == 4
                  && has (kit, "/AMEN 1", 36, 36, 1, 127, 0.0) && has (kit, "/STR LONG", 48, 59, 1, 127, 0.0)
                  && has (kit, "/BELL", 60, 60, 1, 63, 2.0) && has (kit, "/AMEN 1", 60, 60, 64, 127, -10.0)
+                 && kit->zones[2].pan == -1.0f && kit->zones[3].playMode == 4 && kit->zones[0].pan == 0.0f && kit->zones[0].playMode == 0
                  && kit->note.contains ("1 zone"),
                "akai_hd.iso: program KIT, 4 zones with keys, velocity split and tune; the zone naming a missing sample dropped and noted");
         auto ens = disk::open (dir.getChildFile ("ensoniq.img"), error);
         int zones = 0, programs = ens != nullptr ? (int) ens->programs.size() : 0;
         if (ens != nullptr) for (auto& p : ens->programs) for (auto& z : p.zones) zones += ens->find (z.sampleId) != nullptr ? 1 : 0;
         check (programs > 0 && zones > 0, "ensoniq.img: instruments read as programs (" + juce::String (programs) + ", " + juce::String (zones) + " zones)");
+        bool split = false;
+        if (ens != nullptr)
+            for (auto& p : ens->programs)
+            {
+                bool soft = false, hard = false;
+                for (auto& z : p.zones) { soft |= z.loVel == 1 && z.hiVel == 63; hard |= z.loVel == 64 && z.hiVel == 127 && z.loKey == 21 && z.hiKey == 108; }
+                split |= soft && hard;
+            }
+        check (split, "ensoniq.img: patch 0 plays layer 1 below velocity 64 and layer 2 from 64 (layer velocity ranges)");
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;
-        check (patch != nullptr && patch->zones.size() == 2 && patch->zones[0].sampleId == "I11" && patch->zones[0].hiKey == 59
-                 && patch->zones[1].sampleId == "I13" && patch->zones[1].loKey == 60 && patch->zones[1].hiKey == 108,
-               "roland12.out: patch PIANO SPLIT maps I11 below C4 and I13 from C4");
+        check (patch != nullptr && patch->zones.size() == 2 && patch->zones[0].sampleId == "I11" && patch->zones[0].loKey == 12
+                 && patch->zones[0].hiKey == 59 && patch->zones[1].sampleId == "I13" && patch->zones[1].loKey == 60 && patch->zones[1].hiKey == 120,
+               "roland12.out: S-550 patch PIANO SPLIT (Normal) maps I11 below C4 and I13 from C4, over C0-C9");
+        const auto* vsw = r12 != nullptr ? r12->findProgram ("P:2") : nullptr;
+        check (vsw != nullptr && vsw->zones.size() == 2 && vsw->zones[0].sampleId == "I11" && vsw->zones[0].hiVel == 63
+                 && vsw->zones[1].sampleId == "I13" && vsw->zones[1].loVel == 64,
+               "roland12.out: V-Sw patch plays map 1 below velocity 64 and map 2 from 64");
+        auto r50 = disk::open (dir.getChildFile ("roland50.out"), error);
+        const auto* p50 = r50 != nullptr ? r50->findProgram ("P:1") : nullptr;
+        check (r50 != nullptr && r50->format.contains ("S-50 ") && r50->programs.size() == 1 && p50 != nullptr && p50->zones.size() == 2
+                 && p50->zones[0].sampleId == "I13" && p50->zones[0].loKey == 0 && p50->zones[0].hiKey == 59
+                 && p50->zones[1].sampleId == "I11" && p50->zones[1].loKey == 60 && p50->zones[1].hiKey == 127,
+               "roland50.out: read as an S-50 disk, 512-byte patch with index = MIDI note");
     }
 
     juce::String error;

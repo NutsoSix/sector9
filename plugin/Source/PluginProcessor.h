@@ -152,6 +152,9 @@ private:
     {
         const PadSample* sample = nullptr;   // null = free
         int pad = 0, note = 0;
+        int ctl = -1;                        // whose PAD parameters it follows: the pad, the keys pad for a program zone, -1 none
+        float zonePan = 0.0f;                // a program zone's own pan, -1..1, added to the pad's
+        int playMode = 0;                    // program zone: 0 as the sample, 1 loop in release, 2 loop until release, 3 no loop, 4 to the end
         double pos = 0.0, step = 1.0;        // step before the pad's tune
         float gain = 0.0f, env = 1.0f, envMul = 1.0f, fade = 1.0f;   // gain = note velocity
         bool attacking = false;              // envelope rising (attack); then decays to sustain
@@ -164,7 +167,7 @@ private:
     // Which zones a key and velocity play. Built on the message thread, swapped in whole.
     struct Keymap
     {
-        struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; };
+        struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; float pan; int playMode; };
         std::vector<Z> zones;
     };
     struct Retired { std::unique_ptr<PadSample> sample; juce::int64 blocks, samples; std::unique_ptr<Keymap> keymap {}; };
@@ -175,7 +178,7 @@ private:
     void rerenderAll();
     void rerender (int pad);
     void updateFilter (int machine);
-    void startNote (int pad, int note, float velocity, double pitchRatio, int machineVoices);
+    Voice* startNote (int pad, int note, float velocity, double pitchRatio, int machineVoices, int ctl = -2);   // ctl -2: the pad itself
     void renderVoices (juce::AudioBuffer<float>&, int from, int to, Interp interp, float outGain);
 
     bool restoreFromDisk (int pad, const juce::String& origin);
