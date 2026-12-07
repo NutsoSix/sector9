@@ -67,7 +67,8 @@ int main (int argc, char** argv)
                         && z.onRelease == (bool) w["up"]
                         && (! w.hasProperty ("vlo") || (z.loVel == (int) w["vlo"] && z.hiVel == (int) w["vhi"]))
                         && (! w.hasProperty ("kt") || (std::abs (z.keyTrack - (double) w["kt"]) < 1e-9 && z.panMode == (int) w["pm"]
-                                                       && std::abs (z.tune - (double) w["tune"]) < 1e-9));
+                                                       && std::abs (z.tune - (double) w["tune"]) < 1e-9))
+                        && z.channel == (w.hasProperty ("ch") ? (int) w["ch"] : 0);
                 }
                 check (same, key + " " + entry.name.toString() + ": zones agree with the Python reader (" + juce::String (want->size()) + " zones)");
                 ++zonesChecked;

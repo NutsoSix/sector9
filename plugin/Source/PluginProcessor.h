@@ -262,7 +262,7 @@ private:
     struct Keymap
     {
         struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; float pan; int playMode; float level; int velFade; bool onRelease; int fadeMid; bool fixedPitch;
-                   double keyTrack; int panMode; };
+                   double keyTrack; int panMode; int channel; };
         std::vector<Z> zones;
         bool hasRelease = false;
     };
@@ -341,7 +341,7 @@ private:
 
     std::array<Voice, maxVoices> voices;
     std::array<juce::uint8, 128> noteVelocity {};             // audio thread: each key's note-on velocity, for key-up zones
-    void startZones (const Keymap&, int note, int velocity, bool release, int voiceLimit, int keysPad);
+    void startZones (const Keymap&, int note, int velocity, bool release, int voiceLimit, int keysPad, int channel = 0);
     juce::uint64 voiceAge = 0;
     double hostRate = 44100.0;
     // Clock for free LFOs and bar-locked steps (audio thread): the host's position in quarter notes while it

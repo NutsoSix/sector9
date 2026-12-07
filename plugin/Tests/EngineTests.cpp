@@ -1643,6 +1643,32 @@ int main (int argc, char** argv)
         }
     }
 
+    // 38. Roland S-7xx performance: CMB:Split has DRM:Kit on channel 1, STR:Strings on channel 2 from C4 up,
+    //     and a part on channel 3 that receives no MIDI. Each channel plays only its own part, in its range.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* perf = img != nullptr ? img->findProgram ("F:0") : nullptr;
+        if (perf == nullptr || ! p.loadProgram (*img, *perf, error)) check (false, "S-7xx performance test: CMB:Split did not load " + error);
+        else
+        {
+            auto sounds = [&] (int ch, int note)
+            {
+                const auto r = render (p, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (ch, note, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (ch) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-3f || peak (r, 0, 1, 0, 4800) > 1e-3f;
+            };
+            const bool kit1 = sounds (1, 36), str2 = sounds (2, 72), str1 = sounds (1, 72), low2 = sounds (2, 50), kit3 = sounds (3, 36), kit2 = sounds (2, 36);
+            check (perf->name == "CMB:Split" && kit1 && str2 && ! str1 && ! low2 && ! kit3 && ! kit2,
+                   "S-7xx performance: channel 1 plays the kit, channel 2 the strings from C4 up only, channel 3 (no MIDI) nothing");
+        }
+    }
+
     check (renderAllocs.load() == 0, "no heap allocation or free on the audio thread in any test render: " + juce::String (renderAllocs.load()));
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);

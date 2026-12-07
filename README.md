@@ -111,7 +111,19 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   fades or the filter).
   The manuals stay outside the repo.
   Python and C++ build the same zones (keys, velocities, key follow, pan mode, tune) for all 598 patches.
-  Not read: performances; floppy patches (their layout is known from one template disk only).
+- Roland S-7xx performances (multitimbral setups), in the library under "Performances": directory at
+  block 1292 (class 0x41, found between the volume directory at 1284 and the patch directory), 512-byte
+  records from block 2220, count at 0x116. The first 256 bytes are Table 2 of the S-760 MIDI
+  Implementation (name, part patch slot, MIDI channels two to a byte, part level with bit 7 = the part
+  receives MIDI, key ranges, fade widths); at +0x100 a u16 per part gives the patch's number on the disk.
+  That link was measured: on the Drumscapes CD all 1081 links name a valid patch, are empty exactly where
+  Table 2's patch byte is -1, and name what the performance is built from ("CYM:F/S Cymbals" -> "CYM:F/S
+  Cr1", "CYM:F/S Cr2", ...), while the byte (the patch's slot in the sampler's memory) differs in 1060.
+  The rest of the record is 0xFF: the extended parameters (EQ, part output, part pan) are not on the disk.
+  Each part that receives MIDI plays its patch's zones on its own MIDI channel, clipped to its key range;
+  parts set not to receive are left out. Not played: part level (no documented curve) and part fades.
+  Python and C++ build the same zones, channels included, for all 171 performances on the CD.
+  Not read: floppy patches and performances (their layout is known from one template disk only).
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
 only. No code was copied from them.

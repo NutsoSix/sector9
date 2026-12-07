@@ -43,6 +43,7 @@ struct Zone
     double keyTrack = 1.0;    // semitones per key away from the root (Roland S-7xx slot Pitch KF n/8: 0 = fixed)
     int panMode = 0;          // 0 the pan above; per hit: 1 random, 2 key+ (A0 left, C4 centre, C7 right), 3 key-,
                               // 4 alternate hard left / right (Roland S-7xx sample pan Rnd, Ky+, Ky-, Alt)
+    int channel = 0;          // 0 any MIDI channel, else 1-16 only (Roland S-7xx performance parts)
 };
 struct Program
 {

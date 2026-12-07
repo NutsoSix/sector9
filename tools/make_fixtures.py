@@ -53,6 +53,59 @@ def akai_manifest(path):
 # +7 / +9 velocity low / high. These match Roland's S-760 MIDI Implementation, Table 4-1 (byte = SysEx
 # nibble offset / 2).
 S7_PATCH_DIR, S7_PARTIAL_DIR, S7_PATCH, S7_PARTIAL = 1324, 1388, 2732, 3756
+# Performances: directory 1292 (class 0x41), 512-byte records from 2220, count at 0x116. Bytes 0-255 are the
+# S-760 MIDI Implementation's Table 2 (SysEx nibble offset / 2): name, part patch slot (memory), MIDI channels
+# two to a byte (part 2k+1 low nibble), part level with bit 7 = receives MIDI, key range 0x60 / 0x80. +0x100:
+# a u16 per part, the patch's number on the disk (0xFFFF none), measured on the Drumscapes CD.
+S7_PERF_DIR, S7_PERF = 1292, 2220
+
+
+def roland7_add_performances(img, perfs):
+    """perfs: [(name, [(patch, channel 1-16, receives, lo, hi)])]."""
+    B = 512
+    struct.pack_into('<H', img, 0x116, len(perfs))
+    for i, (name, parts) in enumerate(perfs):
+        nm = name.encode('latin1').ljust(16)[:16]
+        de = S7_PERF_DIR * B + 32 * i
+        img[de:de + 16] = nm; img[de + 16] = 0x41; struct.pack_into('<H', img, de + 22, i)
+        o = S7_PERF * B + 512 * i
+        img[o:o + 512] = bytes([0xFF]) * 512; img[o:o + 16] = nm
+        img[o + 0x30:o + 0x40] = bytes(16)
+        for k in range(32):
+            img[o + 0x40 + k] = 127; img[o + 0x60 + k] = 21; img[o + 0x80 + k] = 108; img[o + 0xA0 + k] = 0; img[o + 0xC0 + k] = 0
+        for k, (patch, ch, on, lo, hi) in enumerate(parts):
+            img[o + 0x10 + k] = k                                  # the memory slot: not the disk link
+            img[o + 0x30 + k // 2] |= (ch - 1) << (4 if k % 2 else 0)
+            img[o + 0x40 + k] = 127 | (0x80 if on else 0)
+            img[o + 0x60 + k] = lo; img[o + 0x80 + k] = hi
+            struct.pack_into('<H', img, o + 0x100 + 2 * k, patch)
+
+
+def roland7_performance_zones(path, patches):
+    """Each performance's zones: every part that receives MIDI plays its patch's zones (from
+    roland7_patch_zones) on its channel, clipped to its key range."""
+    d, B = open(path, 'rb').read(), 512
+    u16 = lambda o: struct.unpack_from('<H', d, o)[0]
+    out = {}
+    for f in range(min(u16(0x116), 512)):
+        if d[S7_PERF_DIR * B + 32 * f + 16] != 0x41: continue
+        o = S7_PERF * B + 512 * f
+        zones = []
+        for k in range(32):
+            ref = u16(o + 0x100 + 2 * k)
+            if ref == 0xFFFF or 'P:%d' % ref not in patches or not d[o + 0x40 + k] & 0x80: continue
+            ch = ((d[o + 0x30 + k // 2] >> (4 if k % 2 else 0)) & 15) + 1
+            lo = max(21, min(108, d[o + 0x60 + k])); hi = max(lo, min(108, d[o + 0x80 + k]))
+            for z in patches['P:%d' % ref]:
+                a, b = max(z['lo'], lo), min(z['hi'], hi)
+                if a <= b: zones.append(dict(z, lo=a, hi=b, ch=ch))
+        if zones: out['F:%d' % f] = zones
+    return out
+
+
+def roland7_zones(path):
+    patches = roland7_patch_zones(path)
+    return {**patches, **roland7_performance_zones(path, patches)}
 
 
 def roland7_add_patches(img, patches, partials):
@@ -320,9 +373,12 @@ def build(out, efe_dir=None, real_dir=None):
                         [('DRM:Kick', [(3, 0, 0, 1, 100, 0), (0, 0, -12, 101, 127)]),
                          ('PAD:Wide', [(1, -32, 0, 0, 127), (2, 32, 0, 0, 127)]),
                          ('STR:Vln', [(0, 33, 2, 0, 127)])])
+    # Performance CMB:Split: DRM:Kit on channel 1 (whole keyboard), STR:Strings on channel 2 from C4 (60) up,
+    # and a part playing the kit on channel 3 that receives no MIDI (left out).
+    roland7_add_performances(cd, [('CMB:Split', [(0, 1, True, 21, 108), (1, 2, True, 60, 108), (0, 3, False, 21, 108)])])
     open(os.path.join(out, 'roland_cd.iso'), 'wb').write(cd)
     man['roland_cd.iso'] = roland7_manifest(os.path.join(out, 'roland_cd.iso'))
-    man['roland_cd.iso#zones'] = roland7_patch_zones(os.path.join(out, 'roland_cd.iso'))
+    man['roland_cd.iso#zones'] = roland7_zones(os.path.join(out, 'roland_cd.iso'))
     fl, _ = t7.build_floppy('VOX:Hey', 5000, (1000, 4990), 4, 60)
     open(os.path.join(out, 'roland_floppy.img'), 'wb').write(fl)
     man['roland_floppy.img'] = roland7_manifest(os.path.join(out, 'roland_floppy.img'))
@@ -393,7 +449,7 @@ def build(out, efe_dir=None, real_dir=None):
             man['real/' + fn] = got
             man['real/' + fn + '#path'] = os.path.abspath(src)
             if open(src, 'rb').read(16)[4:14] == b'S770 MR25A' and open(src, 'rb').read(16)[15] == 0:
-                man['real/' + fn + '#zones'] = roland7_patch_zones(src)       # S-7xx CD / hard disk patches
+                man['real/' + fn + '#zones'] = roland7_zones(src)             # S-7xx CD / hard disk patches, performances
             try:                                            # Ensoniq disks: every instrument's patch-0 zones
                 img = er.EnsoniqImage(src)
                 zones = {'P:' + e.path + '/': ensoniq_patch0(img.read(e)) for e in img.walk() if e.type == 0x03 and not e.multi}

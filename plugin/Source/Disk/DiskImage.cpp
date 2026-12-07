@@ -772,7 +772,7 @@ public:
             samples.push_back (s);
         }
         addStereoPairs();
-        if (! floppy) addPatches();
+        if (! floppy) { addPatches(); addPerformances(); }
         return true;
     }
 
@@ -796,6 +796,8 @@ public:
     // played, because neither manual gives their units (seconds, Hz, dB): levels, fade widths, filter,
     // envelopes, LFO; a patch that uses them says so in its note. Performances (multitimbral setups) are
     // not read. Floppies are not read: their patch layout is known only from one template disk.
+    std::map<unsigned, size_t> patchAt;          // patch number on the disk -> its program
+
     void addPatches()
     {
         constexpr size_t patchDir = 1324, patchBlk = 2732, partialBlk = 3756;
@@ -845,6 +847,70 @@ public:
                     }
                 }
                 k = e + 1;
+            }
+            if (! unplayed.empty())
+            {
+                juce::StringArray u;
+                for (auto& s : unplayed) u.add (s);
+                p.note = "not played (units not documented): " + u.joinIntoString (", ");
+            }
+            if (! p.zones.empty()) { patchAt[pi] = programs.size(); programs.push_back (std::move (p)); }
+        }
+    }
+
+    // Performances (multitimbral setups of patches). Directory at block 1292 (32-byte entries, class 0x41;
+    // found on the Drumscapes CD, between the volume directory at 1284 and the patch directory), 512-byte
+    // records from block 2220, count at 0x116. The first 256 bytes are the S-760 MIDI Implementation's
+    // Table 2 (SysEx nibble offset / 2): name, part patch select (one byte, the patch's slot in memory, not on
+    // the disk), MIDI channels (two parts a byte, part 2k+1 in the low nibble), part level (bit 7: the part
+    // receives MIDI), key range lower / upper (21-108), fade widths. On the disk, +0x100 holds a u16 per part:
+    // the patch's number on the disk (0xFFFF none). On the Drumscapes CD every one of the 1081 links is a
+    // valid patch, empty exactly where the byte is -1, and names what the performance is made of
+    // ("CYM:F/S Cymbals" -> "CYM:F/S Cr1", "CYM:F/S Cr2", ...); the byte differs from it in 1060 parts.
+    // The rest of the record is 0xFF: the extended parameters (EQ, part output, part pan) are not stored.
+    // A part plays its patch's zones on its own channel, clipped to its key range. Not played: part level
+    // (the level curve is not documented), fade widths.
+    void addPerformances()
+    {
+        constexpr size_t perfDir = 1292, perfBlk = 2220;
+        const unsigned nperf = juce::jmin (512u, (unsigned) le16 (bytes, 0x116));
+        if (! bytes.has (perfBlk * block, (size_t) nperf * 512) || ! bytes.has (perfDir * block, (size_t) nperf * 32)) return;
+        for (unsigned fi = 0; fi < nperf; ++fi)
+        {
+            const size_t de = perfDir * block + fi * 32, o = perfBlk * block + fi * 512;
+            if (bytes[de + 16] != 0x41) continue;
+            Program p;
+            p.id = "F:" + juce::String (fi);
+            p.name = ascii (bytes, de, 16);
+            p.folder = "Performances" + (p.name.containsChar (':') ? " / " + p.name.upToFirstOccurrenceOf (":", false, false) : juce::String());
+            std::set<juce::String> unplayed;
+            int parts = 0;
+            for (int part = 0; part < 32; ++part)
+            {
+                const unsigned ref = le16 (bytes, o + 0x100 + 2 * (size_t) part);
+                const auto it = patchAt.find (ref);
+                if (ref == 0xFFFF || it == patchAt.end()) continue;
+                if ((bytes[o + 0x40 + (size_t) part] & 0x80) == 0) continue;                 // the part receives no MIDI
+                const int channel = ((bytes[o + 0x30 + (size_t) part / 2] >> (part % 2 ? 4 : 0)) & 15) + 1;
+                const int lo = juce::jlimit (21, 108, (int) bytes[o + 0x60 + (size_t) part]);
+                const int hi = juce::jlimit (lo, 108, (int) bytes[o + 0x80 + (size_t) part]);
+                if ((bytes[o + 0x40 + (size_t) part] & 0x7F) < 127) unplayed.insert ("part level");
+                if (bytes[o + 0xA0 + (size_t) part] != 0 || bytes[o + 0xC0 + (size_t) part] != 0) unplayed.insert ("part fades");
+                const auto& patch = programs[it->second];
+                if (patch.note.isNotEmpty())
+                    for (auto& s : juce::StringArray::fromTokens (patch.note.fromFirstOccurrenceOf (": ", false, false), ",", ""))
+                        unplayed.insert (s.trim());
+                bool any = false;
+                for (auto z : patch.zones)
+                {
+                    z.loKey = juce::jmax (z.loKey, lo);
+                    z.hiKey = juce::jmin (z.hiKey, hi);
+                    if (z.loKey > z.hiKey) continue;
+                    z.channel = channel;
+                    p.zones.push_back (z);
+                    any = true;
+                }
+                parts += any ? 1 : 0;
             }
             if (! unplayed.empty())
             {
