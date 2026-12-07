@@ -772,7 +772,61 @@ public:
             samples.push_back (s);
         }
         addStereoPairs();
+        if (! floppy) addPatches();
         return true;
+    }
+
+    // Patches on CD-ROM / hard disk. Block map from samplerdisc (fixed on four real discs); record shapes
+    // measured on a real disc (Northstar "Drumscapes", 598 patches, 1139 partials): patch records of 512 bytes
+    // from block 2732, after 128 volume records of 256 bytes (2156) and 512 performance records of 512 (2220),
+    // which fills the parameter area exactly to the partials at 3756; on that disc 453 patch and 887 partial
+    // names match their directory entries by position (the rest are renamed). A patch's partial for each of
+    // the 88 keys A0-C8 is a u16 at +0x100 (0xFFFF none): 1176 of 1178 partials it names share the patch's
+    // name prefix, and drum patches land on the General MIDI keys (kick 35/36, snare 38/40, hats 42/44/46).
+    // A partial (128 bytes) has four 16-byte sample slots from +0x10: u16 sample index (0xFFFF empty), +4 pan
+    // (signed; stereo pairs sit at -32 / +32, so +/-32 is taken as full; 33, common on mono slots, is not
+    // understood and played centred), +5 tune (signed semitones), +7 / +9 velocity low / high (a kick's two
+    // layers split 1-124 / 125-127). Not read: slot level (+3: its curve is unknown), partial filter and
+    // envelopes, performances (multitimbral setups of patches). Floppies are not read: their patch layout is
+    // known only from one template disk.
+    void addPatches()
+    {
+        constexpr size_t patchDir = 1324, patchBlk = 2732, partialBlk = 3756;
+        const unsigned npatch = juce::jmin (1024u, (unsigned) le16 (bytes, 0x118)), npart = juce::jmin (4096u, (unsigned) le16 (bytes, 0x11A));
+        if (! bytes.has (partialBlk * block, (size_t) npart * 128) || ! bytes.has (patchBlk * block, (size_t) npatch * 512)) return;
+        for (unsigned pi = 0; pi < npatch; ++pi)
+        {
+            const size_t de = patchDir * block + pi * 32, o = patchBlk * block + pi * 512;
+            if (bytes[de + 16] != 0x42) continue;
+            Program p;
+            p.id = "P:" + juce::String (pi);
+            p.name = ascii (bytes, de, 16);
+            p.folder = "Patches" + (p.name.containsChar (':') ? " / " + p.name.upToFirstOccurrenceOf (":", false, false) : juce::String());
+            for (int k = 0; k < 88;)
+            {
+                const unsigned q = le16 (bytes, o + 0x100 + 2 * (size_t) k);
+                int e = k;
+                while (e + 1 < 88 && le16 (bytes, o + 0x100 + 2 * (size_t) (e + 1)) == q) ++e;
+                if (q < npart)
+                    for (int s = 0; s < 4; ++s)
+                    {
+                        const size_t so = partialBlk * block + q * 128 + 16 + 16 * (size_t) s;
+                        const unsigned idx = le16 (bytes, so);
+                        if (idx >= 0xFFFF) continue;
+                        Zone z;
+                        z.sampleId = juce::String (idx).paddedLeft ('0', 4);
+                        z.loKey = 21 + k; z.hiKey = 21 + e;
+                        z.loVel = juce::jlimit (1, 127, (int) bytes[so + 7]);
+                        z.hiVel = juce::jlimit (z.loVel, 127, (int) bytes[so + 9]);
+                        const int pan = (signed char) bytes[so + 4];
+                        z.pan = std::abs (pan) <= 32 ? pan / 32.0f : 0.0f;
+                        z.tune = (signed char) bytes[so + 5];
+                        if (find (z.sampleId) != nullptr) p.zones.push_back (z);
+                    }
+                k = e + 1;
+            }
+            if (! p.zones.empty()) programs.push_back (std::move (p));
+        }
     }
 
     bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String& error) const override

@@ -48,7 +48,9 @@ int main (int argc, char** argv)
         {
             // Ensoniq patch 0: zones from the layer maps (Python) against zones from the wavesamples (C++)
             juce::String error;
-            auto img = disk::open (juce::File (images->getProperty (key.upToLastOccurrenceOf ("#", false, false) + "#path").toString()), error);
+            const auto base = key.upToLastOccurrenceOf ("#", false, false);
+            const auto path = images->getProperty (base + "#path").toString();
+            auto img = disk::open (path.isNotEmpty() ? juce::File (path) : dir.getChildFile (base), error);
             // value: { program id: [ {id, lo, hi} ] }, one entry per instrument
             auto* byProgram = prop.value.getDynamicObject();
             for (auto& entry : byProgram->getProperties())
@@ -62,9 +64,10 @@ int main (int argc, char** argv)
                     const auto& z = prog->zones[(size_t) i];
                     const auto& w = (*want)[i];
                     same = z.sampleId.endsWith (w["id"].toString()) && z.loKey == (int) w["lo"] && z.hiKey == (int) w["hi"]
-                        && z.onRelease == (bool) w["up"];
+                        && z.onRelease == (bool) w["up"]
+                        && (! w.hasProperty ("vlo") || (z.loVel == (int) w["vlo"] && z.hiVel == (int) w["vhi"]));
                 }
-                check (same, key + " " + entry.name.toString() + ": patch-0 zones agree with the layer maps (" + juce::String (want->size()) + " zones)");
+                check (same, key + " " + entry.name.toString() + ": zones agree with the Python reader (" + juce::String (want->size()) + " zones)");
                 ++zonesChecked;
             }
             continue;
@@ -184,6 +187,12 @@ int main (int argc, char** argv)
                  && zone (2).velFade == 2 && zone (2).fadeMid == 80 && zone (3).velFade == 1 && std::abs (zone (3).tune + 0.5) < 1e-9
                  && zone (4).loKey == 97 && zone (4).fixedPitch && zone (4).playMode == 4 && ! zone (0).fixedPitch,
                "s900.img: program PIANO: velocity switch, crossfade with its 50 % point, 1/16-semitone tune, 0.375 dB loudness, constant pitch, one-shot");
+        auto r7 = disk::open (dir.getChildFile ("roland_cd.iso"), error);
+        const auto* kitP = r7 != nullptr ? r7->findProgram ("P:0") : nullptr;
+        const auto* strP = r7 != nullptr ? r7->findProgram ("P:1") : nullptr;
+        check (kitP != nullptr && strP != nullptr && kitP->name == "DRM:Kit" && kitP->folder == "Patches / DRM" && kitP->zones.size() == 4
+                 && kitP->zones[2].pan == -1.0f && kitP->zones[3].pan == 1.0f && strP->zones[0].pan == 0.0f && strP->zones[0].tune == 2.0,
+               "roland_cd.iso: S-7xx patches: stereo slots panned -32 / +32 play hard left / right; pan 33 plays centred; slot tune");
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;
         check (patch != nullptr && patch->zones.size() == 2 && patch->zones[0].sampleId == "I11" && patch->zones[0].loKey == 12

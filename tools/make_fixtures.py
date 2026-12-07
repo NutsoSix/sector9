@@ -43,6 +43,62 @@ def akai_manifest(path):
     return out
 
 
+# Roland S-7xx patches on CD-ROM / hard disk. Block map (samplerdisc, located on four real discs): patch
+# directory 1324, partial directory 1388 (32-byte entries, class 0x42 / 0x43), parameters from 2156:
+# volumes 2156 (256 B), performances 2220 (512 B), patches 2732 (512 B), partials 3756 (128 B). Record sizes
+# and offsets below were measured on a real disc (Northstar "Drumscapes"): a patch's partial for each of
+# the 88 keys A0-C8 is a u16 at +0x100 (0xFFFF none); a partial has four 16-byte sample slots from +0x10:
+# u16 sample index (0xFFFF empty), +4 pan (signed, +/-32 full; stereo pairs sit at -32 / +32), +5 tune
+# (signed semitones), +7 / +9 velocity low / high.
+S7_PATCH_DIR, S7_PARTIAL_DIR, S7_PATCH, S7_PARTIAL = 1324, 1388, 2732, 3756
+
+
+def roland7_add_patches(img, patches, partials):
+    """patches: [(name, {midi key: partial})]; partials: [(name, [(sample, pan, tune, vlo, vhi)])]."""
+    B = 512
+    struct.pack_into('<HH', img, 0x118, len(patches), len(partials))
+    for kind, items, dirb, prmb, size, tag in (('patch', patches, S7_PATCH_DIR, S7_PATCH, 512, 0x42),
+                                                ('partial', partials, S7_PARTIAL_DIR, S7_PARTIAL, 128, 0x43)):
+        for i, (name, body) in enumerate(items):
+            nm = name.encode('latin1').ljust(16)[:16]
+            de = dirb * B + 32 * i
+            img[de:de + 16] = nm; img[de + 16] = tag; struct.pack_into('<H', img, de + 22, i)
+            o = prmb * B + size * i
+            img[o:o + size] = bytes([0xFF]) * size; img[o:o + 16] = nm
+            if kind == 'patch':
+                for key, q in body.items(): struct.pack_into('<H', img, o + 0x100 + 2 * (key - 21), q)
+            else:
+                for s, (idx, pan, tune, vlo, vhi) in enumerate(body):
+                    so = o + 16 + 16 * s
+                    struct.pack_into('<H', img, so, idx)
+                    img[so + 4] = pan & 0xFF; img[so + 5] = tune & 0xFF; img[so + 7] = vlo; img[so + 9] = vhi
+
+
+def roland7_patch_zones(path):
+    """Each patch's zones, read on their own: one per run of keys on one partial, times its used slots."""
+    d, B = open(path, 'rb').read(), 512
+    u16 = lambda o: struct.unpack_from('<H', d, o)[0]
+    npatch, npart, nsamp = min(u16(0x118), 1024), min(u16(0x11A), 4096), u16(0x11C)
+    out = {}
+    for p in range(npatch):
+        o = S7_PATCH * B + 512 * p
+        keys = [u16(o + 0x100 + 2 * k) for k in range(88)]
+        zones, k = [], 0
+        while k < 88:
+            q, e = keys[k], k
+            while e + 1 < 88 and keys[e + 1] == q: e += 1
+            if q < npart:
+                for s in range(4):
+                    so = S7_PARTIAL * B + 128 * q + 16 + 16 * s
+                    idx = u16(so)
+                    if idx >= nsamp: continue
+                    vlo = max(1, min(127, d[so + 7])); vhi = max(vlo, min(127, d[so + 9]))
+                    zones.append({'id': '%04d' % idx, 'lo': 21 + k, 'hi': 21 + e, 'up': False, 'vlo': vlo, 'vhi': vhi})
+            k = e + 1
+        if zones: out['P:%d' % p] = zones
+    return out
+
+
 def ensoniq_wavesamples(data, prefix):
     _, wss = er.parse_instrument(data)
     out = []
@@ -245,8 +301,16 @@ def build(out, efe_dir=None, real_dir=None):
                          ('PAD:Wide Pad\x7fL', 12000, (4000, 11990), 0, 3, 60, 0, True),
                          ('PAD:Wide Pad\x7fR', 12000, (4000, 11990), 0, 3, 60, 0, False),
                          ('KIK:TV Kik 2', 3000, (0, 2999), 2, 0, 60, 0, False)])
+    # Patches: DRM:Kit plays KIK:TV Kik 2 soft and STR:Vln (an octave down) hard on 35-36, the PAD pair
+    # panned hard left / right on 38; STR:Strings spans A0-C8 with a tune of +2 and pan 33 (unknown: centre).
+    cd = bytearray(cd)
+    roland7_add_patches(cd, [('DRM:Kit', {35: 0, 36: 0, 38: 1}), ('STR:Strings', {k: 2 for k in range(21, 109)})],
+                        [('DRM:Kick', [(3, 0, 0, 1, 100), (0, 0, -12, 101, 127)]),
+                         ('PAD:Wide', [(1, -32, 0, 0, 127), (2, 32, 0, 0, 127)]),
+                         ('STR:Vln', [(0, 33, 2, 0, 127)])])
     open(os.path.join(out, 'roland_cd.iso'), 'wb').write(cd)
     man['roland_cd.iso'] = roland7_manifest(os.path.join(out, 'roland_cd.iso'))
+    man['roland_cd.iso#zones'] = roland7_patch_zones(os.path.join(out, 'roland_cd.iso'))
     fl, _ = t7.build_floppy('VOX:Hey', 5000, (1000, 4990), 4, 60)
     open(os.path.join(out, 'roland_floppy.img'), 'wb').write(fl)
     man['roland_floppy.img'] = roland7_manifest(os.path.join(out, 'roland_floppy.img'))
@@ -316,6 +380,8 @@ def build(out, efe_dir=None, real_dir=None):
             if got is None: print('real: no reader accepts', fn); continue
             man['real/' + fn] = got
             man['real/' + fn + '#path'] = os.path.abspath(src)
+            if open(src, 'rb').read(16)[4:14] == b'S770 MR25A' and open(src, 'rb').read(16)[15] == 0:
+                man['real/' + fn + '#zones'] = roland7_patch_zones(src)       # S-7xx CD / hard disk patches
             try:                                            # Ensoniq disks: every instrument's patch-0 zones
                 img = er.EnsoniqImage(src)
                 zones = {'P:' + e.path + '/': ensoniq_patch0(img.read(e)) for e in img.walk() if e.type == 0x03 and not e.multi}

@@ -38,7 +38,9 @@ Verification status:
   byte for byte) carries 9 instruments: all 45 samples decode identically in Python and C++.
 - Roland S-7xx: CD/hard-disk layout from samplerdisc (verified there on nine real CD-ROMs);
   rate code, loop mode and root key from the S-760 Emulator's firmware work. Floppies follow
-  the emulator's map only.
+  the emulator's map only. Real disc: Northstar "Drumscapes" (archive.org): all 1391 samples decode
+  identically in Python and C++ and look like audio (median neighbour correlation 0.93; the low ones are
+  hi-hats and cymbals).
 - Akai: cross-checked against samplerdisc's notes from 44 real CD-ROMs (partition table, deleted
   volumes, loop clamping, timed loops, displaced-data check).
 - Roland 12-bit: layout from rs12.h (Murakami, 1992) and s550util. Real disks: 7 factory sound disks
@@ -86,8 +88,15 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   no factory patch uses it, so the byte's sign convention is unconfirmed. Octave shift (-2..2, signed:
   factory bass patches store 255 = -1) moves the patch's pitch. Patch level is not read. S-50: 8 x 512 bytes
   (s50dir.h), maps of 128 keys with index = MIDI note (factory splits span A0-C8 exactly). Keys outside an
-  instrument's range carry tone 1 as filler on factory disks; they play it, as the table says. S-7xx
-  performances/patches are not read.
+  instrument's range carry tone 1 as filler on factory disks; they play it, as the table says.
+- Roland S-7xx patches (CD-ROM / hard disk), measured on the real Drumscapes disc: 512-byte patch records
+  from block 2732 (filling samplerdisc's parameter area exactly after the volume and performance records;
+  453 of 598 names match their directory entries by position, the rest are renames), a u16 partial per key
+  A0-C8 at +0x100 (1176 of 1178 partials it names share the patch's name prefix; drum patches land on the
+  General MIDI keys), partials with four sample slots: index, pan (stereo pairs at -32 / +32, taken as
+  full left / right; the value 33 is not understood and plays centred), tune in semitones, velocity range.
+  Python and C++ build the same zones for all 598 patches. Not read: slot level, partial filter and
+  envelopes, performances; floppy patches (their layout is known from one template disk only).
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
 only. No code was copied from them.
