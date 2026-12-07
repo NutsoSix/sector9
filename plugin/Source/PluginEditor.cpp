@@ -1730,6 +1730,291 @@ struct OutputsPage : juce::Component
 
 // ================================================================ PREFS page (design/Prefs.dc.html)
 
+// LAYERS: the loaded program's zones on a key x velocity grid (design/Layers.dc.html, as far as the
+// engine goes: no round-robin). Drag a zone's edges to change its key or velocity range, its middle to
+// move it; the side panel steps root, tune, pan and level. Edits play at once, are saved with the session
+// and never written to the disk; REVERT gives back the zones as read.
+struct LayersPage : juce::Component, private juce::Timer
+{
+    Shared& sh;
+    Panel gridP { "KEY x VELOCITY - DRAG EDGES TO RESIZE, MIDDLE TO MOVE" }, side { "ZONE" };
+    juce::TextButton revertB { "REVERT TO DISK" }, auditionB { "> AUDITION" }, prevB { "<" }, nextB { ">" };
+    juce::OwnedArray<juce::TextButton> steps;
+    int sel = 0, drag = 0, lastCount = -1;       // drag: 0 none, 1 lo key, 2 hi key, 3 lo vel, 4 hi vel, 5 move
+    disk::Zone dragFrom;
+    juce::Point<int> dragAt;
+    struct Row { const char* name; int field; double step; };
+    static constexpr Row rows[] = { { "LO KEY", 0, 1 }, { "HI KEY", 1, 1 }, { "LO VEL", 2, 1 }, { "HI VEL", 3, 1 },
+                                    { "ROOT", 4, 1 }, { "TUNE", 5, 1 }, { "FINE", 5, 0.01 }, { "PAN", 6, 0.1 }, { "LEVEL", 7, 1 } };
+
+    explicit LayersPage (Shared& s) : sh (s)
+    {
+        for (auto* c : { (juce::Component*) &gridP, (juce::Component*) &side }) { addAndMakeVisible (c); c->setInterceptsMouseClicks (false, true); }
+        gridP.setInterceptsMouseClicks (false, false);
+        for (auto* b : { &revertB, &auditionB, &prevB, &nextB }) side.addAndMakeVisible (b);
+        revertB.onClick = [this] { sh.proc.revertProgram(); sh.say ("zones back as on the disk"); repaint(); };
+        auditionB.onClick = [this] { audition(); };
+        prevB.onClick = [this] { select (sel - 1); };
+        nextB.onClick = [this] { select (sel + 1); };
+        for (int r = 0; r < (int) std::size (rows); ++r)
+            for (int d : { -1, 1 })
+            {
+                auto* b = steps.add (new juce::TextButton (d < 0 ? "-" : "+"));
+                b->onClick = [this, r, d] { step (r, d); };
+                side.addAndMakeVisible (b);
+            }
+        startTimerHz (10);
+    }
+    int count() const { return (int) sh.proc.zoneList().size(); }
+    void select (int i) { if (count() > 0) { sel = (i + count()) % count(); repaint(); } }
+    void timerCallback() override { if (isShowing() && count() != lastCount) update(); }
+    void update()
+    {
+        lastCount = count();
+        sel = juce::jlimit (0, juce::jmax (0, count() - 1), sel);
+        fitView();
+        for (auto* c : side.getChildren()) c->setVisible (count() > 0);
+        repaint();
+    }
+    void visibilityChanged() override { if (isVisible()) update(); }
+
+    int viewLo = 0, viewHi = 128;                 // keys shown: the program's range in whole octaves, fixed while dragging
+    void fitView()
+    {
+        if (drag != 0) return;
+        int lo = 127, hi = 0;
+        for (auto& z : sh.proc.zoneList()) { lo = juce::jmin (lo, z.loKey); hi = juce::jmax (hi, z.hiKey); }
+        if (lo > hi) { viewLo = 0; viewHi = 128; return; }
+        viewLo = juce::jmax (0, (lo - 6) / 12 * 12);
+        viewHi = juce::jmin (128, ((hi + 18) / 12) * 12);
+        if (viewHi - viewLo < 36) viewHi = juce::jmin (128, viewLo + 36);
+    }
+    juce::Rectangle<int> plot() const { return gridP.getBounds().reduced (12).withTrimmedTop (22).withTrimmedLeft (30).withTrimmedBottom (40); }
+    float xOf (int key) const { auto a = plot(); return (float) a.getX() + (float) a.getWidth() * (float) (key - viewLo) / (float) (viewHi - viewLo); }
+    float yOf (int vel) const { auto a = plot(); return (float) a.getBottom() - (float) a.getHeight() * (float) vel / 128.0f; }
+    juce::Rectangle<float> box (const disk::Zone& z) const
+    {
+        return juce::Rectangle<float>::leftTopRightBottom (xOf (z.loKey), yOf (z.hiVel + 1), xOf (z.hiKey + 1), yOf (z.loVel)).reduced (0.5f);
+    }
+    int keyAt (float x) const
+    {
+        auto a = plot();
+        return juce::jlimit (0, 127, viewLo + (int) std::floor ((x - (float) a.getX()) * (float) (viewHi - viewLo) / (float) a.getWidth()));
+    }
+    int velAt (float y) const { auto a = plot(); return juce::jlimit (1, 127, (int) std::floor (((float) a.getBottom() - y) * 128.0f / (float) a.getHeight())); }
+
+    void resized() override
+    {
+        auto b = getLocalBounds();
+        side.setBounds (b.removeFromRight (300));
+        b.removeFromRight (10);
+        gridP.setBounds (b);
+        auto c = side.content().withTrimmedTop (92);
+        auto nav = side.content().removeFromTop (24);
+        prevB.setBounds (nav.removeFromLeft (28)); nextB.setBounds (nav.removeFromRight (28));
+        for (int r = 0; r < (int) std::size (rows); ++r)
+        {
+            auto row = c.removeFromTop (30).reduced (0, 3);
+            steps[2 * r + 1]->setBounds (row.removeFromRight (30));
+            row.removeFromRight (4);
+            steps[2 * r]->setBounds (row.removeFromRight (30));
+        }
+        c.removeFromTop (10);
+        auditionB.setBounds (c.removeFromTop (30));
+        c.removeFromTop (6);
+        revertB.setBounds (c.removeFromTop (30));
+    }
+
+    static juce::String keyText (int k) { return noteName (k) + " (" + juce::String (k) + ")"; }
+    juce::String valueText (int r, const disk::Zone& z, int srcRoot) const
+    {
+        switch (r)
+        {
+            case 0: return keyText (z.loKey);
+            case 1: return keyText (z.hiKey);
+            case 2: return juce::String (z.loVel);
+            case 3: return juce::String (z.hiVel);
+            case 4: return z.root < 0 ? "SAMPLE " + noteName (srcRoot) : noteName (z.root);
+            case 5: return (z.tune >= 0 ? "+" : "") + juce::String ((int) std::trunc (z.tune)) + " ST";
+            case 6: return (z.tune >= 0 ? "+" : "-") + juce::String (juce::roundToInt (std::abs (z.tune - std::trunc (z.tune)) * 100.0)) + " CT";
+            case 7: return std::abs (z.pan) < 0.005f ? juce::String ("C") : (z.pan < 0 ? "L" : "R") + juce::String (juce::roundToInt (std::abs (z.pan) * 100));
+            default: return z.level <= 0.0f ? juce::String ("-INF") : juce::String (juce::Decibels::gainToDecibels (z.level), 1) + " DB";
+        }
+    }
+    void step (int r, int d)
+    {
+        if (sel >= count()) return;
+        auto z = sh.proc.zoneList()[(size_t) sel];
+        const double s = rows[r].step * d;
+        switch (rows[r].field)
+        {
+            case 0: z.loKey += d; break;
+            case 1: z.hiKey += d; break;
+            case 2: z.loVel += d; break;
+            case 3: z.hiVel += d; break;
+            case 4: z.root = (z.root < 0 ? sh.proc.zoneSource (sel).root : z.root) + d; break;
+            case 5: z.tune = std::round ((z.tune + s) * 100.0) / 100.0; break;
+            case 6: z.pan = (float) (std::round ((z.pan + s) * 10.0) / 10.0); break;
+            default: z.level = juce::Decibels::decibelsToGain (std::round (juce::Decibels::gainToDecibels (z.level, -60.0f)) + (float) s, -60.0f); break;
+        }
+        sh.proc.editZone (sel, z);
+        repaint();
+    }
+    void audition()
+    {
+        if (sel >= count()) return;
+        const auto& z = sh.proc.zoneList()[(size_t) sel];
+        const int note = juce::jlimit (z.loKey, z.hiKey, z.root >= 0 ? z.root : sh.proc.zoneSource (sel).root);
+        const int vel = (z.loVel + z.hiVel) / 2;
+        sh.proc.keyboard.noteOn (1, note, (float) vel / 127.0f);
+        auto alive = sh.alive;
+        auto* proc = &sh.proc;
+        juce::Timer::callAfterDelay (1200, [alive, proc, note] { if (*alive) proc->keyboard.noteOff (1, note, 0.0f); });
+    }
+
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        const auto& zs = sh.proc.zoneList();
+        auto a = plot();
+        lcdBox (g, a.toFloat().expanded (4.0f));
+        g.saveState();
+        g.reduceClipRegion (a.expanded (24, 0).withTrimmedBottom (-24));
+        g.setFont (Fonts::text (10.0f));
+        for (int k = viewLo; k <= viewHi; ++k)                   // key lanes; octave lines and names
+        {
+            if (k % 12 != 0)
+            {
+                if (k < viewHi && juce::MidiMessage::isMidiNoteBlack (k))
+                { g.setColour (col::lcdLine.withAlpha (0.25f)); g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xOf (k), (float) a.getY(), xOf (k + 1), (float) a.getBottom())); }
+                continue;
+            }
+            g.setColour (col::lcdLine);
+            g.drawVerticalLine (juce::roundToInt (xOf (k)), (float) a.getY(), (float) a.getBottom());
+            g.setColour (col::ink);
+            g.drawText (noteName (k), juce::roundToInt (xOf (k)) - 20, a.getBottom() + 6, 40, 14, juce::Justification::centred);
+        }
+        for (int v : { 32, 64, 96, 127 })
+        {
+            g.setColour (col::lcdLine);
+            g.drawHorizontalLine (juce::roundToInt (yOf (v)), (float) a.getX(), (float) a.getRight());
+            g.setColour (col::ink);
+            g.drawText (juce::String (v), a.getX() - 30, juce::roundToInt (yOf (v)) - 7, 24, 14, juce::Justification::centredRight);
+        }
+        g.setColour (col::ink);
+        g.drawText ("VELOCITY", gridP.getX() + 6, a.getY() - 16, 80, 12, juce::Justification::left);
+        for (int i = 0; i < (int) zs.size(); ++i)
+        {
+            const auto r = box (zs[(size_t) i]);
+            const auto c = zs[(size_t) i].onRelease ? col::amber : col::cyan;
+            g.setColour (c.withAlpha (i == sel ? 0.45f : 0.16f));
+            g.fillRect (r);
+            g.setColour (c.withAlpha (i == sel ? 1.0f : 0.5f));
+            g.drawRect (r, i == sel ? 2.0f : 1.0f);
+        }
+        if (sel < (int) zs.size())
+        {
+            const auto r = box (zs[(size_t) sel]);
+            lcdText (g, juce::String (sel + 1), r.toNearestInt().translated (4, 2).withSize (40, 16), col::titleText, 15.0f);
+        }
+        g.restoreState();
+        if (zs.empty())
+            lcdText (g, "NO PROGRAM LOADED - LOAD ONE FROM THE LIBRARY (AKAI, ENSONIQ, ROLAND)", a.reduced (20), col::dim, 20.0f, juce::Justification::centred);
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.0f));
+        g.drawFittedText (sh.proc.programEdited() ? "EDITED: PLAYS NOW AND IS SAVED WITH THE SESSION. THE DISK IS NEVER WRITTEN."
+                                                  : "AS READ FROM THE DISK. AMBER = KEY-UP (RELEASE) LAYER.",
+                          gridP.getBounds().reduced (12).removeFromBottom (14), juce::Justification::left, 1);
+
+        // side panel
+        auto c = side.getBounds().reduced (8).withTrimmedTop (20);
+        auto head = c.removeFromTop (24);
+        lcdBox (g, head.reduced (34, 0).toFloat());
+        lcdText (g, zs.empty() ? juce::String ("--") : "ZONE " + juce::String (sel + 1) + " / " + juce::String ((int) zs.size()),
+                 head.reduced (40, 0), col::cyan, 18.0f, juce::Justification::centred);
+        if (zs.empty()) return;
+        const auto& z = zs[(size_t) sel];
+        const auto& src = sh.proc.zoneSource (sel);
+        auto info = c.removeFromTop (64).reduced (0, 4);
+        lcdBox (g, info.toFloat());
+        lcdText (g, src.name.toUpperCase(), info.reduced (6, 2).removeFromTop (20), col::cyan, 18.0f);
+        lcdText (g, sh.proc.programName().toUpperCase(), info.reduced (6, 2).withTrimmedTop (20).removeFromTop (18), col::dim, 16.0f);
+        lcdText (g, z.onRelease ? juce::String ("KEY-UP LAYER") : juce::String (src.rate / 1000.0, 1) + " KHZ", info.reduced (6, 2).withTrimmedTop (38),
+                 col::dim, 16.0f);
+        for (int r = 0; r < (int) std::size (rows); ++r)
+        {
+            auto row = c.removeFromTop (30).reduced (0, 3);
+            g.setColour (col::ink);
+            g.setFont (Fonts::label (10.0f));
+            g.drawText (rows[r].name, row.removeFromLeft (58), juce::Justification::centredLeft);
+            auto v = row.withTrimmedRight (70);
+            lcdBox (g, v.toFloat());
+            lcdText (g, valueText (r, z, src.root), v.reduced (6, 0), col::cyan, 17.0f);
+        }
+    }
+
+    int hitTest (juce::Point<int> p, int& zone) const
+    {
+        const auto& zs = sh.proc.zoneList();
+        constexpr float e = 5.0f;
+        zone = -1;
+        float best = 1e9f;
+        for (int i = 0; i < (int) zs.size(); ++i)            // the smallest box under the mouse, the selected one first
+        {
+            const auto r = box (zs[(size_t) i]);
+            if (! r.expanded (e).contains (p.toFloat())) continue;
+            const float area = r.getWidth() * r.getHeight() * (i == sel ? 0.0f : 1.0f);
+            if (area < best) { best = area; zone = i; }
+        }
+        if (zone < 0) return 0;
+        const auto r = box (zs[(size_t) zone]);
+        const auto f = p.toFloat();
+        if (std::abs (f.x - r.getX()) <= e) return 1;
+        if (std::abs (f.x - r.getRight()) <= e) return 2;
+        if (std::abs (f.y - r.getBottom()) <= e) return 3;
+        if (std::abs (f.y - r.getY()) <= e) return 4;
+        return 5;
+    }
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        int z;
+        const int h = hitTest (e.getPosition(), z);
+        setMouseCursor (h == 1 || h == 2 ? juce::MouseCursor::LeftRightResizeCursor : h == 3 || h == 4 ? juce::MouseCursor::UpDownResizeCursor
+                        : h == 5 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        int z;
+        drag = hitTest (e.getPosition(), z);
+        if (z < 0) return;
+        sel = z;
+        dragFrom = sh.proc.zoneList()[(size_t) z];
+        dragAt = e.getPosition();
+        repaint();
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (drag == 0 || sel >= count()) return;
+        auto z = dragFrom;
+        const int k = keyAt ((float) e.x), v = velAt ((float) e.y);
+        switch (drag)
+        {
+            case 1: z.loKey = juce::jmin (k, z.hiKey); break;
+            case 2: z.hiKey = juce::jmax (k, z.loKey); break;
+            case 3: z.loVel = juce::jmin (v, z.hiVel); break;
+            case 4: z.hiVel = juce::jmax (v, z.loVel); break;
+            default:
+            {
+                const int dk = juce::jlimit (-z.loKey, 127 - z.hiKey, k - keyAt ((float) dragAt.x));
+                const int dv = juce::jlimit (1 - z.loVel, 127 - z.hiVel, v - velAt ((float) dragAt.y));
+                z.loKey += dk; z.hiKey += dk; z.loVel += dv; z.hiVel += dv;
+            }
+        }
+        sh.proc.editZone (sel, z);
+        repaint();
+    }
+    void mouseUp (const juce::MouseEvent&) override { drag = 0; fitView(); repaint(); }
+};
+
 struct PrefsPage : juce::Component, juce::ListBoxModel
 {
     Shared& sh;
@@ -1856,24 +2141,26 @@ struct Sector9Editor::Root : juce::Component
 {
     Shared& sh;
     juce::TextButton engineTab { "ENGINE" }, chopTab { "CHOP" }, printTab { "PRINT" }, outputsTab { "OUTPUTS" },
-                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" };
+                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" };
     EnginePage engine;
     LibraryPage library;
     ChopPage chop;
     PrintPage printPage;
     OutputsPage outputs;
     PrefsPage prefs;
-    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS (tabs shown in the canvas order)
+    LayersPage layers;
+    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS (tabs shown in the canvas order)
     std::vector<std::pair<juce::TextButton*, juce::Component*>> pages() 
     {
-        return { { &engineTab, &engine }, { &libraryTab, &library }, { &chopTab, &chop }, { &printTab, &printPage }, { &outputsTab, &outputs }, { &prefsTab, &prefs } };
+        return { { &engineTab, &engine }, { &libraryTab, &library }, { &chopTab, &chop }, { &printTab, &printPage }, { &outputsTab, &outputs }, { &prefsTab, &prefs },
+                 { &layersTab, &layers } };
     }
     juce::String message = "DROP A DISK IMAGE ANYWHERE TO MOUNT IT";
     int lastMidi = 0;
     float midiLed = 0.0f;
     int page = 0;
 
-    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s)
+    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s)
     {
         int i = 0;
         for (auto [tab, pageComp] : pages())
@@ -1915,7 +2202,7 @@ struct Sector9Editor::Root : juce::Component
         g.drawText ("SECTOR-9", bar.withTrimmedLeft (12).withWidth (160), juce::Justification::centredLeft);
         g.setColour (col::titleSub);
         g.setFont (Fonts::text (11.0f).withExtraKerningFactor (0.18f));
-        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES" };
+        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS" };
         g.drawText (subtitles[page], bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
         auto led = [&] (int x, const char* label, juce::Colour c, bool on)
         {
@@ -1948,8 +2235,9 @@ struct Sector9Editor::Root : juce::Component
     void resized() override
     {
         auto bar = titleBar();
-        auto tabs = bar.withTrimmedRight (130).removeFromRight (440).reduced (0, 7);
-        for (auto [tab, w] : { std::pair { &engineTab, 70 }, { &chopTab, 58 }, { &printTab, 62 }, { &outputsTab, 76 }, { &libraryTab, 76 }, { &prefsTab, 62 } })
+        auto tabs = bar.withTrimmedRight (130).removeFromRight (510).reduced (0, 7);
+        for (auto [tab, w] : { std::pair { &engineTab, 70 }, { &chopTab, 58 }, { &layersTab, 66 }, { &printTab, 62 }, { &outputsTab, 76 },
+                               { &libraryTab, 76 }, { &prefsTab, 62 } })
         { tab->setBounds (tabs.removeFromLeft (w)); tabs.removeFromLeft (4); }
         auto body = inner().withTrimmedTop (46).withTrimmedBottom (28);
         for (auto [tab, pageComp] : pages()) pageComp->setBounds (body);

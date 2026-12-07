@@ -160,8 +160,8 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
         p.setPad (8, std::move (br));
     }
     outDir.createDirectory();
-    const char* names[] = { "engine.png", "library.png", "chop.png", "print.png", "outputs.png", "prefs.png" };
-    for (int page : { 0, 1, 2, 3, 4, 5 })
+    const char* names[] = { "engine.png", "library.png", "chop.png", "print.png", "outputs.png", "prefs.png", "layers_empty.png" };
+    for (int page : { 0, 1, 2, 3, 4, 5, 6 })
     {
         if (page == 2) { st.pad = 8; st.notify(); }
         e->showPage (page);
@@ -178,7 +178,7 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
         st.image = &akai; st.sampleId = {}; st.programId = kit->id;
         st.pad = (int) p.params.getRawParameterValue ("keyspad")->load() - 1;
         st.notify();
-        for (auto [page, file] : { std::pair { 1, "library_program.png" }, { 0, "engine_program.png" } })
+        for (auto [page, file] : { std::pair { 1, "library_program.png" }, { 0, "engine_program.png" }, { 6, "layers.png" } })
         {
             e->showPage (page);
             auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
@@ -900,6 +900,47 @@ int main (int argc, char** argv)
             const double f1 = frequency (lowKey, 1000, 4800, 48000.0), f2 = frequency (highKey, 1000, 4800, 48000.0);
             check (std::abs (f1 - f2) < 0.5 && f1 > 900.0, "S900 transpose off: C3 and B3 play the same pitch: "
                      + juce::String (f1, 1) + " / " + juce::String (f2, 1) + " Hz");
+        }
+    }
+
+    // 27. LAYERS: editing a program's zones. STR LONG (1002.7 Hz at keys 48-59) widened to 48-70 and tuned
+    //     -12 plays on key 65 an octave down (measured before the loop starts); the edit survives a save and reopen; REVERT gives the disk's zones.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:A/LIVE/KIT") : nullptr;
+        if (kit == nullptr || ! p.loadProgram (*img, *kit, error)) check (false, "layers test: KIT did not load " + error);
+        else
+        {
+            auto key = [] (int note) { return std::vector<std::pair<int, juce::MidiMessage>> { { 0, juce::MidiMessage::noteOn (1, note, (juce::uint8) 100) } }; };
+            const bool silentBefore = peak (render (p, 48000.0, 4800, key (65)), 0, 0, 0, 4800) < 1e-6f;
+            int str = -1;
+            for (int i = 0; i < (int) p.zoneList().size(); ++i) if (p.zoneList()[(size_t) i].sampleId.endsWith ("STR LONG")) str = i;
+            auto z = p.zoneList()[(size_t) str];
+            z.hiKey = 70; z.tune -= 12.0;
+            p.editZone (str, z);
+            const auto r = render (p, 48000.0, 9600, key (65));
+            const double hz = frequency (r, 500, 4000, 48000.0);
+            // key 65 is 5 semitones above the zone's top (59) relative to the root: STR LONG's root plays 1002.7 Hz
+            // at its own root; the zone's root is the sample's, so the pitch is 1002.7 * 2^((65 - root + 12) / 12).
+            const int root = p.zoneSource (str).root;
+            const double want = 1002.7 * std::pow (2.0, (65 - root - 12) / 12.0);
+            check (silentBefore && p.programEdited() && std::abs (hz / want - 1.0) < 0.01,
+                   "LAYERS: a widened, retuned zone plays key 65 at " + juce::String (hz, 1) + " Hz (want " + juce::String (want, 1) + ")");
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const auto& qz = q.zoneList();
+            check (q.programEdited() && qz.size() == p.zoneList().size() && qz[(size_t) str].hiKey == 70 && std::abs (qz[(size_t) str].tune - z.tune) < 1e-6,
+                   "zone edits are saved with the session and applied when the program comes back");
+            q.revertProgram();
+            check (! q.programEdited() && q.zoneList()[(size_t) str].hiKey == 59, "REVERT gives back the zones as read from the disk");
         }
     }
 

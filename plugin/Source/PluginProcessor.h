@@ -83,6 +83,16 @@ public:
     const juce::String& programMissing() const { return missingProgram; }   // its disk could not be found on reopen
     int programZones() const { const auto* k = keymap.load(); return k != nullptr ? (int) k->zones.size() : 0; }
 
+    // LAYERS page: the loaded program's zones, editable. Edits rebuild the keymap at once, are saved with
+    // the session (applied again when the program is reloaded, also after a relink) and never touch the disk.
+    const std::vector<disk::Zone>& zoneList() const { return liveZones; }
+    const Source& zoneSource (int i) const { return sources[(size_t) zoneSlots[(size_t) i]]; }
+    void editZone (int i, disk::Zone z);
+    void revertProgram();
+    bool programEdited() const { return zonesEdited; }
+    juce::String zoneEditsText() const;                         // "lo,hi,vlo,vhi,root,tune,pan,level;..." per zone
+    bool applyZoneEdits (const juce::String& text);             // false if it does not fit the loaded program
+
     // PRINT: plays a pad's sample once through the selected machine (drive, rate, bits, interpolation,
     // output filter), writes it as a 24-bit WAV (root and loop in its smpl chunk) into `folder` and loads
     // it on `targetPad`. The source pad is untouched; printing a print is the next generation. Tune,
@@ -218,6 +228,11 @@ private:
     std::unique_ptr<Keymap> ownedKeymap;                        // message thread
     std::atomic<const Keymap*> keymap { nullptr };              // audio thread: the loaded program, if any
     juce::String programOrigin, programTitle, missingProgram;
+    std::vector<disk::Zone> diskZones, liveZones;               // as read from the disk / as played now
+    std::vector<int> zoneSlots;                                 // each zone's sample slot
+    bool zonesEdited = false;
+    juce::String pendingZoneEdits, pendingZoneProgram;          // saved edits waiting for their program (by id)
+    void rebuildKeymap();
     std::atomic<bool> previewStart { false }, previewStop { false };
     std::vector<Retired> retired;
     std::atomic<juce::int64> blocksDone { 0 }, samplesDone { 0 };

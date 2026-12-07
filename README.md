@@ -138,6 +138,14 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   filter), writes a 24-bit WAV (root and loop in its smpl chunk) to the print folder, loads it on the next
   empty pad. "+ PASS" prints the print (next generation). Measures 99 %-energy bandwidth before and after.
   Drag prints from HISTORY into the DAW. The print equals a live hit sample for sample (tested).
+- LAYERS page: the loaded program's zones on a key x velocity grid (zoomed to the program's keys; amber
+  marks key-up layers). Drag a zone's edges to change its key or velocity range, its middle to move it;
+  the side panel steps the selected zone's keys, velocities, root, tune (semitones and cents), pan and
+  level, and AUDITION plays it. Edits play at once (the keymap is rebuilt and swapped, as on load), are
+  saved with the session and applied again when the program is reopened or relinked, and are never
+  written to the disk; REVERT TO DISK restores the zones as read. Saved edits for a program that has
+  since changed shape (another zone count) are dropped. Not in the editor yet: adding or deleting zones,
+  crossfade shape, round-robin (the engine has none). Zone edits are not on the undo list.
 - OUTPUTS page: click a cell to route a pad (Auto or Out 1-16), click CHOKE to step its group.
 - PREFS page (shared by every instance, saved in the user folder): crate folders whose disk images mount
   on open, print folder, machine for new instances.

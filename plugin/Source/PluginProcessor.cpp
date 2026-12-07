@@ -820,6 +820,8 @@ namespace
 bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program& prog, juce::String& error)
 {
     auto km = std::make_unique<Keymap>();
+    std::vector<disk::Zone> zones;
+    std::vector<int> slots;
     int slot = zoneBase;
     for (auto& z : prog.zones)
     {
@@ -841,15 +843,90 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
         km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade, z.onRelease,
                                juce::jlimit (1, 126, z.fadeMid), z.fixedPitch });
         km->hasRelease |= z.onRelease;
+        zones.push_back (z);
+        slots.push_back (at);
     }
     for (int p = slot; p < slotCount; ++p) if (! sources[(size_t) p].empty()) setPad (p, {});
     if (km->zones.empty()) { if (error.isEmpty()) error = "none of its samples could be read"; return false; }
     for (auto& m : disks) if (m.image.get() == &img) programOrigin = m.file.getFullPathName() + "|" + prog.id;
     programTitle = prog.name;
     missingProgram.clear();
+    diskZones = liveZones = zones;
+    zoneSlots = slots;
+    zonesEdited = false;
     keymap.store (km.get());
     if (ownedKeymap != nullptr) retired.push_back ({ nullptr, blocksDone.load(), samplesDone.load(), std::move (ownedKeymap) });
     ownedKeymap = std::move (km);
+    if (pendingZoneEdits.isNotEmpty() && pendingZoneProgram == prog.id)      // edits saved with the session
+        applyZoneEdits (pendingZoneEdits);
+    pendingZoneEdits.clear();
+    pendingZoneProgram.clear();
+    return true;
+}
+
+void Sector9Processor::rebuildKeymap()
+{
+    auto km = std::make_unique<Keymap>();
+    for (size_t i = 0; i < liveZones.size(); ++i)
+    {
+        const auto& z = liveZones[i];
+        km->zones.push_back ({ zoneSlots[i], z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade,
+                               z.onRelease, juce::jlimit (1, 126, z.fadeMid), z.fixedPitch });
+        km->hasRelease |= z.onRelease;
+    }
+    keymap.store (km.get());
+    if (ownedKeymap != nullptr) retired.push_back ({ nullptr, blocksDone.load(), samplesDone.load(), std::move (ownedKeymap) });
+    ownedKeymap = std::move (km);
+}
+
+static bool sameZone (const disk::Zone& a, const disk::Zone& b)
+{
+    return a.loKey == b.loKey && a.hiKey == b.hiKey && a.loVel == b.loVel && a.hiVel == b.hiVel && a.root == b.root
+        && std::abs (a.tune - b.tune) < 1e-9 && a.pan == b.pan && a.level == b.level;
+}
+
+void Sector9Processor::editZone (int i, disk::Zone z)
+{
+    if (i < 0 || i >= (int) liveZones.size()) return;
+    z.loKey = juce::jlimit (0, 127, z.loKey);   z.hiKey = juce::jlimit (z.loKey, 127, z.hiKey);
+    z.loVel = juce::jlimit (1, 127, z.loVel);   z.hiVel = juce::jlimit (z.loVel, 127, z.hiVel);
+    z.root = juce::jlimit (-1, 127, z.root);    z.tune = juce::jlimit (-96.0, 96.0, z.tune);
+    z.pan = juce::jlimit (-1.0f, 1.0f, z.pan);  z.level = juce::jlimit (0.0f, 4.0f, z.level);
+    liveZones[(size_t) i] = z;
+    zonesEdited = false;
+    for (size_t k = 0; k < liveZones.size(); ++k) zonesEdited |= ! sameZone (liveZones[k], diskZones[k]);
+    rebuildKeymap();
+}
+
+void Sector9Processor::revertProgram()
+{
+    liveZones = diskZones;
+    zonesEdited = false;
+    rebuildKeymap();
+}
+
+juce::String Sector9Processor::zoneEditsText() const
+{
+    juce::StringArray rows;
+    for (auto& z : liveZones)
+        rows.add (juce::String (z.loKey) + "," + juce::String (z.hiKey) + "," + juce::String (z.loVel) + "," + juce::String (z.hiVel) + ","
+                  + juce::String (z.root) + "," + juce::String (z.tune, 4) + "," + juce::String (z.pan, 4) + "," + juce::String (z.level, 5));
+    return rows.joinIntoString (";");
+}
+
+bool Sector9Processor::applyZoneEdits (const juce::String& text)
+{
+    const auto rows = juce::StringArray::fromTokens (text, ";", {});
+    if (rows.size() != (int) liveZones.size()) return false;           // made for another version of the program
+    for (int i = 0; i < rows.size(); ++i)
+    {
+        const auto f = juce::StringArray::fromTokens (rows[i], ",", {});
+        if (f.size() != 8) return false;
+        auto z = liveZones[(size_t) i];
+        z.loKey = f[0].getIntValue(); z.hiKey = f[1].getIntValue(); z.loVel = f[2].getIntValue(); z.hiVel = f[3].getIntValue();
+        z.root = f[4].getIntValue(); z.tune = f[5].getDoubleValue(); z.pan = f[6].getFloatValue(); z.level = f[7].getFloatValue();
+        editZone (i, z);
+    }
     return true;
 }
 
@@ -861,6 +938,8 @@ void Sector9Processor::clearProgram()
     programOrigin.clear();
     programTitle.clear();
     missingProgram.clear();
+    diskZones.clear(); liveZones.clear(); zoneSlots.clear();
+    zonesEdited = false;
 }
 
 
@@ -997,6 +1076,8 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
     }
     state.setProperty ("program", programOrigin.isNotEmpty() ? programOrigin : missingProgram, nullptr);
     state.setProperty ("midimap", midiMapText(), nullptr);
+    // Zone edits: the live program's, or those still waiting for a missing program
+    state.setProperty ("programzones", zonesEdited ? zoneEditsText() : pendingZoneEdits, nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -1017,6 +1098,8 @@ void Sector9Processor::setStateInformation (const void* data, int size)
         else applyLoopEdit (p, loop);
     }
     clearProgram();
+    pendingZoneEdits = state.getProperty ("programzones").toString();
+    pendingZoneProgram = state.getProperty ("program").toString().fromFirstOccurrenceOf ("|", false, false);
     if (const auto prog = state.getProperty ("program").toString(); prog.isNotEmpty())
     {
         juce::String error;
