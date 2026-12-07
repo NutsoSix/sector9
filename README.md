@@ -179,9 +179,13 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   the side panel steps the selected zone's keys, velocities, root, tune (semitones and cents), pan and
   level, and AUDITION plays it. Edits play at once (the keymap is rebuilt and swapped, as on load), are
   saved with the session and applied again when the program is reopened or relinked, and are never
-  written to the disk; REVERT TO DISK restores the zones as read. Saved edits for a program that has
-  since changed shape (another zone count) are dropped. Not in the editor yet: adding or deleting zones,
-  crossfade shape, round-robin (the engine has none). Zone edits are not on the undo list.
+  written to the disk; REVERT TO DISK restores the zones as read. + ZONE adds a copy of the selected
+  zone, or a zone for any of the program's samples (as the disk maps it); DELETE removes one (a program
+  keeps at least one). Every zone change is an undo step on the shared undo list (a drag is one step);
+  loading another program drops the old program's zone steps. Saved edits name the disk zone whose
+  sample each zone plays; edits that no longer fit the program (a missing zone) are dropped, and
+  sessions saved before zones could be added still load. Not in the editor yet: zones for samples from
+  outside the program, crossfade shape, round-robin (the engine has none).
 - OUTPUTS page: click a cell to route a pad (Auto or Out 1-16), click CHOKE to step its group.
 - PREFS page (shared by every instance, saved in the user folder): crate folders whose disk images mount
   on open, print folder, machine for new instances.
@@ -232,4 +236,4 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
 Not yet tried in a DAW. Every canvas page now has a working page; what each leaves out of its canvas is
-listed with it above. The LAYERS page edits zones but cannot add or delete them.
+listed with it above. The LAYERS page cannot add samples from outside the loaded program.

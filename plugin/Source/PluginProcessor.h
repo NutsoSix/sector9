@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
@@ -85,12 +86,23 @@ public:
 
     // LAYERS page: the loaded program's zones, editable. Edits rebuild the keymap at once, are saved with
     // the session (applied again when the program is reloaded, also after a relink) and never touch the disk.
+    // Every change is an undo step; a drag is one step when wrapped in begin/endZoneGesture.
     const std::vector<disk::Zone>& zoneList() const { return liveZones; }
     const Source& zoneSource (int i) const { return sources[(size_t) zoneSlots[(size_t) i]]; }
     void editZone (int i, disk::Zone z);
+    int addZone (int like);                                    // a copy of zone `like` (same sample); its index, or -1
+    int addZoneForSample (int diskZone);                       // a copy of the disk's zone `diskZone`, for its sample
+    bool deleteZone (int i);                                   // false for the last zone: a program keeps one
     void revertProgram();
+    void beginZoneGesture (const juce::String& what);
+    void endZoneGesture();                                     // a gesture that changed nothing leaves no step
+    int zonesVersion() const { return zoneVersion; }            // changes with every zone change, undo included
     bool programEdited() const { return zonesEdited; }
-    juce::String zoneEditsText() const;                         // "lo,hi,vlo,vhi,root,tune,pan,level;..." per zone
+    int diskZoneCount() const { return (int) diskZones.size(); }
+    const Source& diskZoneSource (int d) const { return sources[(size_t) diskSlots[(size_t) d]]; }
+    // "from|lo,hi,vlo,vhi,root,tune,pan,level;..." per zone; `from` is the disk zone whose sample it plays.
+    // Rows without "from|" (sessions before zones could be added) must match the disk's zones one to one.
+    juce::String zoneEditsText() const;
     bool applyZoneEdits (const juce::String& text);             // false if it does not fit the loaded program
 
     // PRINT: plays a pad's sample once through the selected machine (drive, rate, bits, interpolation,
@@ -256,7 +268,8 @@ private:
     bool restoreFromDisk (int pad, const juce::String& origin);
     bool restorePad (int pad, const juce::String& origin);     // file, disk sample, or a slice of either
 
-    struct UndoStep { juce::String what; std::vector<std::pair<int, Source>> pads; };
+    struct ZoneState { std::vector<disk::Zone> zones; std::vector<int> from; };
+    struct UndoStep { juce::String what; std::vector<std::pair<int, Source>> pads; std::optional<ZoneState> zones; };
     std::vector<UndoStep> undoSteps;
     std::array<juce::String, numPads> missing, missingLoop;    // origin and loop edit of pads not found
     void applyLoopEdit (int pad, const juce::String& loop);
@@ -276,7 +289,12 @@ private:
     juce::String programOrigin, programTitle, missingProgram;
     std::vector<disk::Zone> diskZones, liveZones;               // as read from the disk / as played now
     std::vector<int> zoneSlots;                                 // each zone's sample slot
-    bool zonesEdited = false;
+    std::vector<int> diskSlots, zoneFrom;                       // each disk zone's slot; each live zone's disk zone
+    bool zonesEdited = false, zoneGesture = false;
+    int zoneVersion = 0;
+    void recordZones (const juce::String& what);                // keep the zones as they are now for undo
+    void zonesChanged();                                        // after any change: edited flag, keymap
+    void forgetZoneUndo();                                      // a new program: older zone steps no longer apply
     juce::String pendingZoneEdits, pendingZoneProgram;          // saved edits waiting for their program (by id)
     void rebuildKeymap();
     std::atomic<bool> previewStart { false }, previewStop { false };

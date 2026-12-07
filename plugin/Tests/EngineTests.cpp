@@ -972,6 +972,52 @@ int main (int argc, char** argv)
                    "zone edits are saved with the session and applied when the program comes back");
             q.revertProgram();
             check (! q.programEdited() && q.zoneList()[(size_t) str].hiKey == 59, "REVERT gives back the zones as read from the disk");
+
+            // 27b. Adding and deleting zones, and undo. A copy of STR LONG moved to key 100 (where the kit is
+            //      silent) plays there; deleting the widened zone silences key 65; both survive a save and reopen
+            //      (in the "from|" rows) and undo walks back through them. A drag is one step.
+            auto sounds = [&] (Sector9Processor& x, int note) { return peak (render (x, 48000.0, 4800, key (note)), 0, 0, 0, 4800) > 1e-4f; };
+            const size_t n = p.zoneList().size();
+            const bool quiet100 = ! sounds (p, 100);
+            const int added = p.addZone (str);
+            auto y = p.zoneList()[(size_t) added];
+            p.beginZoneGesture ("move zone");                              // a drag: many edits, one step
+            for (int k : { 80, 90, 100 }) { y.loKey = y.hiKey = k; p.editZone (added, y); }
+            p.endZoneGesture();
+            const bool plays100 = sounds (p, 100) && p.zoneList().size() == n + 1;
+            p.beginZoneGesture ("click");                                  // a click that moves nothing leaves no step
+            p.endZoneGesture();
+            const bool clickNoStep = p.undoName() == "move zone";
+            const bool deleted = p.deleteZone (str);
+            const bool silent65 = ! sounds (p, 65) && sounds (p, 100) && p.zoneList().size() == n;
+            check (quiet100 && added == (int) n && plays100 && clickNoStep && deleted && silent65,
+                   "LAYERS: an added zone plays where it is dragged; a deleted zone no longer plays");
+            juce::MemoryBlock st2;
+            p.getStateInformation (st2);
+            Sector9Processor r2;
+            r2.setStateInformation (st2.getData(), (int) st2.getSize());
+            check (r2.zoneList().size() == n && r2.programEdited() && sounds (r2, 100) && ! sounds (r2, 65)
+                       && r2.zoneSource ((int) n - 1).name == p.zoneSource ((int) n - 1).name,
+                   "added and deleted zones are saved with the session, each with its own sample");
+            const bool u1 = p.undo() && p.zoneList().size() == n + 1 && sounds (p, 65);            // delete undone
+            const bool u2 = p.undo() && p.zoneList()[(size_t) added].loKey == p.zoneList()[(size_t) str].loKey;   // the whole drag
+            const bool u3 = p.undo() && p.zoneList().size() == n && ! sounds (p, 100);              // add undone
+            const bool u4 = p.undo() && p.zoneList()[(size_t) str].hiKey == 59 && ! p.programEdited(); // the first edit
+            check (u1 && u2 && u3 && u4, "UNDO walks back: delete, the drag (one step), add, the first edit");
+            while (p.zoneList().size() > 1) p.deleteZone (0);
+            check (! p.deleteZone (0) && p.zoneList().size() == 1, "the last zone cannot be deleted");
+            // Old rows (no "from|", one per disk zone) still apply; rows that fit no version of the program change nothing.
+            juce::StringArray oldRows;
+            for (int i = 0; i < r2.diskZoneCount(); ++i) oldRows.add ("0,127,1,127,-1,0,0,1");
+            const bool oldOk = r2.applyZoneEdits (oldRows.joinIntoString (";")) && r2.zoneList().size() == (size_t) r2.diskZoneCount()
+                               && r2.zoneList()[0].hiKey == 127;
+            oldRows.remove (0);
+            const bool shortRefused = ! r2.applyZoneEdits (oldRows.joinIntoString (";")) && r2.zoneList()[0].hiKey == 127;
+            const bool badFrom = ! r2.applyZoneEdits ("9999|0,127,1,127,-1,0,0,1") && r2.zoneList().size() == (size_t) r2.diskZoneCount();
+            check (oldOk && shortRefused && badFrom, "old saved rows still load; rows for another program change nothing");
+            // Loading a program again: the zone steps of the old one are dropped, so undo can't put zones back that no longer fit.
+            p.loadProgram (*img, *kit, error);
+            check (! p.undo() && p.zoneList().size() == n && ! p.programEdited(), "a newly loaded program starts with no zone undo");
         }
     }
 

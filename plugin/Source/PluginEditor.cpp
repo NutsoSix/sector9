@@ -1810,9 +1810,10 @@ struct LayersPage : juce::Component, private juce::Timer
 {
     Shared& sh;
     Panel gridP { "KEY x VELOCITY - DRAG EDGES TO RESIZE, MIDDLE TO MOVE" }, side { "ZONE" };
-    juce::TextButton revertB { "REVERT TO DISK" }, auditionB { "> AUDITION" }, prevB { "<" }, nextB { ">" };
+    juce::TextButton revertB { "REVERT TO DISK" }, auditionB { "> AUDITION" }, prevB { "<" }, nextB { ">" },
+                     addB { "+ ZONE" }, deleteB { "DELETE" }, undoB { "UNDO" };
     juce::OwnedArray<juce::TextButton> steps;
-    int sel = 0, drag = 0, lastCount = -1;       // drag: 0 none, 1 lo key, 2 hi key, 3 lo vel, 4 hi vel, 5 move
+    int sel = 0, drag = 0, lastCount = -1, lastVersion = -1;       // drag: 0 none, 1 lo key, 2 hi key, 3 lo vel, 4 hi vel, 5 move
     disk::Zone dragFrom;
     juce::Point<int> dragAt;
     struct Row { const char* name; int field; double step; };
@@ -1823,8 +1824,19 @@ struct LayersPage : juce::Component, private juce::Timer
     {
         for (auto* c : { (juce::Component*) &gridP, (juce::Component*) &side }) { addAndMakeVisible (c); c->setInterceptsMouseClicks (false, true); }
         gridP.setInterceptsMouseClicks (false, false);
-        for (auto* b : { &revertB, &auditionB, &prevB, &nextB }) side.addAndMakeVisible (b);
-        revertB.onClick = [this] { sh.proc.revertProgram(); sh.say ("zones back as on the disk"); repaint(); };
+        for (auto* b : { &revertB, &auditionB, &prevB, &nextB, &addB, &deleteB, &undoB }) side.addAndMakeVisible (b);
+        revertB.onClick = [this] { sh.proc.revertProgram(); sh.say ("zones back as on the disk (undo brings the edits back)"); update(); };
+        addB.setTooltip ("Add a zone: a copy of the selected one, or one for any sample of the program");
+        addB.onClick = [this] { addMenu(); };
+        deleteB.setTooltip ("Delete the selected zone (a program keeps at least one)");
+        deleteB.onClick = [this]
+        {
+            if (sh.proc.deleteZone (sel)) { sh.say ("zone " + juce::String (sel + 1) + " deleted"); sel = juce::jmin (sel, count() - 1); }
+            else sh.say ("a program keeps at least one zone");
+            update();
+        };
+        undoB.setTooltip ("Undo the last change (zones and pads share one undo list; Ctrl+Z)");
+        undoB.onClick = [this] { PadWave::undo (sh); update(); };
         auditionB.onClick = [this] { audition(); };
         prevB.onClick = [this] { select (sel - 1); };
         nextB.onClick = [this] { select (sel + 1); };
@@ -1839,10 +1851,43 @@ struct LayersPage : juce::Component, private juce::Timer
     }
     int count() const { return (int) sh.proc.zoneList().size(); }
     void select (int i) { if (count() > 0) { sel = (i + count()) % count(); repaint(); } }
-    void timerCallback() override { if (isShowing() && count() != lastCount) update(); }
+    void timerCallback() override
+    {
+        if (! isShowing()) return;
+        if (count() != lastCount) update();
+        else if (sh.proc.zonesVersion() != lastVersion) { lastVersion = sh.proc.zonesVersion(); repaint(); }
+        undoB.setEnabled (sh.proc.undoName().isNotEmpty());
+        deleteB.setEnabled (count() > 1);
+    }
+    void addMenu()
+    {
+        if (count() == 0) return;
+        juce::PopupMenu m;
+        m.addItem (1, "Copy of zone " + juce::String (sel + 1) + " (" + sh.proc.zoneSource (sel).name + ")");
+        juce::PopupMenu samples;
+        juce::StringArray seen;
+        for (int d = 0; d < sh.proc.diskZoneCount(); ++d)            // each of the program's samples once
+        {
+            const auto& name = sh.proc.diskZoneSource (d).name;
+            if (seen.contains (name)) continue;
+            seen.add (name);
+            samples.addItem (100 + d, name);
+        }
+        m.addSubMenu ("Zone for sample", samples);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addB), [this, alive = sh.alive] (int r)
+        {
+            if (! *alive || r == 0) return;
+            const int z = r == 1 ? sh.proc.addZone (sel) : sh.proc.addZoneForSample (r - 100);
+            if (z < 0) return;
+            sel = z;
+            sh.say ("zone " + juce::String (z + 1) + " added - drag it into place");
+            update();
+        });
+    }
     void update()
     {
         lastCount = count();
+        lastVersion = sh.proc.zonesVersion();
         sel = juce::jlimit (0, juce::jmax (0, count() - 1), sel);
         fitView();
         for (auto* c : side.getChildren()) c->setVisible (count() > 0);
@@ -1893,6 +1938,14 @@ struct LayersPage : juce::Component, private juce::Timer
         }
         c.removeFromTop (10);
         auditionB.setBounds (c.removeFromTop (30));
+        c.removeFromTop (6);
+        {
+            auto row = c.removeFromTop (30);
+            const int w = (row.getWidth() - 12) / 3;
+            addB.setBounds (row.removeFromLeft (w)); row.removeFromLeft (6);
+            deleteB.setBounds (row.removeFromLeft (w)); row.removeFromLeft (6);
+            undoB.setBounds (row);
+        }
         c.removeFromTop (6);
         revertB.setBounds (c.removeFromTop (30));
     }
@@ -2061,6 +2114,7 @@ struct LayersPage : juce::Component, private juce::Timer
         sel = z;
         dragFrom = sh.proc.zoneList()[(size_t) z];
         dragAt = e.getPosition();
+        sh.proc.beginZoneGesture (drag == 5 ? "move zone " + juce::String (z + 1) : "resize zone " + juce::String (z + 1));
         repaint();
     }
     void mouseDrag (const juce::MouseEvent& e) override
@@ -2084,7 +2138,7 @@ struct LayersPage : juce::Component, private juce::Timer
         sh.proc.editZone (sel, z);
         repaint();
     }
-    void mouseUp (const juce::MouseEvent&) override { drag = 0; fitView(); repaint(); }
+    void mouseUp (const juce::MouseEvent&) override { drag = 0; sh.proc.endZoneGesture(); fitView(); repaint(); }
 };
 
 // PREAMP: the input drive stage (design/Preamp.dc.html). Shape and drive are the engine's own; the curve
