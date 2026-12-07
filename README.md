@@ -272,11 +272,14 @@ Engine robustness, in the engine tests:
   one machine's figures, not a specification, and timing varies from run to run.
 - A resonant release tail ends (voices back to 0) and leaves no subnormal samples, rendered on a thread
   whose floating-point mode keeps denormals, so processBlock has to switch them off itself.
-- Session versions: sessions are saved with `version="3"`; sessions with no number are version 1.
+- Session versions: sessions are saved with `version="4"`; sessions with no number are version 1.
   Version 2 added the number; version 3 the four macro parameters and the FREE RUNNING / ON BAR fields in
-  the MOD text (a version 2 MOD text reads as per hit). `plugin/Tests/sessions/session_vN.xml` were saved
-  by each earlier version (v1: commit 4335193; v2: commit 1384d14; fixture paths written as `$FIXTURES`)
-  and each must load to exactly the state the same steps build now. Parameters newer than a session are
+  the MOD text (a version 2 MOD text reads as per hit); version 4 pad names (a pad from an older session
+  keeps the name it gets on loading: a slice is named by its range). `plugin/Tests/sessions/session_vN.xml`
+  were saved by each earlier version (v1: commit 4335193; v2: 1384d14; v3: fe67903; fixture paths written
+  as `$FIXTURES`) and each must load to exactly the state the same steps build now (names aside before v4).
+  A pad's name also survives its disk going missing: it is saved again while missing and comes back with
+  RELINK. Parameters newer than a session are
   written in at their defaults, so an old session saved again matches a new one. A session from a newer
   version loads what this one knows and keeps the rest when saved again. Each later change to the saved
   state should add a `session_vN.xml` written with `--write-session` before the change.
@@ -292,5 +295,4 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
 Not yet tried in a DAW. Every canvas page now has a working page; what each leaves out of its canvas is
-listed with it above. The LAYERS page cannot add samples from outside the loaded program. Pad names are
-not saved: a reopened slice is named by its range ("STR LONG 1250-2500"), not its number ("STR LONG S02").
+listed with it above. The LAYERS page cannot add samples from outside the loaded program.

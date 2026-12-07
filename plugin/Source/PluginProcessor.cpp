@@ -1505,7 +1505,15 @@ int Sector9Processor::relink (const juce::File& folder)
         const auto fresh = moved (origin);
         if (fresh.isEmpty()) continue;
         const auto loop = missingLoop[(size_t) p];
-        if (restorePad (p, fresh)) { ++found; applyLoopEdit (p, loop); missingLoop[(size_t) p].clear(); }
+        const auto name = missingName[(size_t) p];
+        if (restorePad (p, fresh))
+        {
+            ++found;
+            applyLoopEdit (p, loop);
+            if (name.isNotEmpty()) sources[(size_t) p].name = name;
+            missingLoop[(size_t) p].clear();
+            missingName[(size_t) p].clear();
+        }
     }
     return found;
 }
@@ -1561,6 +1569,8 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
                                                          ? missing[(size_t) p] : sources[(size_t) p].origin, nullptr);
         state.setProperty ("loop" + juce::String (p), sources[(size_t) p].empty() && missing[(size_t) p].isNotEmpty()
                                                           ? missingLoop[(size_t) p] : sources[(size_t) p].loopEdit, nullptr);
+        state.setProperty ("name" + juce::String (p), sources[(size_t) p].empty() && missing[(size_t) p].isNotEmpty()
+                                                          ? missingName[(size_t) p] : sources[(size_t) p].name, nullptr);
     }
     state.setProperty ("program", programOrigin.isNotEmpty() ? programOrigin : missingProgram, nullptr);
     state.setProperty ("midimap", midiMapText(), nullptr);
@@ -1596,8 +1606,18 @@ void Sector9Processor::setStateInformation (const void* data, int size)
         const auto origin = state.getProperty ("pad" + juce::String (p)).toString();
         if (origin.isEmpty()) clearPad (p);
         const auto loop = state.getProperty ("loop" + juce::String (p)).toString();
-        if (origin.isNotEmpty() && ! restorePad (p, origin)) { clearPad (p); missing[(size_t) p] = origin; missingLoop[(size_t) p] = loop; }
-        else applyLoopEdit (p, loop);
+        const auto name = state.getProperty ("name" + juce::String (p)).toString();
+        missingName[(size_t) p].clear();
+        if (origin.isNotEmpty() && ! restorePad (p, origin))
+        {
+            clearPad (p);
+            missing[(size_t) p] = origin; missingLoop[(size_t) p] = loop; missingName[(size_t) p] = name;
+        }
+        else
+        {
+            applyLoopEdit (p, loop);
+            if (origin.isNotEmpty() && name.isNotEmpty()) sources[(size_t) p].name = name;
+        }
     }
     clearProgram();
     pendingZoneEdits = state.getProperty ("programzones").toString();

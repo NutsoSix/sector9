@@ -1408,7 +1408,11 @@ int main (int argc, char** argv)
             const auto file = sessions.getChildFile ("session_v" + juce::String (version) + ".xml");
             Sector9Processor earlier;
             const bool read = file.existsAsFile() && load (earlier, withFixtures (file.loadFileAsString()));
-            check (read && earlier.loadedSessionVersion() == version && earlier.missingCount() == 0 && tree (earlier).isEquivalentTo (b),
+            // Before version 4 pad names weren't saved: compare without them.
+            auto withoutNames = [] (const juce::ValueTree& from) { auto v = from.createCopy();      // a ValueTree copy shares its data: copy deep
+                for (int k = 0; k < Sector9Processor::numPads; ++k) v.removeProperty ("name" + juce::String (k), nullptr); return v; };
+            check (read && earlier.loadedSessionVersion() == version && earlier.missingCount() == 0
+                       && (version >= 4 ? tree (earlier) : withoutNames (tree (earlier))).isEquivalentTo (version >= 4 ? b : withoutNames (b)),
                    "a session saved by version " + juce::String (version) + " (" + file.getFileName() + ") loads to the state the same steps build now");
         }
         Sector9Processor old;
@@ -1422,7 +1426,41 @@ int main (int argc, char** argv)
                "v1 session: loop edit, slices, program zone edits, MIDI map, MOD and machine all came back");
         const auto saved = sessionXml (old, fixtures);
         check (saved.contains ("version=\"" + juce::String (Sector9Processor::sessionVersion) + "\""), "sessions are now saved with their version");
-        auto future = saved.replace ("version=\"" + juce::String (Sector9Processor::sessionVersion) + "\"", "version=\"99\" somethingnew=\"x\"");
+        {
+            // Pad names: a slice keeps its number after reopening ("STR LONG S02", not "STR LONG 1250-2500"), also when
+            // its disk was missing on reopen and found again by relink, and is saved again while it is missing.
+            juce::MemoryBlock st;
+            now.getStateInformation (st);
+            Sector9Processor again;
+            again.setStateInformation (st.getData(), (int) st.getSize());
+            const auto tmp = juce::File::createTempFile ("names");
+            tmp.createDirectory();
+            fixtures.getChildFile ("akai_hd.iso").copyFileTo (tmp.getChildFile ("akai_hd.iso"));
+            auto xml = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+            auto v = juce::ValueTree::fromXml (*xml);
+            for (int k = 0; k < Sector9Processor::numPads; ++k)                     // the disk is somewhere else now
+            {
+                const auto o = v.getProperty ("pad" + juce::String (k)).toString();
+                if (o.isNotEmpty()) v.setProperty ("pad" + juce::String (k), o.replace (fixtures.getFullPathName(), tmp.getChildFile ("gone").getFullPathName()), nullptr);
+            }
+            v.setProperty ("program", "", nullptr);
+            juce::MemoryBlock st2;
+            juce::AudioProcessor::copyXmlToBinary (*v.createXml(), st2);
+            Sector9Processor lost;
+            lost.setStateInformation (st2.getData(), (int) st2.getSize());
+            juce::MemoryBlock st3;
+            lost.getStateInformation (st3);                                       // saved while missing
+            Sector9Processor lost2;
+            lost2.setStateInformation (st3.getData(), (int) st3.getSize());
+            const int back = lost2.relink (tmp);
+            check (again.padSource (2).name == now.padSource (2).name && now.padSource (2).name.endsWith ("S02")
+                       && lost.missingCount() == 5 && back == 5 && lost2.padSource (2).name == now.padSource (2).name,
+                   "pad names are saved: a slice reopens as " + again.padSource (2).name + ", also after relinking a missing disk ("
+                       + lost2.padSource (2).name + ")");
+            tmp.deleteRecursively();
+        }
+        auto future = sessionXml (now, fixtures).replace ("version=\"" + juce::String (Sector9Processor::sessionVersion) + "\"",
+                                                          "version=\"99\" somethingnew=\"x\"");
         Sector9Processor next;
         const bool loaded = load (next, withFixtures (future));
         auto nextTree = tree (next);

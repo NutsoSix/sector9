@@ -63,9 +63,10 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
     // Sessions carry a version: 1 = saved before versions (no "version" property), 2 = numbered,
-    // 3 = MACRO 1-4 parameters, free LFO and bar-locked steps in the MOD text. A session from a
+    // 3 = MACRO 1-4 parameters, free LFO and bar-locked steps in the MOD text, 4 = pad names ("name0".."name15";
+    // before, a reopened slice was named by its range, "STR LONG 1250-2500" for "STR LONG S02"). A session from a
     // newer version loads what this one knows and ignores the rest; loadedSessionVersion() says which it was.
-    static constexpr int sessionVersion = 3;
+    static constexpr int sessionVersion = 4;
     int loadedSessionVersion() const { return loadedVersion; }
 
     // Message thread only.
@@ -284,7 +285,7 @@ private:
     struct ZoneState { std::vector<disk::Zone> zones; std::vector<int> from; };
     struct UndoStep { juce::String what; std::vector<std::pair<int, Source>> pads; std::optional<ZoneState> zones; };
     std::vector<UndoStep> undoSteps;
-    std::array<juce::String, numPads> missing, missingLoop;    // origin and loop edit of pads not found
+    std::array<juce::String, numPads> missing, missingLoop, missingName;   // origin, loop edit and name of pads not found
     void applyLoopEdit (int pad, const juce::String& loop);
     int undoDepth = 0;
     int loadedVersion = 0;                                     // of the last session restored; 0 = none
