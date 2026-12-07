@@ -100,6 +100,10 @@ public:
     struct Print { bool ok = false; juce::String error; juce::File file; int pad = -1; };
     Print printPad (int pad, int targetPad, const juce::File& folder, double rate = 44100.0);
     static juce::AudioBuffer<float> renderThrough (const Source&, int machine, float driveDb, double rate, int clip = 0);
+    // STRETCH: the pad's sample made `ratio` times as long (time-stretch keeping pitch, or tape repitch),
+    // written as a 24-bit WAV to `folder` (so the session can find it again) and loaded back onto the
+    // pad as one undo step. Loop points scale with it. `tag` goes on the name ("BREAK 92 120S").
+    Print stretchPad (int pad, double ratio, bool tape, bool splitTransients, const juce::String& tag, const juce::File& folder);
     // DAC page: a 1 kHz sine (44.1 kHz source, root C4) played 7 semitones up on a machine, through a
     // private engine at 48 kHz; Blackman-Harris 16384-point spectrum of the steady part (tone = +/-6 bins). `otherDb` is the
     // power of everything outside the tone's own bins (aliasing, images, quantisation) against the tone.
@@ -158,6 +162,7 @@ public:
 
     int activeVoices() const { return activeVoiceCount.load(); }
     std::atomic<int> lastTriggeredPad { -1 };
+    std::atomic<double> hostBpm { 0.0 };                      // the host's tempo, 0 when it gives none
 
     juce::AudioProcessorValueTreeState params;
 

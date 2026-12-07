@@ -138,6 +138,16 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   filter), writes a 24-bit WAV (root and loop in its smpl chunk) to the print folder, loads it on the next
   empty pad. "+ PASS" prints the print (next generation). Measures 99 %-energy bandwidth before and after.
   Drag prints from HISTORY into the DAW. The print equals a live hit sample for sample (tested).
+- STRETCH page: the selected pad to a new tempo. Its tempo comes from its length as 1, 2, 4 or 8 bars of
+  4/4; the target is typed in steps, picked from presets or follows the host tempo. TIME-STRETCH keeps
+  the pitch: WSOLA (40 ms Hann frames, each shifted up to 10 ms to continue the last), and with SPLIT
+  TRANSIENT / TONAL (on) the sample is cut at its hits (the CHOP detector) and each piece stretched
+  alone, so hits land on the new grid with their attacks whole. REPITCH plays it slower or faster, as
+  tape. The result is written as a 24-bit WAV to the print folder and loaded onto the pad (one undo
+  step; the session finds the WAV again); loop points scale. Ratio 25-400 % (the S-760's range; the
+  page lists the S1000's and S950's). Tested: exact lengths, pitch kept to 0.5 %, level within 0.2 dB,
+  hits every 250 ms land within 1 ms at 2x (WSOLA alone puts them 30 ms early), repitch an octave down,
+  the pad round trip. Not built: realtime stretch, the canvas's CPU / latency readout.
 - DAC page: each machine model's figures (bits, storage rate and its Nyquist, playback interpolation,
   output filter, voices) with what is confirmed, and a measured spectrum: a 1 kHz sine (44.1 kHz source)
   played 7 semitones up through a private engine on that model, Blackman-Harris FFT. Everything but the
@@ -210,5 +220,5 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
 Not yet tried in a DAW. Canvas pages not built:
-stretch, and the mod page's matrix, LFO and step sequencer (its
+the mod page's matrix, LFO and step sequencer (its
 envelope is the per-pad ENV). The LAYERS page edits zones but cannot add or delete them.

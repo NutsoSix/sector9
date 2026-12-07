@@ -3,6 +3,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_dsp/juce_dsp.h>
 #include "Prefs.h"
+#include "Stretch.h"
 #include <algorithm>
 #include <cmath>
 
@@ -451,6 +452,9 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 {
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
+    if (auto* ph = getPlayHead())
+        if (const auto pos = ph->getPosition())
+            if (const auto bpm = pos->getBpm()) hostBpm = *bpm;
 
     const int machine = (int) params.getRawParameterValue ("machine")->load();
     if (machine != filterMachine) updateFilter (machine);
@@ -706,6 +710,50 @@ juce::AudioBuffer<float> Sector9Processor::renderThrough (const Source& src, int
         for (int c = 0; c < chans; ++c) out.copyFrom (c, start, view, c, 0, n);
     }
     return out;
+}
+
+Sector9Processor::Print Sector9Processor::stretchPad (int pad, double ratio, bool tape, bool splitTransients, const juce::String& tag, const juce::File& folder)
+{
+    Print result;
+    const auto src = sources[(size_t) pad];
+    if (src.empty()) { result.error = "pad " + juce::String (pad + 1) + " is empty"; return result; }
+    ratio = juce::jlimit (stretch::minRatio, stretch::maxRatio, ratio);
+    const auto audio = tape ? stretch::repitch (src.audio, ratio) : stretch::timeStretch (src.audio, src.rate, ratio, splitTransients);
+    const auto name = src.name + " " + tag;
+    if (! folder.createDirectory()) { result.error = "cannot create " + folder.getFullPathName(); return result; }
+    result.file = folder.getNonexistentChildFile (juce::File::createLegalFileName (name), ".wav", false);
+    juce::StringPairArray md;
+    md.set ("MidiUnityNote", juce::String (src.root));
+    const bool looped = src.loopStart >= 0 && src.loopEnd > src.loopStart;
+    const int ls = looped ? (int) std::lround (src.loopStart * ratio) : -1;
+    const int le = looped ? juce::jmin (audio.getNumSamples() - 1, (int) std::lround ((src.loopEnd + 1) * ratio) - 1) : -1;
+    if (looped)
+    {
+        md.set ("NumSampleLoops", "1");
+        md.set ("Loop0Start", juce::String (ls));
+        md.set ("Loop0End", juce::String (le));
+        md.set ("Loop0Type", src.loopType == 1 ? "1" : "0");
+    }
+    {
+        juce::WavAudioFormat wav;
+        auto os = std::unique_ptr<juce::OutputStream> (result.file.createOutputStream().release());
+        JUCE_BEGIN_IGNORE_DEPRECATION_WARNINGS
+        std::unique_ptr<juce::AudioFormatWriter> w (os != nullptr ? wav.createWriterFor (os.get(), src.rate, (unsigned) audio.getNumChannels(), 24, md, 0) : nullptr);
+        JUCE_END_IGNORE_DEPRECATION_WARNINGS
+        if (w == nullptr) { result.error = "cannot write " + result.file.getFullPathName(); return result; }
+        os.release();
+        w->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    }
+    UndoGroup group (*this, "stretch " + src.name);
+    if (! loadPad (pad, result.file)) { result.error = "the stretched sample could not be read back"; return result; }
+    auto s = sources[(size_t) pad];
+    s.name = name;
+    s.loopType = src.loopType; s.dwellMs = src.dwellMs;
+    if (looped) { s.loopStart = ls; s.loopEnd = le; }
+    setPad (pad, std::move (s));
+    result.ok = true;
+    result.pad = pad;
+    return result;
 }
 
 Sector9Processor::ToneSpectrum Sector9Processor::toneSpectrum (int machine)

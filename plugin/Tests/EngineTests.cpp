@@ -5,6 +5,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
 #include "../Source/Chop.h"
+#include "../Source/Stretch.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -160,10 +161,11 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
         p.setPad (8, std::move (br));
     }
     outDir.createDirectory();
-    const char* names[] = { "engine.png", "library.png", "chop.png", "print.png", "outputs.png", "prefs.png", "layers_empty.png" };
-    for (int page : { 0, 1, 2, 3, 4, 5, 6 })
+    const char* names[] = { "engine.png", "library.png", "chop.png", "print.png", "outputs.png", "prefs.png", "layers_empty.png", "", "", "stretch.png" };
+    for (int page : { 0, 1, 2, 3, 4, 5, 6, 9 })
     {
         if (page == 2) { st.pad = 8; st.notify(); }
+        if (page == 9) { st.pad = 8; st.notify(); }
         e->showPage (page);
         auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
         juce::FileOutputStream os (outDir.getChildFile (names[page]));
@@ -1071,6 +1073,66 @@ int main (int argc, char** argv)
         }
         check (ordered && clean.otherDb < -70.0f && s950.otherDb > clean.otherDb + 20.0f,
                "DAC spectrum: the tone peaks at " + juce::String (peakHz (clean), 0) + " Hz on every machine; everything else, dB: " + all);
+    }
+
+    // 31. STRETCH: WSOLA keeps a sine's pitch at 1.5x and 0.6x the length, with a steady level; a click
+    //     train's hits move to the stretched times; REPITCH halves the pitch at twice the length.
+    {
+        constexpr double rate = 44100.0;
+        auto sine = [] (double hz, int n) { juce::AudioBuffer<float> b (2, n); for (int i = 0; i < n; ++i) { const float v = 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * hz * i / rate); b.setSample (0, i, v); b.setSample (1, i, v); } return b; };
+        auto hz = [] (const juce::AudioBuffer<float>& b, int from, int to)     // zero crossings, upward
+        { int up = 0, first = -1, last = -1; for (int i = from + 1; i < to; ++i) if (b.getSample (0, i - 1) < 0 && b.getSample (0, i) >= 0) { if (first < 0) first = i; last = i; ++up; } return up > 1 ? (up - 1) * rate / (last - first) : 0.0; };
+        auto levelSpread = [] (const juce::AudioBuffer<float>& b, int from, int to)   // dB between the loudest and quietest 20 ms
+        {
+            float lo = 1e9f, hi = 0.0f;
+            for (int s = from; s + 882 <= to; s += 882) { const float r = b.getRMSLevel (0, s, 882); lo = juce::jmin (lo, r); hi = juce::jmax (hi, r); }
+            return juce::Decibels::gainToDecibels (hi / juce::jmax (1e-9f, lo));
+        };
+        const auto in = sine (440.0, 44100);
+        const auto longer = stretch::timeStretch (in, rate, 1.5), shorter = stretch::timeStretch (in, rate, 0.6);
+        const double f1 = hz (longer, 4410, 60000), f2 = hz (shorter, 4410, 22000);
+        check (longer.getNumSamples() == 66150 && shorter.getNumSamples() == 26460 && std::abs (f1 / 440.0 - 1) < 0.005 && std::abs (f2 / 440.0 - 1) < 0.005
+                 && levelSpread (longer, 4410, 60000) < 1.0f,
+               "STRETCH (WSOLA): 1.5x and 0.6x lengths exact, pitch " + juce::String (f1, 1) + " / " + juce::String (f2, 1) + " Hz (440), level within "
+                 + juce::String (levelSpread (longer, 4410, 60000), 2) + " dB");
+        juce::AudioBuffer<float> clicks (1, 44100);
+        clicks.clear();
+        for (int k = 0; k < 4; ++k) for (int i = 0; i < 200; ++i) clicks.setSample (0, k * 11025 + i, (float) std::exp (-i / 40.0) * (float) std::sin (i * 0.9));
+        const auto slow = stretch::timeStretch (clicks, rate, 2.0);
+        auto onsets = [] (const juce::AudioBuffer<float>& b)
+        {
+            std::vector<int> at;
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                if (std::abs (b.getSample (0, i)) > 0.2f && (at.empty() || i - at.back() > 4000)) at.push_back (i);
+            return at;
+        };
+        const auto on = onsets (slow);
+        bool placed = on.size() == 4;
+        juce::String where;
+        for (size_t k = 0; k < on.size(); ++k) { where << juce::String (on[k] / rate * 1000.0, 0) << " "; placed &= std::abs (on[k] - (int) k * 22050) < 441 * 2; }
+        check (placed, "STRETCH (WSOLA) 2x on hits every 250 ms: hits at " + where + "ms (want 0 500 1000 1500, within 20 ms)");
+        {   // on a pad: written to a WAV, loaded back, undoable, and found again by a reopened session
+            Sector9Processor p;
+            Sector9Processor::Source s;
+            s.audio = in; s.rate = rate; s.root = 60; s.name = "SINE"; s.loopStart = 22050; s.loopEnd = 44099;
+            p.setPad (3, std::move (s));
+            const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9_stretch_test");
+            dir.deleteRecursively();
+            const auto r = p.stretchPad (3, 1.25, false, true, "TEST", dir);
+            const auto got = p.padSource (3);                // a copy: undo below replaces the pad
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const bool reopened = q.padSource (3).audio.getNumSamples() == got.audio.getNumSamples() && q.padSource (3).name.startsWith ("SINE TEST");
+            const bool undone = p.undo() && p.padSource (3).audio.getNumSamples() == 44100;
+            check (r.ok && r.file.existsAsFile() && got.audio.getNumSamples() == 55125 && got.loopStart == 27563 && got.loopEnd == 55124 && reopened && undone,
+                   "STRETCH -> PAD: written to " + r.file.getFileName() + ", 1.25x with the loop scaled, back after reopening, undoable");
+            dir.deleteRecursively();
+        }
+        const auto down = stretch::repitch (in, 2.0);
+        check (down.getNumSamples() == 88200 && std::abs (hz (down, 4410, 80000) / 220.0 - 1) < 0.002,
+               "REPITCH 2x: twice as long, an octave down (" + juce::String (hz (down, 4410, 80000), 1) + " Hz)");
     }
 
     // 25. MIDI learn: the next CC moved maps to the parameter and moves it at once, on its own channel only;

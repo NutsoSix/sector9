@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "Chop.h"
+#include "Stretch.h"
 #include "Prefs.h"
 #include <juce_dsp/juce_dsp.h>
 #include <set>
@@ -2351,6 +2352,158 @@ struct DacPage : juce::Component, private juce::Timer
     }
 };
 
+// STRETCH: a pad's sample to a new tempo, printed back to the pad (design/Stretch.dc.html). Offline:
+// TIME-STRETCH keeps the pitch (WSOLA, split at the hits), REPITCH plays it slower or faster like tape.
+struct StretchPage : juce::Component, private juce::Timer
+{
+    Shared& sh;
+    Panel source { "SOURCE" }, target { "TARGET TEMPO" }, result { "RESULT" };
+    Waveform wave;
+    juce::OwnedArray<juce::TextButton> barsB, presetB;
+    juce::TextButton minusB { "-1" }, plusB { "+1" }, minusFineB { "-0.1" }, plusFineB { "+0.1" }, hostB { "FOLLOW HOST TEMPO" },
+                     keepB { "TIME-STRETCH (KEEP PITCH)" }, tapeB { "REPITCH (TAPE)" }, splitB { "SPLIT TRANSIENT / TONAL" },
+                     goB { "STRETCH -> PAD" }, undoB { "UNDO" };
+    static constexpr int barChoices[] = { 1, 2, 4, 8 };
+    int bars = 2, shownPad = -1, hits = 0;
+    double targetBpm = 120.0;
+    juce::String shownSource;
+
+    explicit StretchPage (Shared& s) : sh (s)
+    {
+        for (auto* c : { &source, &target, &result }) addAndMakeVisible (c);
+        source.addAndMakeVisible (wave);
+        for (int b : barChoices)
+        {
+            auto* x = barsB.add (new juce::TextButton (juce::String (b) + (b == 1 ? " BAR" : " BARS")));
+            x->onClick = [this, b] { bars = b; update(); };
+            source.addAndMakeVisible (x);
+        }
+        for (double bpm : { 85.0, 90.0, 100.0, 120.0, 140.0, 174.0 })
+        {
+            auto* x = presetB.add (new juce::TextButton (juce::String ((int) bpm)));
+            x->onClick = [this, bpm] { hostB.setToggleState (false, juce::dontSendNotification); targetBpm = bpm; update(); };
+            target.addAndMakeVisible (x);
+        }
+        auto nudge = [this] (double d) { hostB.setToggleState (false, juce::dontSendNotification); targetBpm = juce::jlimit (20.0, 400.0, std::round ((targetBpm + d) * 10.0) / 10.0); update(); };
+        minusB.onClick = [nudge] { nudge (-1.0); };      plusB.onClick = [nudge] { nudge (1.0); };
+        minusFineB.onClick = [nudge] { nudge (-0.1); };  plusFineB.onClick = [nudge] { nudge (0.1); };
+        hostB.setClickingTogglesState (true);
+        hostB.onClick = [this] { update(); };
+        for (auto* b : { &keepB, &tapeB }) b->setRadioGroupId (77);
+        keepB.setToggleState (true, juce::dontSendNotification);
+        for (auto* b : { &keepB, &tapeB, &splitB }) { b->setClickingTogglesState (true); b->onClick = [this] { update(); }; }
+        splitB.setToggleState (true, juce::dontSendNotification);
+        for (auto* b : { &minusB, &plusB, &minusFineB, &plusFineB, &hostB }) target.addAndMakeVisible (b);
+        for (auto* b : { &keepB, &tapeB, &splitB, &goB, &undoB }) result.addAndMakeVisible (b);
+        goB.onClick = [this] { run(); };
+        undoB.onClick = [this] { const auto what = sh.proc.undoName(); sh.say (sh.proc.undo() ? "undone: " + what : juce::String ("nothing to undo")); shownSource = {}; update(); };
+        startTimerHz (4);
+    }
+    const Sector9Processor::Source& src() const { return sh.proc.padSource (sh.pad); }
+    double seconds() const { return src().empty() ? 0.0 : src().audio.getNumSamples() / src().rate; }
+    double sourceBpm() const { return seconds() > 0.0 ? bars * 4 * 60.0 / seconds() : 0.0; }
+    double ratio() const { return sourceBpm() > 0.0 && targetBpm > 0.0 ? sourceBpm() / targetBpm : 1.0; }
+    void timerCallback() override { if (isShowing()) update(); }
+    void visibilityChanged() override { if (isVisible()) update(); }
+    void update()
+    {
+        const auto key = src().empty() ? juce::String() : src().name + juce::String (src().audio.getNumSamples());
+        if (sh.pad != shownPad || key != shownSource)
+        {
+            shownPad = sh.pad; shownSource = key;
+            hits = src().empty() ? 0 : (int) chop::transients (src().audio, src().rate, 0.5f, 256).size();
+            if (seconds() > 0.0)                            // the bar count that gives a tempo nearest 110
+            {
+                double best = 1e9;
+                for (int b : barChoices) { const double bpm = b * 240.0 / seconds(); if (std::abs (bpm - 110.0) < best) { best = std::abs (bpm - 110.0); bars = b; } }
+            }
+            wave.set (src().empty() ? nullptr : &src().audio, src().loopStart, src().loopEnd);
+            wave.caption = src().empty() ? "" : src().name.toUpperCase();
+        }
+        if (hostB.getToggleState() && sh.proc.hostBpm.load() > 0.0) targetBpm = sh.proc.hostBpm.load();
+        for (int i = 0; i < barsB.size(); ++i) barsB[i]->setToggleState (barChoices[i] == bars, juce::dontSendNotification);
+        goB.setButtonText ("STRETCH -> PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2));
+        if (const auto line = sourceLine(); line != source.aside) { source.aside = line; source.repaint(); }
+        goB.setEnabled (! src().empty());
+        undoB.setEnabled (sh.proc.undoName().isNotEmpty());
+        repaint();
+    }
+    void run()
+    {
+        if (src().empty()) return;
+        const bool tape = tapeB.getToggleState();
+        const auto tag = juce::String (targetBpm, targetBpm == std::round (targetBpm) ? 0 : 1) + (tape ? "R" : "S");
+        const auto r = sh.proc.stretchPad (sh.pad, ratio(), tape, splitB.getToggleState(), tag,
+                                           Prefs::get().printFolder (Sector9Processor::defaultPrintFolder()));
+        sh.say (r.ok ? "pad " + juce::String (sh.pad + 1) + " stretched to " + juce::String (targetBpm, 1) + " bpm: " + r.file.getFileName()
+                     : "stretch failed: " + r.error);
+        shownSource = {};
+        update();
+    }
+    void resized() override
+    {
+        auto b = getLocalBounds();
+        auto top = b.removeFromTop (b.getHeight() / 2);
+        source.setBounds (top); b.removeFromTop (10);
+        target.setBounds (b.removeFromLeft (b.getWidth() / 2 - 5)); b.removeFromLeft (10);
+        result.setBounds (b);
+        auto c = source.content();
+        auto row = c.removeFromBottom (30);
+        for (auto* x : barsB) { x->setBounds (row.removeFromLeft (90)); row.removeFromLeft (6); }
+        c.removeFromBottom (8);
+        wave.setBounds (c);
+        auto t = target.content().withTrimmedTop (70);
+        auto r1 = t.removeFromTop (32);
+        for (auto* x : { &minusB, &minusFineB }) { x->setBounds (r1.removeFromLeft (60)); r1.removeFromLeft (6); }
+        for (auto* x : { &plusB, &plusFineB }) { x->setBounds (r1.removeFromRight (60)); r1.removeFromRight (6); }
+        t.removeFromTop (8);
+        auto r2 = t.removeFromTop (32);
+        const int pw = (r2.getWidth() - 5 * 6) / 6;
+        for (auto* x : presetB) { x->setBounds (r2.removeFromLeft (pw)); r2.removeFromLeft (6); }
+        t.removeFromTop (8);
+        hostB.setBounds (t.removeFromTop (32));
+        auto r = result.content();
+        auto modes = r.removeFromTop (32);
+        keepB.setBounds (modes.removeFromLeft (modes.getWidth() / 2 - 3)); modes.removeFromLeft (6); tapeB.setBounds (modes);
+        r.removeFromTop (6);
+        splitB.setBounds (r.removeFromTop (30));
+        auto go = r.removeFromBottom (34);
+        undoB.setBounds (go.removeFromRight (90)); go.removeFromRight (6); goB.setBounds (go);
+    }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        // target tempo LCD
+        auto lcd = target.getBounds().reduced (10).withTrimmedTop (22).removeFromTop (44);
+        lcdBox (g, lcd.toFloat());
+        lcdText (g, juce::String (targetBpm, 1) + " BPM", lcd.reduced (10, 0), col::cyan, 34.0f, juce::Justification::centred);
+        if (hostB.getToggleState())
+            lcdText (g, sh.proc.hostBpm.load() > 0.0 ? "HOST" : "NO HOST TEMPO", lcd.reduced (10, 0), col::amber, 17.0f, juce::Justification::centredRight);
+        paintResult (g);
+    }
+    juce::String sourceLine() const
+    {
+        return src().empty() ? juce::String ("PAD " + juce::String (sh.pad + 1) + " IS EMPTY")
+                                     : "PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2) + " - " + juce::String (seconds(), 2) + " S - "
+                                       + juce::String (sourceBpm(), 1) + " BPM AS " + juce::String (bars) + " BAR" + (bars > 1 ? "S" : "") + " OF 4/4 - "
+                                       + juce::String (hits) + " HITS";
+    }
+    void paintResult (juce::Graphics& g)
+    {
+        auto rr = result.getBounds().reduced (10).withTrimmedTop (22 + 32 + 6 + 30 + 8).withTrimmedBottom (44);
+        lcdBox (g, rr.toFloat());
+        auto lines = rr.reduced (10, 6);
+        const double r = ratio(), rc = juce::jlimit (stretch::minRatio, stretch::maxRatio, r);
+        const bool tape = tapeB.getToggleState();
+        auto line = [&] (const juce::String& s, juce::Colour c) { lcdText (g, s, lines.removeFromTop (22), c, 19.0f); };
+        if (src().empty()) { line ("SELECT A PAD WITH A SAMPLE", col::dim); return; }
+        line ("RATIO " + juce::String (rc * 100.0, 1) + " %   " + juce::String (seconds(), 2) + " S -> " + juce::String (seconds() * rc, 2) + " S", col::cyan);
+        line (tape ? "PITCH " + juce::String (-12.0 * std::log2 (rc), 2) + " ST (TAPE)" : juce::String ("PITCH KEPT"), tape ? col::amber : col::cyan);
+        if (r != rc) line ("LIMITED TO 25-400 %", col::orange);
+        line ("HARDWARE: S1000 OS 2.0 25-2000 %, S950 1-999 %, S-760 25-400 %", col::dim);
+        line (! tape && splitB.getToggleState() ? "HITS KEEP THEIR ATTACK AND LAND ON THE NEW GRID" : ! tape ? "NO SPLIT: HITS MAY SMEAR OR COME EARLY" : "", col::dim);
+    }
+};
+
 struct PrefsPage : juce::Component, juce::ListBoxModel
 {
     Shared& sh;
@@ -2477,7 +2630,7 @@ struct Sector9Editor::Root : juce::Component
 {
     Shared& sh;
     juce::TextButton engineTab { "ENGINE" }, chopTab { "CHOP" }, printTab { "PRINT" }, outputsTab { "OUTPUTS" },
-                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" }, preampTab { "PREAMP" }, dacTab { "DAC" };
+                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" }, preampTab { "PREAMP" }, dacTab { "DAC" }, stretchTab { "STRETCH" };
     EnginePage engine;
     LibraryPage library;
     ChopPage chop;
@@ -2487,18 +2640,19 @@ struct Sector9Editor::Root : juce::Component
     LayersPage layers;
     PreampPage preamp;
     DacPage dac;
-    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS, 7 PREAMP, 8 DAC (tabs shown in the canvas order)
+    StretchPage stretchPage;
+    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS, 7 PREAMP, 8 DAC, 9 STRETCH (tabs in the canvas order)
     std::vector<std::pair<juce::TextButton*, juce::Component*>> pages() 
     {
         return { { &engineTab, &engine }, { &libraryTab, &library }, { &chopTab, &chop }, { &printTab, &printPage }, { &outputsTab, &outputs }, { &prefsTab, &prefs },
-                 { &layersTab, &layers }, { &preampTab, &preamp }, { &dacTab, &dac } };
+                 { &layersTab, &layers }, { &preampTab, &preamp }, { &dacTab, &dac }, { &stretchTab, &stretchPage } };
     }
     juce::String message = "DROP A DISK IMAGE ANYWHERE TO MOUNT IT";
     int lastMidi = 0;
     float midiLed = 0.0f;
     int page = 0;
 
-    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s), preamp (s), dac (s)
+    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s), preamp (s), dac (s), stretchPage (s)
     {
         int i = 0;
         for (auto [tab, pageComp] : pages())
@@ -2540,7 +2694,7 @@ struct Sector9Editor::Root : juce::Component
         g.drawText ("SECTOR-9", bar.withTrimmedLeft (12).withWidth (160), juce::Justification::centredLeft);
         g.setColour (col::titleSub);
         g.setFont (Fonts::text (11.0f).withExtraKerningFactor (0.18f));
-        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS", "INPUT DRIVE PREAMP", "VINTAGE DAC SETTINGS" };
+        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS", "INPUT DRIVE PREAMP", "VINTAGE DAC SETTINGS", "TIME-STRETCH" };
         g.drawText (subtitles[page], bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
         auto led = [&] (int x, const char* label, juce::Colour c, bool on)
         {
@@ -2574,7 +2728,7 @@ struct Sector9Editor::Root : juce::Component
     {
         auto bar = titleBar();
         // canvas order; each tab as wide as its name
-        const std::vector<juce::TextButton*> order { &engineTab, &dacTab, &preampTab, &chopTab, &layersTab, &printTab, &libraryTab, &outputsTab, &prefsTab };
+        const std::vector<juce::TextButton*> order { &engineTab, &dacTab, &preampTab, &chopTab, &layersTab, &stretchTab, &printTab, &libraryTab, &outputsTab, &prefsTab };
         auto width = [] (juce::TextButton* t) { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (Fonts::label (10.0f).withExtraKerningFactor (0.1f), t->getButtonText())) + 22; };
         int total = 0;
         for (auto* t : order) total += width (t) + 3;
