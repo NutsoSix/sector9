@@ -24,6 +24,8 @@ public:
     static constexpr int maxVoices = 32;
     static constexpr double fadeSeconds = 0.005;  // choke, steal and machine-switch fade
     static constexpr int previewSlot = numPads;   // hidden 17th slot: library audition
+    static constexpr int maxZones = 128;           // a loaded program's samples live in slots after that
+    static constexpr int zoneBase = numPads + 1, slotCount = zoneBase + maxZones;
 
     // What a pad was loaded from, before any machine model is applied.
     struct Source
@@ -72,6 +74,14 @@ public:
     void setLoop (int pad, int start, int end, int type);      // start < 0 removes the loop
     void auditionSource (Source);                              // plays anything through the audition slot
 
+    // Programs (Akai keygroups, Ensoniq instruments, Roland patches): a whole instrument across the
+    // keyboard, played in Keys mode in place of the keys pad. Out 1, the global release; pads unchanged.
+    bool loadProgram (const disk::Image&, const disk::Program&, juce::String& error);
+    void clearProgram();
+    const juce::String& programName() const { return programTitle; }
+    const juce::String& programMissing() const { return missingProgram; }   // its disk could not be found on reopen
+    int programZones() const { const auto* k = keymap.load(); return k != nullptr ? (int) k->zones.size() : 0; }
+
     // PRINT: plays a pad's sample once through the selected machine (drive, rate, bits, interpolation,
     // output filter), writes it as a 24-bit WAV (root and loop in its smpl chunk) into `folder` and loads
     // it on `targetPad`. The source pad is untouched; printing a print is the next generation. Tune,
@@ -95,7 +105,8 @@ public:
     // saving again doesn't lose it; relink() searches a folder (and its subfolders) for the files by
     // name and reloads every pad it can. Returns how many came back.
     const juce::String& missingOrigin (int pad) const { return missing[(size_t) pad]; }
-    int missingCount() const { return (int) std::count_if (missing.begin(), missing.end(), [] (const juce::String& m) { return m.isNotEmpty(); }); }
+    int missingCount() const { return (int) std::count_if (missing.begin(), missing.end(), [] (const juce::String& m) { return m.isNotEmpty(); })
+                                    + (missingProgram.isNotEmpty() ? 1 : 0); }
     int relink (const juce::File& folder);
     static juce::File originFile (const juce::String& origin)     // the file part of "path", "path|id", "path#a-b"
     {
@@ -150,7 +161,13 @@ private:
         juce::uint64 age = 0;
         double z[2][4] {};                   // output filter state per channel
     };
-    struct Retired { std::unique_ptr<PadSample> sample; juce::int64 blocks, samples; };
+    // Which zones a key and velocity play. Built on the message thread, swapped in whole.
+    struct Keymap
+    {
+        struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; };
+        std::vector<Z> zones;
+    };
+    struct Retired { std::unique_ptr<PadSample> sample; juce::int64 blocks, samples; std::unique_ptr<Keymap> keymap {}; };
 
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
     void handleAsyncUpdate() override { rerenderAll(); }
@@ -175,9 +192,13 @@ private:
 
     juce::AudioFormatManager formats;
     std::vector<Mounted> disks;
-    std::array<Source, numPads + 1> sources;
-    std::array<std::unique_ptr<PadSample>, numPads + 1> owned;   // message thread
-    std::array<std::atomic<PadSample*>, numPads + 1> pads {};     // what the audio thread reads
+    // Per slot, on the heap (a processor is often built on the stack: printing, tests).
+    std::vector<Source> sources = std::vector<Source> (slotCount);
+    std::vector<std::unique_ptr<PadSample>> owned = std::vector<std::unique_ptr<PadSample>> (slotCount);   // message thread
+    std::unique_ptr<std::atomic<PadSample*>[]> pads { new std::atomic<PadSample*>[slotCount] {} };          // what the audio thread reads
+    std::unique_ptr<Keymap> ownedKeymap;                        // message thread
+    std::atomic<const Keymap*> keymap { nullptr };              // audio thread: the loaded program, if any
+    juce::String programOrigin, programTitle, missingProgram;
     std::atomic<bool> previewStart { false }, previewStop { false };
     std::vector<Retired> retired;
     std::atomic<juce::int64> blocksDone { 0 }, samplesDone { 0 };

@@ -85,6 +85,58 @@ public:
         samples.erase (std::remove_if (samples.begin(), samples.end(), [this] (const SampleInfo& s)
                        { if (s.frames == 0) { notes.add (s.id + ": " + s.note); return true; } return false; }), samples.end());
         addStereoPairs();
+        // Zones naming a sample that isn't on the disk (or was refused) can't play.
+        for (auto& p : programs)
+        {
+            const auto before = p.zones.size();
+            p.zones.erase (std::remove_if (p.zones.begin(), p.zones.end(), [this] (const Zone& z) { return find (z.sampleId) == nullptr; }), p.zones.end());
+            if (p.zones.size() < before) p.note = juce::String ((int) (before - p.zones.size())) + " zone(s) name samples not on this disk";
+        }
+        programs.erase (std::remove_if (programs.begin(), programs.end(), [] (const Program& p) { return p.zones.empty(); }), programs.end());
+    }
+
+    // S1000 / S3000 program (akaiutil_file.h): a 150-byte header (S3000: 192) with the keygroup count
+    // at byte 42, then that many keygroups of 150 bytes (S3000: 192): key range at 3-4, tune at 5-6,
+    // four 24-byte velocity zones from byte 34: sample name 0-11, velocity 12-13, cents 14, semitones 15.
+    void addProgram (int part, const juce::String& vol, const File& f)
+    {
+        std::vector<u8> raw;
+        juce::String err;
+        if (! readFile ({ part, f }, raw, err)) { notes.add (vol + "/" + f.name + ": " + err); return; }
+        const bool s3000 = (f.type & 0x80) != 0;
+        const size_t hdr = s3000 ? 192 : 150, kgSize = hdr;
+        if (raw.size() < hdr || raw[0] != 1) { notes.add (vol + "/" + f.name + ": not a program header"); return; }
+        const int kgnum = raw[42];
+        if (raw.size() < hdr + (size_t) kgnum * kgSize) { notes.add (vol + "/" + f.name + ": shorter than its " + juce::String (kgnum) + " keygroups"); return; }
+        Program p;
+        const auto letter = juce::String::charToString (parts[(size_t) part].letter);
+        p.id = "P:" + letter + "/" + vol + "/" + f.name;
+        p.name = f.name;
+        p.folder = letter + " / " + vol;
+        Bytes view;                                   // name() reads through Bytes
+        juce::MemoryBlock mb (raw.data(), raw.size());
+        view.own (std::move (mb));
+        for (int k = 0; k < kgnum; ++k)
+        {
+            const size_t kg = hdr + (size_t) k * kgSize;
+            if (raw[kg] != 2) { p.note = "keygroup " + juce::String (k + 1) + " has the wrong block id; stopped there"; break; }
+            const int lo = raw[kg + 3], hi = raw[kg + 4];
+            const double kgTune = (signed char) raw[kg + 6] + (signed char) raw[kg + 5] / 100.0;
+            for (int z = 0; z < 4; ++z)
+            {
+                const size_t vz = kg + 34 + (size_t) z * 24;
+                const auto sname = name (view, vz);
+                if (sname.isEmpty()) continue;
+                Zone zone;
+                zone.sampleId = letter + "/" + vol + "/" + sname;
+                zone.loKey = lo; zone.hiKey = juce::jmax (lo, hi);
+                zone.loVel = juce::jlimit (1, 127, (int) raw[vz + 12]);
+                zone.hiVel = juce::jlimit (zone.loVel, 127, (int) raw[vz + 13]);
+                zone.tune = kgTune + (signed char) raw[vz + 15] + (signed char) raw[vz + 14] / 100.0;
+                p.zones.push_back (zone);
+            }
+        }
+        programs.push_back (std::move (p));
     }
 
     // Directory entries from `src` (the image, or a joined two-block S3000 directory).
@@ -107,6 +159,8 @@ public:
 
     void addVolume (int part, const juce::String& vol, const std::vector<File>& files)
     {
+        for (auto& f : files)
+            if (f.type == 'p' || f.type == ('p' | 0x80)) addProgram (part, vol, f);
         for (auto& f : files)
         {
             if (f.type != 's' && f.type != ('s' | 0x80)) continue;
@@ -368,6 +422,36 @@ public:
     static size_t ptr (const std::vector<u8>& b, int w) { return ((size_t) hi (b, 0, w) << 8 | (size_t) hi (b, 0, w + 1)) * 16; }
     static juce::String nm (const std::vector<u8>& b, size_t o) { juce::String s; for (int i = 0; i < 12; ++i) { auto c = hi (b, o, i); s += (c >= 32 && c < 127) ? (juce::juce_wchar) c : ' '; } return s.trimEnd(); }
 
+    // The instrument as a program: layer 1's wavesamples, each over its own key range. Word 45 points
+    // at layer 1; its words 19-106 name the wavesample for keys A0-C8 (MIDI 21-108). A wavesample's
+    // key range (words 132-133) and root (word 80) are MIDI note numbers: across the 30 factory
+    // instruments every range equals its layer-map keys + 21. Other layers (patch selects) and
+    // velocity are not mapped: their parameters are not documented in the sources used.
+    void addProgram (const std::vector<u8>& b, const juce::String& prefix, const juce::String& folder, const juce::String& inst)
+    {
+        const size_t lo = ptr (b, 45);
+        if (lo == 0 || lo + blkHdr + 2 * (size_t) layerWords > b.size()) return;
+        std::set<int> layer1;
+        for (int key = 0; key < 88; ++key) if (const int w = hi (b, lo, 19 + key)) layer1.insert (w);
+        Program p;
+        p.id = "P:" + prefix;
+        p.name = inst;
+        p.folder = folder.isEmpty() ? inst : folder;
+        for (int k : layer1)
+        {
+            const size_t o = ptr (b, 61 + 2 * k);
+            if (o == 0 || o + blkHdr + 2 * (size_t) wsWords > b.size()) continue;
+            const int copyOf = hi (b, o, 12);             // a copy plays another wavesample's audio
+            Zone z;
+            z.sampleId = prefix + "WS" + juce::String (copyOf ? copyOf : k).paddedLeft ('0', 3);
+            z.loKey = hi (b, o, 132); z.hiKey = juce::jmax (z.loKey, hi (b, o, 133));
+            z.root = hi (b, o, 80);
+            p.zones.push_back (z);
+        }
+        p.zones.erase (std::remove_if (p.zones.begin(), p.zones.end(), [this] (const Zone& z) { return find (z.sampleId) == nullptr; }), p.zones.end());
+        if (! p.zones.empty()) programs.push_back (std::move (p));
+    }
+
     void addInstrument (size_t fi, const std::vector<u8>& b, const juce::String& prefix, const juce::String& folder)
     {
         if (b.size() < blkHdr + 2 * (size_t) instWords) { notes.add (prefix + ": too short for an instrument"); return; }
@@ -398,6 +482,7 @@ public:
             ws.push_back ({ fi, audio, k, end });
             samples.push_back (s);
         }
+        addProgram (b, prefix, folder, inst);
     }
 
     bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String&) const override
@@ -574,6 +659,37 @@ public:
             samples.push_back (s);
         }
         if (found == 0) { error = "no tones with wave data"; return false; }
+        // Patches (rs12.h, s550util): 16 x 256 bytes at 0xFC00, name 0-11, tone-to-key map 1 at 17-125.
+        // The map is read as MIDI note = index; s550util declares the table but never uses it, so this
+        // numbering is unverified until a real disk is checked.
+        for (int pi = 0; pi < 16; ++pi)
+        {
+            const size_t pt = 0xFC00 + (size_t) pi * 256;
+            const auto pname = ascii (bytes, pt, 12);
+            if (pname.isEmpty()) continue;
+            Program p;
+            p.id = "P:" + juce::String (pi + 1);
+            p.name = "P" + juce::String (pi / 8 + 1) + juce::String (pi % 8 + 1) + " " + pname;
+            p.folder = "Patches";
+            p.note = "tone-to-key numbering unverified on real disks";
+            int runStart = -1, runTone = -1;
+            auto close = [&] (int endKey)
+            {
+                if (runStart < 0) return;
+                Zone z;
+                z.sampleId = "I" + juce::String (runTone / 8 + 1) + juce::String (runTone % 8 + 1);
+                z.loKey = runStart; z.hiKey = endKey;
+                if (find (z.sampleId) != nullptr) p.zones.push_back (z);
+            };
+            for (int key = 0; key <= 108; ++key)
+            {
+                const int tone = bytes[pt + 17 + (size_t) key];
+                if (tone > 31) { close (key - 1); runStart = -1; continue; }
+                if (tone != runTone || runStart < 0) { close (key - 1); runStart = key; runTone = tone; }
+            }
+            close (108);
+            if (! p.zones.empty()) programs.push_back (std::move (p));
+        }
         return true;
     }
 
@@ -603,6 +719,12 @@ bool Bytes::openFile (const juce::File& f)
     p = (const juce::uint8*) map->getData();
     n = map->getSize();
     return true;
+}
+
+const Program* Image::findProgram (const juce::String& id) const
+{
+    for (auto& p : programs) if (p.id == id) return &p;
+    return nullptr;
 }
 
 const SampleInfo* Image::find (const juce::String& id) const
@@ -665,6 +787,14 @@ namespace
             if (img->parse (why))
             {
                 if (img->label.isEmpty()) img->label = name;
+                // Damaged programs can carry any byte: keep every zone inside MIDI's ranges.
+                for (auto& p : img->programs)
+                    for (auto& z : p.zones)
+                    {
+                        z.loKey = juce::jlimit (0, 127, z.loKey); z.hiKey = juce::jlimit (z.loKey, 127, z.hiKey);
+                        z.loVel = juce::jlimit (1, 127, z.loVel); z.hiVel = juce::jlimit (z.loVel, 127, z.hiVel);
+                        z.root = juce::jlimit (-1, 127, z.root);
+                    }
                 return std::move (img);
             }
             error += (error.isEmpty() ? "" : "; ") + why;

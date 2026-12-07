@@ -170,6 +170,22 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
         os.setPosition (0); os.truncate();
         juce::PNGImageFormat().writeImageToStream (img, os);
     }
+    // a program selected and loaded: the library lists it, ENGINE names it under KEYS
+    if (const auto* kit = akai.findProgram ("P:A/LIVE/KIT"))
+    {
+        juce::String err;
+        p.loadProgram (akai, *kit, err);
+        st.image = &akai; st.sampleId = {}; st.programId = kit->id;
+        st.notify();
+        for (auto [page, file] : { std::pair { 1, "library_program.png" }, { 0, "engine_program.png" } })
+        {
+            e->showPage (page);
+            auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+            juce::FileOutputStream os (outDir.getChildFile (file));
+            os.setPosition (0); os.truncate();
+            juce::PNGImageFormat().writeImageToStream (img, os);
+        }
+    }
     std::printf ("snapshots written to %s\n", outDir.getFullPathName().toRawUTF8());
     return 0;
 }
@@ -711,6 +727,74 @@ int main (int argc, char** argv)
                  && c.padSource (2).loopStart == 100 && ! c.padSource (6).empty() && c.padSource (6).origin.startsWith (newDir.getFullPathName()),
                "a save keeps missing pads; relink finds all 6 (WAV, slices with their loop edit, disk sample): " + juce::String (back));
         tmp.deleteRecursively();
+    }
+
+    // 24. Programs: the fixture's Akai KIT in Keys mode. C4 is split by velocity: BELL (1002.7 Hz sine,
+    //     tune +2) below 64, AMEN 1 (727.6 Hz, tune -10) above; C3-B3 is STR LONG (1002.7 Hz). C#4 is unmapped.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:A/LIVE/KIT") : nullptr;
+        error.clear();
+        const bool loaded = kit != nullptr && p.loadProgram (*img, *kit, error);
+        check (loaded && p.programZones() == 4 && p.programName() == "KIT", "program KIT loads with 4 zones " + error);
+        auto vel = [] (int note, int v) { return juce::MidiMessage::noteOn (1, note, (juce::uint8) v); };
+        auto hz = [&] (juce::MidiMessage m) { auto r = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, m } }); return frequency (r, 300, 3300, 48000.0); };
+        auto near = [] (double f, double want) { return std::abs (f / want - 1.0) < 0.004; };
+        audioAllocs = 0;
+        const double soft = hz (vel (60, 40)), hard = hz (vel (60, 100)), low = hz (vel (48, 100));
+        check (audioAllocs.load() == 0, "program notes allocate nothing on the audio thread: " + juce::String (audioAllocs.load()));
+        check (near (soft, 1002.7 * std::pow (2.0, 2.0 / 12)), "C4 soft plays BELL up 2 semitones: " + juce::String (soft, 1) + " Hz");
+        check (near (hard, 727.6 * std::pow (2.0, -10.0 / 12)), "C4 hard plays AMEN 1 down 10 semitones: " + juce::String (hard, 1) + " Hz");
+        check (near (low, 1002.7 / 2), "C3 plays STR LONG an octave below its root: " + juce::String (low, 1) + " Hz");
+        auto none = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (61, 100) } });
+        check (peak (none, 0, 0, 2000, 9000) == 0.0f, "C#4 is outside every keygroup: silent");
+
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        Sector9Processor q;
+        q.setStateInformation (state.getData(), (int) state.getSize());
+        check (q.programName() == "KIT" && q.programZones() == 4, "a session reopens with the program loaded");
+
+        // the disk moves: the program comes back missing, survives a save, and LOCATE FOLDER finds it
+        {
+            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9_prog");
+            tmp.deleteRecursively();
+            tmp.getChildFile ("a").createDirectory();
+            tmp.getChildFile ("b").createDirectory();
+            const auto copy = tmp.getChildFile ("a").getChildFile ("kit.iso");
+            fixtures.getChildFile ("akai_hd.iso").copyFileTo (copy);
+            juce::MemoryBlock st1, st2;
+            {
+                Sector9Processor a;
+                juce::String err;
+                auto* im = a.mount (copy, err);
+                const auto* pr = im != nullptr ? im->findProgram ("P:A/LIVE/KIT") : nullptr;
+                if (pr != nullptr) a.loadProgram (*im, *pr, err);
+                a.getStateInformation (st1);
+            }
+            const bool moved = copy.moveFileTo (tmp.getChildFile ("b").getChildFile ("kit.iso"));
+            Sector9Processor b;
+            b.setStateInformation (st1.getData(), (int) st1.getSize());
+            const bool lost = b.programZones() == 0 && b.programMissing().isNotEmpty() && b.missingCount() == 1;
+            b.getStateInformation (st2);
+            Sector9Processor c;
+            c.setStateInformation (st2.getData(), (int) st2.getSize());
+            const int back = c.relink (tmp);
+            check (moved && lost && back == 1 && c.programZones() == 4 && c.programMissing().isEmpty(),
+                   "a moved disk leaves the program missing through a save; relink brings it back: " + juce::String (back));
+            tmp.deleteRecursively();
+        }
+        p.clearProgram();
+        p.setPad (0, sine (1000.0, 48000.0, 1.0));
+        setParam (p, "keyspad", 1.0f);
+        const double back = hz (vel (60, 100));
+        check (p.programZones() == 0 && near (back, 1000.0), "clearing the program gives Keys mode back to the keys pad: " + juce::String (back, 1) + " Hz");
     }
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);

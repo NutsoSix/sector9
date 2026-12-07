@@ -308,7 +308,7 @@ struct Browser : Panel, juce::ListBoxModel
         if (row >= (int) rows.size()) return;
         auto [img, si] = rows[(size_t) row];
         if (si < 0) { if (! open.erase (img)) open.insert (img); refresh(); return; }
-        sh.image = img; sh.sampleId = img->samples[(size_t) si].id;
+        sh.image = img; sh.sampleId = img->samples[(size_t) si].id; sh.programId = {};
         sh.notify();
     }
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent& e) override
@@ -531,8 +531,10 @@ struct Controls : Panel
         auto* prm = sh.proc.params.getParameter ("mode");
         prm->setValueNotifyingHost (prm->convertTo0to1 ((float) m));
     }
+    juce::String shownProgram;
     void update()
     {
+        if (sh.proc.programName() != shownProgram) { shownProgram = sh.proc.programName(); repaint(); }
         const bool keys = sh.proc.params.getRawParameterValue ("mode")->load() > 0.5f;
         padsB.setToggleState (! keys, juce::dontSendNotification);
         keysB.setToggleState (keys, juce::dontSendNotification);
@@ -545,7 +547,10 @@ struct Controls : Panel
         g.drawText ("PLAY MODE", modeArea().removeFromBottom (36).translated (0, 2), juce::Justification::centredTop);
         g.setColour (col::inkSoft);
         g.setFont (Fonts::text (10.0f));
-        g.drawFittedText ("PADS: NOTES 36-51, ONE PAD EACH.\nKEYS: THE KEYS PAD ACROSS THE KEYBOARD.", modeArea().removeFromBottom (26), juce::Justification::centredBottom, 2);
+        const auto prog = sh.proc.programName();
+        g.drawFittedText (prog.isNotEmpty() ? "PADS: NOTES 36-51, ONE PAD EACH.\nKEYS: PROGRAM " + prog.toUpperCase() + ", " + juce::String (sh.proc.programZones()) + " ZONES."
+                                            : juce::String ("PADS: NOTES 36-51, ONE PAD EACH.\nKEYS: THE KEYS PAD ACROSS THE KEYBOARD."),
+                          modeArea().removeFromBottom (26), juce::Justification::centredBottom, 2);
     }
     juce::Rectangle<int> modeArea() const { return getLocalBounds().reduced (10).removeFromRight (200); }
     void resized() override
@@ -837,7 +842,7 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
     juce::TextButton auditionB { "> AUDITION" }, stopB { "STOP" }, loadB { "LOAD TO PAD" }, folderB { "LOAD FOLDER -> PADS 1-16" };
     std::unique_ptr<juce::FileChooser> chooser;
 
-    struct Row { const disk::Image* img; int sample; };
+    struct Row { const disk::Image* img; int sample; int program = -1; };   // program >= 0: a program row
     std::vector<Row> rows;
     struct Crate { const disk::Image* img; juce::String header; };
     std::vector<Crate> crateRows;
@@ -872,7 +877,7 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         {
             if (crateFilter == nullptr) { sh.say ("select an image in CRATES to unmount it"); return; }
             const auto f = sh.imageFile (crateFilter);
-            if (sh.image == crateFilter) { sh.image = nullptr; sh.sampleId = {}; }
+            if (sh.image == crateFilter) { sh.image = nullptr; sh.sampleId = {}; sh.programId = {}; }
             crateFilter = nullptr;
             sh.proc.unmount (f);
             sh.notify();
@@ -897,7 +902,19 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         stopB.onClick = [this] { sh.proc.stopAudition(); };
         loadB.onClick = [this]
         {
-            if (auto* s = sh.sample())
+            if (auto* pr = sh.program())
+            {
+                juce::String error;
+                if (sh.proc.loadProgram (*sh.image, *pr, error))
+                {
+                    auto* prm = sh.proc.params.getParameter ("mode");
+                    prm->setValueNotifyingHost (prm->convertTo0to1 (1.0f));
+                    sh.say ("PROGRAM " + pr->name + " -> KEYS (" + juce::String (sh.proc.programZones()) + " zones)" + (error.isNotEmpty() ? ": " + error : juce::String()));
+                }
+                else sh.say ("could not load the program: " + error);
+                sh.notify();
+            }
+            else if (auto* s = sh.sample())
             {
                 juce::String error;
                 sh.say (sh.proc.loadFromDisk (sh.pad, *sh.image, *s, error) ? s->name + " -> PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2)
@@ -907,7 +924,8 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         };
         folderB.onClick = [this]
         {
-            if (auto* s = sh.sample()) { sh.say (juce::String (sh.proc.loadFolderFromDisk (*sh.image, s->folder, 0)) + " sample(s) -> pads 1-16"); sh.notify(); }
+            if (sh.program() != nullptr) { sh.proc.clearProgram(); sh.say ("program cleared: KEYS plays the keys pad"); sh.notify(); }
+            else if (auto* s = sh.sample()) { sh.say (juce::String (sh.proc.loadFolderFromDisk (*sh.image, s->folder, 0)) + " sample(s) -> pads 1-16"); sh.notify(); }
         };
         rebuild();
     }
@@ -935,6 +953,12 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         {
             if (crateFilter != nullptr && m.image.get() != crateFilter) continue;
             if (familyFilter != "ALL" && family (*m.image) != familyFilter) continue;
+            for (int i = 0; i < (int) m.image->programs.size(); ++i)
+            {
+                const auto& pr = m.image->programs[(size_t) i];
+                if (q.isNotEmpty() && ! pr.name.containsIgnoreCase (q) && ! pr.folder.containsIgnoreCase (q) && ! juce::String ("program").containsIgnoreCase (q)) continue;
+                rows.push_back ({ m.image.get(), -1, i });
+            }
             for (int i = 0; i < (int) m.image->samples.size(); ++i)
             {
                 const auto& s = m.image->samples[(size_t) i];
@@ -950,7 +974,11 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
 
     void refreshPreview()
     {
-        loadB.setButtonText ("LOAD TO PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2));
+        const bool prog = sh.program() != nullptr;
+        loadB.setButtonText (prog ? juce::String ("LOAD PROGRAM -> KEYS") : "LOAD TO PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2));
+        folderB.setButtonText (prog ? "CLEAR PROGRAM" : "LOAD FOLDER -> PADS 1-16");
+        auditionB.setEnabled (! prog);
+        wave.emptyText = prog ? "PROGRAM: PLAY IT IN KEYS MODE" : "SELECT A SAMPLE";
         const auto* s = sh.sample();
         juce::String error;
         if (s != nullptr && sh.image->load (*s, previewAudio, error)) wave.set (&previewAudio, s->loopStart, s->loopEnd);
@@ -971,7 +999,17 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         lcdBox (g, lcd.toFloat());
         auto r = lcd.reduced (10, 6);
         auto line = [&] (const juce::String& t, juce::Colour c) { lcdText (g, t, r.removeFromTop (20), c, 19.0f); };
-        if (const auto* s = sh.sample())
+        if (const auto* pr = sh.program())
+        {
+            int lo = 127, hi = 0, vsplit = 0;
+            for (auto& z : pr->zones) { lo = juce::jmin (lo, z.loKey); hi = juce::jmax (hi, z.hiKey); vsplit += (z.loVel > 1 || z.hiVel < 127) ? 1 : 0; }
+            line ("PROGRAM " + pr->name.toUpperCase(), col::amber);
+            line (sh.imageFile (sh.image).getFileName().toUpperCase() + " - " + family (*sh.image), col::cyan);
+            line (juce::String ((int) pr->zones.size()) + " ZONES - " + noteName (lo) + " TO " + noteName (hi), col::cyan);
+            line (vsplit > 0 ? juce::String (vsplit) + " VELOCITY-SPLIT ZONES" : juce::String ("NO VELOCITY SPLITS"), col::cyan);
+            if (pr->note.isNotEmpty()) line (pr->note.toUpperCase(), col::dim);
+        }
+        else if (const auto* s = sh.sample())
         {
             line (s->name.toUpperCase(), col::amber);
             line (sh.imageFile (sh.image).getFileName().toUpperCase() + " - " + family (*sh.image), col::cyan);
@@ -1053,17 +1091,36 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
     int getNumRows() override { return (int) rows.size(); }
     void paintRowBackground (juce::Graphics& g, int row, int, int, bool selected) override
     {
-        if (row < (int) rows.size() && rows[(size_t) row].img == sh.image && rows[(size_t) row].img->samples[(size_t) rows[(size_t) row].sample].id == sh.sampleId)
+        if (row < (int) rows.size() && isCurrent (rows[(size_t) row]))
             g.fillAll (col::amber);
         else if (selected) g.fillAll (col::lcdLine);
     }
     void paintCell (juce::Graphics& g, int row, int column, int w, int h, bool) override
     {
         if (row >= (int) rows.size()) return;
-        const auto& [img, si] = rows[(size_t) row];
-        const auto& s = img->samples[(size_t) si];
-        const bool cur = img == sh.image && s.id == sh.sampleId;
+        const auto& [img, si, pi] = rows[(size_t) row];
+        const bool cur = isCurrent (rows[(size_t) row]);
         juce::String t;
+        if (pi >= 0)
+        {
+            const auto& pr = img->programs[(size_t) pi];
+            int lo = 127, hi = 0;
+            for (auto& z : pr.zones) { lo = juce::jmin (lo, z.loKey); hi = juce::jmax (hi, z.hiKey); }
+            switch (column)
+            {
+                case 1: t = "[P] " + pr.name.toUpperCase(); break;
+                case 2: t = sh.imageFile (img).getFileName().toUpperCase(); break;
+                case 3: t = pr.folder.toUpperCase(); break;
+                case 4: t = family (*img); break;
+                case 5: t = juce::String ((int) pr.zones.size()) + " ZN"; break;
+                case 7: t = noteName (lo); break;
+                case 8: t = noteName (hi); break;
+                default: t = "--"; break;
+            }
+            lcdText (g, t, { 8, 0, w - 8, h }, cur ? col::lcd : col::amber, 18.0f);
+            return;
+        }
+        const auto& s = img->samples[(size_t) si];
         switch (column)
         {
             case 1: t = s.name.toUpperCase(); break;
@@ -1081,19 +1138,29 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
     void cellClicked (int row, int, const juce::MouseEvent&) override
     {
         if (row >= (int) rows.size()) return;
-        sh.image = rows[(size_t) row].img;
-        sh.sampleId = sh.image->samples[(size_t) rows[(size_t) row].sample].id;
+        const auto& r = rows[(size_t) row];
+        sh.image = r.img;
+        sh.programId = r.program >= 0 ? r.img->programs[(size_t) r.program].id : juce::String();
+        sh.sampleId = r.program >= 0 ? juce::String() : r.img->samples[(size_t) r.sample].id;
         sh.notify();
+    }
+    bool isCurrent (const Row& r) const
+    {
+        if (r.img != sh.image) return false;
+        return r.program >= 0 ? r.img->programs[(size_t) r.program].id == sh.programId
+                              : r.img->samples[(size_t) r.sample].id == sh.sampleId;
     }
     void cellDoubleClicked (int row, int col, const juce::MouseEvent& e) override
     {
         cellClicked (row, col, e);
-        if (auto* s = sh.sample()) sh.proc.audition (*sh.image, *s);
+        if (sh.program() != nullptr) loadB.triggerClick();          // a program loads; a sample auditions
+        else if (auto* s = sh.sample()) sh.proc.audition (*sh.image, *s);
     }
     juce::var getDragSourceDescription (const juce::SparseSet<int>& sel) override
     {
         if (sel.isEmpty() || sel[0] >= (int) rows.size()) return {};
         const auto& r = rows[(size_t) sel[0]];
+        if (r.program >= 0) return {};
         return dragFor (sh, *r.img, r.img->samples[(size_t) r.sample]);
     }
 };
@@ -1872,7 +1939,8 @@ Sector9Editor::Sector9Editor (Sector9Processor& p) : AudioProcessorEditor (p), p
     if (Prefs::get().mountCratesOnOpen() && proc.mounted().empty() && ! Prefs::get().crateFolders().isEmpty())
         PrefsPage::mountCrates (shared);         // PREFS: crate folders mount when SECTOR-9 opens
     if (const int lost = proc.missingCount(); lost > 0)
-        shared.say (juce::String (lost) + " pad(s) could not find their files - LOCATE FOLDER on the loop view");
+        shared.say (juce::String (lost) + (proc.programMissing().isNotEmpty() ? " pad(s)/program" : " pad(s)")
+                    + " could not find their files - LOCATE FOLDER on the loop view");
     root->setBounds (0, 0, designW, designH);
     setResizable (true, true);
     setResizeLimits (800, 800 * designH / designW, 1920, 1920 * designH / designW);

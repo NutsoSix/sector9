@@ -305,7 +305,16 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             const int note = msg.getNoteNumber();
             if (keysMode)
             {
-                if (const auto* ps = pads[(size_t) keysPad].load())
+                if (const auto* km = keymap.load())          // a program: every zone the key and velocity fall in
+                {
+                    const int vel = msg.getVelocity();
+                    for (auto& z : km->zones)
+                        if (note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel)
+                            if (const auto* ps = pads[(size_t) z.slot].load())
+                                startNote (z.slot, note, msg.getFloatVelocity(),
+                                           std::pow (2.0, (note - (z.root >= 0 ? z.root : ps->rootNote) + z.tune) / 12.0), spec.voices);
+                }
+                else if (const auto* ps = pads[(size_t) keysPad].load())
                     startNote (keysPad, note, msg.getFloatVelocity(), std::pow (2.0, (note - ps->rootNote) / 12.0), spec.voices);
             }
             else if (note >= firstNote && note < firstNote + numPads)
@@ -594,7 +603,7 @@ void Sector9Processor::rerender (int pad)
     pads[(size_t) pad].store (fresh.get());
     std::swap (owned[(size_t) pad], fresh);
     // The old sample may still be under a fading voice: keep it until the audio thread has moved on.
-    if (fresh != nullptr) retired.push_back ({ std::move (fresh), blocksDone.load(), samplesDone.load() });
+    if (fresh != nullptr) retired.push_back ({ std::move (fresh), blocksDone.load(), samplesDone.load(), {} });
 }
 
 void Sector9Processor::collectGarbage()
@@ -609,7 +618,7 @@ void Sector9Processor::collectGarbage()
 
 void Sector9Processor::rerenderAll()
 {
-    for (int p = 0; p <= numPads; ++p) rerender (p);
+    for (int p = 0; p < slotCount; ++p) if (! sources[(size_t) p].empty() || owned[(size_t) p] != nullptr) rerender (p);
 }
 
 // ---------------------------------------------------------------- disk library (message thread)
@@ -682,6 +691,51 @@ namespace
     }
 }
 
+bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program& prog, juce::String& error)
+{
+    auto km = std::make_unique<Keymap>();
+    int slot = zoneBase;
+    for (auto& z : prog.zones)
+    {
+        if (slot >= slotCount) { error = "more than " + juce::String (maxZones) + " zones; the rest were left out"; break; }
+        const auto* s = img.find (z.sampleId);
+        if (s == nullptr) continue;
+        // Zones sharing a sample share its slot, so a sample is rendered once.
+        int at = -1;
+        for (auto& k : km->zones) if (sources[(size_t) k.slot].origin.endsWith ("|" + z.sampleId)) { at = k.slot; break; }
+        if (at < 0)
+        {
+            Source src;
+            juce::String why;
+            if (! sourceFromDisk (img, *s, src, why)) continue;
+            for (auto& m : disks) if (m.image.get() == &img) src.origin = m.file.getFullPathName() + "|" + s->id;
+            at = slot++;
+            setPad (at, std::move (src));
+        }
+        km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune });
+    }
+    for (int p = slot; p < slotCount; ++p) if (! sources[(size_t) p].empty()) setPad (p, {});
+    if (km->zones.empty()) { if (error.isEmpty()) error = "none of its samples could be read"; return false; }
+    for (auto& m : disks) if (m.image.get() == &img) programOrigin = m.file.getFullPathName() + "|" + prog.id;
+    programTitle = prog.name;
+    missingProgram.clear();
+    keymap.store (km.get());
+    if (ownedKeymap != nullptr) retired.push_back ({ nullptr, blocksDone.load(), samplesDone.load(), std::move (ownedKeymap) });
+    ownedKeymap = std::move (km);
+    return true;
+}
+
+void Sector9Processor::clearProgram()
+{
+    keymap.store (nullptr);
+    if (ownedKeymap != nullptr) retired.push_back ({ nullptr, blocksDone.load(), samplesDone.load(), std::move (ownedKeymap) });
+    for (int p = zoneBase; p < slotCount; ++p) if (! sources[(size_t) p].empty()) setPad (p, {});
+    programOrigin.clear();
+    programTitle.clear();
+    missingProgram.clear();
+}
+
+
 bool Sector9Processor::loadFromDisk (int pad, const disk::Image& img, const disk::SampleInfo& s, juce::String& error)
 {
     Source src;
@@ -728,20 +782,34 @@ int Sector9Processor::relink (const juce::File& folder)
 {
     UndoGroup group (*this, "relink " + folder.getFileName());
     int found = 0;
-    for (int p = 0; p < numPads; ++p)
+    // The origin with its file found under `folder`: the candidate whose parent folder names match the
+    // old path's the furthest up. Empty if there is none.
+    auto moved = [&] (const juce::String& origin) -> juce::String
     {
-        const auto origin = missing[(size_t) p];
-        if (origin.isEmpty()) continue;
         const auto oldFile = originFile (origin);
         auto candidates = folder.findChildFiles (juce::File::findFiles, true, oldFile.getFileName());
-        if (candidates.isEmpty()) continue;
-        // Prefer the candidate whose parent folder names match the old path's the furthest up.
+        if (candidates.isEmpty()) return {};
         std::sort (candidates.begin(), candidates.end(), [&] (const juce::File& a, const juce::File& b)
         {
             auto score = [&] (juce::File f) { int s = 0; for (auto o = oldFile; o.getParentDirectory() != o && f.getFileName().equalsIgnoreCase (o.getFileName()); o = o.getParentDirectory(), f = f.getParentDirectory()) ++s; return s; };
             return score (a) > score (b);
         });
-        const auto fresh = candidates.getFirst().getFullPathName() + origin.substring (oldFile.getFullPathName().length());
+        return candidates.getFirst().getFullPathName() + origin.substring (oldFile.getFullPathName().length());
+    };
+    if (missingProgram.isNotEmpty())
+        if (const auto fresh = moved (missingProgram); fresh.isNotEmpty())
+        {
+            juce::String error;
+            auto* img = mount (originFile (fresh), error);
+            const auto* prog = img != nullptr ? img->findProgram (fresh.fromFirstOccurrenceOf ("|", false, false)) : nullptr;
+            if (prog != nullptr && loadProgram (*img, *prog, error)) ++found;
+        }
+    for (int p = 0; p < numPads; ++p)
+    {
+        const auto origin = missing[(size_t) p];
+        if (origin.isEmpty()) continue;
+        const auto fresh = moved (origin);
+        if (fresh.isEmpty()) continue;
         const auto loop = missingLoop[(size_t) p];
         if (restorePad (p, fresh)) { ++found; applyLoopEdit (p, loop); missingLoop[(size_t) p].clear(); }
     }
@@ -799,6 +867,7 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
         state.setProperty ("loop" + juce::String (p), sources[(size_t) p].empty() && missing[(size_t) p].isNotEmpty()
                                                           ? missingLoop[(size_t) p] : sources[(size_t) p].loopEdit, nullptr);
     }
+    state.setProperty ("program", programOrigin.isNotEmpty() ? programOrigin : missingProgram, nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -817,6 +886,14 @@ void Sector9Processor::setStateInformation (const void* data, int size)
         const auto loop = state.getProperty ("loop" + juce::String (p)).toString();
         if (origin.isNotEmpty() && ! restorePad (p, origin)) { clearPad (p); missing[(size_t) p] = origin; missingLoop[(size_t) p] = loop; }
         else applyLoopEdit (p, loop);
+    }
+    clearProgram();
+    if (const auto prog = state.getProperty ("program").toString(); prog.isNotEmpty())
+    {
+        juce::String error;
+        auto* img = mount (originFile (prog), error);
+        const auto* p = img != nullptr ? img->findProgram (prog.fromFirstOccurrenceOf ("|", false, false)) : nullptr;
+        if (p == nullptr || ! loadProgram (*img, *p, error)) missingProgram = prog;
     }
     undoSteps.clear();
     applyParameterChangesNow();

@@ -26,6 +26,20 @@ struct SampleInfo
     int index = -1;           // reader-private
 };
 
+// A program / instrument / patch: samples spread over the keyboard, optionally split by velocity.
+struct Zone
+{
+    juce::String sampleId;
+    int loKey = 0, hiKey = 127, loVel = 1, hiVel = 127;   // MIDI, inclusive
+    int root = -1;            // -1: the sample's own root key
+    double tune = 0.0;        // semitones added (Akai keygroup + zone tune)
+};
+struct Program
+{
+    juce::String id, name, folder, note;
+    std::vector<Zone> zones;
+};
+
 // The image's bytes: memory-mapped when they can be read as they are, decoded into memory when
 // the container has to be unwrapped (CD .bin sectors, Giebler block maps).
 struct Bytes
@@ -48,6 +62,7 @@ public:
 
     juce::String format, label;
     std::vector<SampleInfo> samples;
+    std::vector<Program> programs;
     juce::StringArray notes;
 
     // The sample as signed 16-bit words, exactly as the Python readers export it.
@@ -56,6 +71,7 @@ public:
     // Mono or joined stereo, as floats in -1..1.
     bool load (const SampleInfo&, juce::AudioBuffer<float>& out, juce::String& error) const;
     const SampleInfo* find (const juce::String& id) const;
+    const Program* findProgram (const juce::String& id) const;
 
     Bytes bytes;               // the image itself (readers only)
 

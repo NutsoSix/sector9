@@ -14,7 +14,7 @@ int main (int argc, char** argv)
     auto* images = manifest.getDynamicObject();
     if (images == nullptr) { std::printf ("no manifest.json in %s\n", dir.getFullPathName().toRawUTF8()); return 2; }
 
-    int passed = 0, failed = 0, samplesChecked = 0;
+    int passed = 0, failed = 0, samplesChecked = 0, zonesChecked = 0;
     auto check = [&] (bool ok, const juce::String& what)
     {
         if (! ok) std::printf ("FAIL  %s\n", what.toRawUTF8());
@@ -25,6 +25,24 @@ int main (int argc, char** argv)
     {
         const auto key = prop.name.toString();
         if (key.endsWith ("#path")) continue;
+        if (key.endsWith ("#zones"))
+        {
+            // Ensoniq layer 1: zones from the key map (Python) against zones from the wavesamples (C++)
+            juce::String error;
+            auto img = disk::open (juce::File (images->getProperty (key.upToLastOccurrenceOf ("#", false, false) + "#path").toString()), error);
+            const auto* want = prop.value.getArray();
+            const auto* prog = img != nullptr && ! img->programs.empty() ? &img->programs[0] : nullptr;
+            bool same = prog != nullptr && (int) prog->zones.size() == want->size();
+            for (int i = 0; same && i < want->size(); ++i)
+            {
+                const auto& z = prog->zones[(size_t) i];
+                const auto& w = (*want)[i];
+                same = z.sampleId == w["id"].toString() && z.loKey == (int) w["lo"] && z.hiKey == (int) w["hi"];
+            }
+            check (same, key + ": layer-1 zones agree with the key map (" + juce::String (want->size()) + " zones)");
+            ++zonesChecked;
+            continue;
+        }
         const juce::File file = key.startsWith ("real/") ? juce::File (images->getProperty (key + "#path").toString())
                                                          : dir.getChildFile (key);
         juce::String error;
@@ -84,9 +102,38 @@ int main (int argc, char** argv)
         check (alt != nullptr && alt->loopType == 1 && alt->loopStart >= 0, "roland12.out: ALT LOOP tone reads as an alternate loop");
     }
 
+    // Programs: Akai keygroups with velocity zones, an Ensoniq instrument's layer 1, a Roland patch.
+    {
+        juce::String error;
+        auto akai = disk::open (dir.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = akai != nullptr ? akai->findProgram ("P:A/LIVE/KIT") : nullptr;
+        auto has = [&] (const disk::Program* p, const char* sample, int lo, int hi, int vlo, int vhi, double tune)
+        {
+            if (p != nullptr)
+                for (auto& z : p->zones)
+                    if (z.sampleId.endsWith (sample) && z.loKey == lo && z.hiKey == hi && z.loVel == vlo && z.hiVel == vhi && std::abs (z.tune - tune) < 1e-9)
+                        return true;
+            return false;
+        };
+        check (kit != nullptr && kit->zones.size() == 4
+                 && has (kit, "/AMEN 1", 36, 36, 1, 127, 0.0) && has (kit, "/STR LONG", 48, 59, 1, 127, 0.0)
+                 && has (kit, "/BELL", 60, 60, 1, 63, 2.0) && has (kit, "/AMEN 1", 60, 60, 64, 127, -10.0)
+                 && kit->note.contains ("1 zone"),
+               "akai_hd.iso: program KIT, 4 zones with keys, velocity split and tune; the zone naming a missing sample dropped and noted");
+        auto ens = disk::open (dir.getChildFile ("ensoniq.img"), error);
+        int zones = 0, programs = ens != nullptr ? (int) ens->programs.size() : 0;
+        if (ens != nullptr) for (auto& p : ens->programs) for (auto& z : p.zones) zones += ens->find (z.sampleId) != nullptr ? 1 : 0;
+        check (programs > 0 && zones > 0, "ensoniq.img: instruments read as programs (" + juce::String (programs) + ", " + juce::String (zones) + " zones)");
+        auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
+        const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;
+        check (patch != nullptr && patch->zones.size() == 2 && patch->zones[0].sampleId == "I11" && patch->zones[0].hiKey == 59
+                 && patch->zones[1].sampleId == "I13" && patch->zones[1].loKey == 60 && patch->zones[1].hiKey == 108,
+               "roland12.out: patch PIANO SPLIT maps I11 below C4 and I13 from C4");
+    }
+
     juce::String error;
     check (disk::open (dir.getChildFile ("manifest.json"), error) == nullptr && error.isNotEmpty(), "a non-disk file is refused with a reason");
 
-    std::printf ("%d passed, %d failed (%d samples compared with the Python readers)\n", passed, failed, samplesChecked);
+    std::printf ("%d passed, %d failed (%d samples and %d instruments compared with the Python readers)\n", passed, failed, samplesChecked, zonesChecked);
     return failed == 0 ? 0 : 1;
 }

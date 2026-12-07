@@ -62,6 +62,25 @@ def ensoniq_manifest(path):
     return out
 
 
+def ensoniq_layer1(b):
+    """Layer 1's zones from its key map alone (layer words 19-106 = keys A0-C8, MIDI 21-108):
+    [{id, lo, hi}]. The C++ reader takes the same zones from each wavesample's own key-range words,
+    so agreement checks one against the other."""
+    o = er._ptr(b, 45)
+    if not o or o + er.BLK_HDR + 2 * er.LAYER_WORDS > len(b): return []
+    keys = {}
+    for key in range(88):
+        w = er._hi(b, o, 19 + key)
+        if w: keys.setdefault(w, []).append(key + 21)
+    out = []
+    for w, ks in sorted(keys.items()):
+        wo = er._ptr(b, 61 + 2 * w)
+        if not wo: continue
+        copy = er._hi(b, wo, 12)
+        out.append({'id': 'WS%03d' % (copy or w), 'lo': min(ks), 'hi': max(ks)})
+    return out
+
+
 def roland7_manifest(path):
     img, out = r7.RolandImage(path), []
     for s in img.samples:
@@ -108,6 +127,24 @@ def ensoniq_instrument(name, wavesamples):
     return bytes(block(inst) + block(layer) + b''.join(parts))
 
 
+def akai_program(name, keygroups):
+    """S1000 program (akaiutil_file.h): 150-byte header, keygroup count at 42; 150-byte keygroups with key
+    range at 3-4, cents/semitones at 5-6, four 24-byte velocity zones from 34 (name, vel lo/hi, cents, semitones).
+    keygroups: [(lo, hi, semis, [(sample, vel_lo, vel_hi, zone_semis), ...])]"""
+    h = bytearray(150); h[0] = 1; h[3:15] = ta.an(name); h[42] = len(keygroups)
+    for lo, hi, semis, zones in keygroups:
+        k = bytearray(150); k[0] = 2; k[3], k[4] = lo, hi; k[6] = semis & 0xFF
+        for z in range(4):
+            o = 34 + 24 * z
+            if z < len(zones):
+                s, vlo, vhi, zs = zones[z]
+                k[o:o + 12] = ta.an(s); k[o + 12], k[o + 13] = vlo, vhi; k[o + 15] = zs & 0xFF
+            else:
+                k[o:o + 12] = ta.an('')
+        h += k
+    return bytes(h)
+
+
 def build(out, efe_dir=None):
     os.makedirs(out, exist_ok=True)
     man = {}
@@ -122,7 +159,11 @@ def build(out, efe_dir=None):
     ta.build_floppy(p, [('KICK S950', ord('s'), kick), ('PAD-C3', ord('s'), pad)])
     man['akai_floppy.img'] = akai_manifest(p)
     p = os.path.join(out, 'akai_hd.iso')
-    ta.build_hd(p, [(40, [('LIVE', 1, [('STR LONG', ord('s'), over), ('AMEN 1', ord('s'), kick), ('BELL', ord('s'), bell)]),
+    ta.build_hd(p, [(40, [('LIVE', 1, [('STR LONG', ord('s'), over), ('AMEN 1', ord('s'), kick), ('BELL', ord('s'), bell),
+                                       ('KIT', ord('p'), akai_program('KIT', [
+                                           (36, 36, 0, [('AMEN 1', 1, 127, 0)]),
+                                           (48, 59, 0, [('STR LONG', 1, 127, 0)]),
+                                           (60, 60, 2, [('BELL', 1, 63, 0), ('AMEN 1', 64, 127, -12), ('NOT HERE', 1, 127, 0)])]))]),
                           ('GONE', 0, [('PAD-C3', ord('s'), pad)])]),
                     (30, [('VOX', 3, [('CHOIR-L', ord('s') | 0x80, left), ('CHOIR-R', ord('s') | 0x80, right)])])])
     man['akai_hd.iso'] = akai_manifest(p)
@@ -152,6 +193,7 @@ def build(out, efe_dir=None):
             try: man['real/' + fn] = ensoniq_manifest(src)
             except ValueError: continue
             man['real/' + fn + '#path'] = src
+            man['real/' + fn + '#zones'] = ensoniq_layer1(open(src, 'rb').read()[512:])
 
     # Roland S-7xx: CD image and HD floppy, including an L/R pair
     cd, _ = t7.build_hd([('STR:Vln Mt1 G_4', 30000, (20000, 29990), 0, 1, 67, 0, False),
@@ -174,12 +216,15 @@ def build(out, efe_dir=None):
                            t12.tone('KICK', 1, 36, 1, 3, 1, 3 * 12288 + 10, 3 * 12288 + 9000, 3 * 12288 + 9000, 2),
                            t12.tone('ALT LOOP', 0, 48, 0, 0, 1, 0, 12000, 6000, 1)]):
         img[r12.OFF_TONES + i * 128:r12.OFF_TONES + (i + 1) * 128] = t
+    # one patch (rs12.h): name at 0xFC00, tone-to-key map 1 at +17: keys 0-59 tone 0 (I11), 60-108 tone 2 (I13)
+    img[0xFC00:0xFC00 + 12] = b'PIANO SPLIT '
+    for key in range(109): img[0xFC00 + 17 + key] = 0 if key < 60 else 2
     open(os.path.join(out, 'roland12.out'), 'wb').write(img)
     man['roland12.out'] = roland12_manifest(os.path.join(out, 'roland12.out'))
 
     json.dump(man, open(os.path.join(out, 'manifest.json'), 'w'), indent=1)
-    print(f'{len([k for k in man if not k.endswith("#path")])} images, '
-          f'{sum(len(v) for k, v in man.items() if not k.endswith("#path"))} samples -> {out}')
+    print(f'{len([k for k in man if "#" not in k])} images, '
+          f'{sum(len(v) for k, v in man.items() if "#" not in k)} samples -> {out}')
 
 
 if __name__ == '__main__':

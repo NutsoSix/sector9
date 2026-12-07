@@ -116,7 +116,7 @@ int main (int argc, char** argv)
     if (bases.empty()) { std::printf ("no fixtures in %s\n", dir.getFullPathName().toRawUTF8()); return 2; }
 
     juce::Random rng (seed);
-    long long opened = 0, samples = 0, refused = 0, slow = 0, absurd = 0;
+    long long opened = 0, samples = 0, refused = 0, slow = 0, absurd = 0, zones = 0, badZones = 0;
     double worst = 0.0;
     for (currentCase = 0; currentCase < cases; ++currentCase)
     {
@@ -135,6 +135,15 @@ int main (int argc, char** argv)
             else
             {
                 ++opened;
+                for (auto& p : img->programs)
+                    for (auto& z : p.zones)
+                    {
+                        ++zones;
+                        const bool ok = img->find (z.sampleId) != nullptr && 0 <= z.loKey && z.loKey <= z.hiKey && z.hiKey <= 127
+                                     && 1 <= z.loVel && z.loVel <= z.hiVel && z.hiVel <= 127 && z.root <= 127 && std::abs (z.tune) < 256.0;
+                        if (! ok && ++badZones <= 5) std::printf ("bad zone in case %lld (%s): %s %d-%d vel %d-%d\n", currentCase, currentBase,
+                                                                  z.sampleId.toRawUTF8(), z.loKey, z.hiKey, z.loVel, z.hiVel);
+                    }
                 int k = 0;
                 for (auto& s : img->samples)
                 {
@@ -152,7 +161,7 @@ int main (int argc, char** argv)
         if (ms > 2000.0) { ++slow; std::printf ("slow: %.0f ms in case %lld (%s)\n", ms, currentCase, currentBase); }
         if ((currentCase + 1) % 5000 == 0) std::printf ("%lld cases...\n", currentCase + 1);
     }
-    std::printf ("%lld cases from %d fixtures: %lld opened (%lld samples decoded), %lld refused, %lld slow, %lld absurd lengths; slowest %.0f ms\n",
-                 cases, (int) bases.size(), opened, samples, refused, slow, absurd, worst);
-    return slow == 0 && absurd == 0 ? 0 : 1;
+    std::printf ("%lld cases from %d fixtures: %lld opened (%lld samples decoded), %lld refused, %lld slow, %lld absurd lengths; %lld program zones, %lld bad; slowest %.0f ms\n",
+                 cases, (int) bases.size(), opened, samples, refused, slow, absurd, zones, badZones, worst);
+    return slow == 0 && absurd == 0 && badZones == 0 ? 0 : 1;
 }

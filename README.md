@@ -41,6 +41,19 @@ Verification status:
 - Roland 12-bit: layout from rs12.h (Murakami, 1992) and s550util. Point addressing and sample
   signedness are checked per tone, not proven; 720 KB floppies only; no de-emphasis.
 
+Programs (whole instruments across the keyboard), read by the plugin only:
+
+- Akai S1000/S3000 programs: header and keygroup layout from akaiutil_file.h (keygroup count, key range,
+  tune, four velocity zones each with sample name, velocity range and tune); akaiutil's own dump code walks
+  keygroups the same way. Checked only on a synthetic program. Not read: filter, loudness, pan, envelopes,
+  crossfades, playback-mode overrides. S900 programs are not read.
+- Ensoniq instruments: layer 1 only, each wavesample over its own key range (words 132-133) with its root
+  (word 80). On all 30 factory instruments these ranges equal layer 1's key map + 21, computed both ways
+  (Python from the map, C++ from the wavesamples). Other layers and velocity are not mapped: their
+  parameters are not in the sources used.
+- Roland 12-bit patches: the tone-to-key map 1 from rs12.h. s550util declares it but never uses it, so
+  the map's key numbering (index = MIDI note) is unverified. S-7xx performances/patches are not read.
+
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
 only. No code was copied from them.
 
@@ -54,9 +67,13 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   release / output, Pads or Keys mode, 16 pads. Drag a sample from the browser or library onto a
   pad, or drop a WAV on one. Drop disk images anywhere to mount them.
 - **LIBRARY page** (design/Library.dc.html): search, family filter, crates, sample table, preview
-  with audition, load to pad, load a whole folder onto pads 1-16.
+  with audition, load to pad, load a whole folder onto pads 1-16. Programs are listed as [P] rows:
+  LOAD PROGRAM -> KEYS (or double-click) plays the whole instrument in Keys mode, each zone at its own
+  root and tune, split by key and velocity; CLEAR PROGRAM gives Keys mode back to the keys pad. A program
+  plays through Out 1 with the global release; its zones have no per-pad controls. Up to 128 samples.
+  Sessions reload it from the disk image; a moved image is found by LOCATE FOLDER.
 - 16 pads on MIDI 36-51, 16 stereo outputs (Out 1 plus one per pad when the host enables it).
-  Keys mode plays one pad across the keyboard. Voice limit follows the selected machine.
+  Keys mode plays one pad across the keyboard, or a loaded program. Voice limit follows the selected machine.
 - Per pad (PAD INFO panel, all automatable): tune +/-24 st, level, pan, output (Auto = the pad's own
   output when enabled, else Out 1), choke group 1-8 (pads in a group cut each other, 5 ms fade).
 - Loops: forward, alternate (ping-pong: Ensoniq bidirectional, Roland "alt", WAV smpl type 1) and
@@ -110,5 +127,6 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
 Not yet tried in a DAW. Canvas pages not built: DAC detail, preamp
-("voiced by ear" on the canvas), layers, stretch, and the mod page's matrix, LFO and step sequencer (its
+("voiced by ear" on the canvas), the layers page's own editor (programs load and play, but zones cannot be
+edited), stretch, and the mod page's matrix, LFO and step sequencer (its
 envelope is the per-pad ENV). Also not built: MIDI learn.

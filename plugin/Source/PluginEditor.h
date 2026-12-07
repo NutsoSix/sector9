@@ -27,10 +27,12 @@ public:
         int pad = 0;
         const disk::Image* image = nullptr;
         juce::String sampleId;
+        juce::String programId;                   // a program selected in the library instead of a sample
         std::function<void()> changed;            // selection or library changed: refresh views
         std::function<void (const juce::String&)> say;   // status-line message
         std::shared_ptr<bool> alive = std::make_shared<bool> (true);   // false once the editor closes
         const disk::SampleInfo* sample() const { return image != nullptr ? image->find (sampleId) : nullptr; }
+        const disk::Program* program() const { return image != nullptr && programId.isNotEmpty() ? image->findProgram (programId) : nullptr; }
         void notify() { if (changed) changed(); }
         juce::File imageFile (const disk::Image*) const;
         const disk::Image* imageFor (const juce::String& path) const;
