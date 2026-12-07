@@ -64,13 +64,18 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   decides the keys, not the wavesample's own range words: on the real ASR-10 "BLUES DRUMS" those overlap
   by a key where the map gives it to the neighbour. Python and C++ build the same zones for all 30 EPS
   factory instruments and the 9 on the ASR-10 OS disk. Every factory layer carries velocity 0-127, so
-  velocity splits are checked only on a synthetic instrument. Not played: key-up (release) layers, glide,
-  legato, pitch tables.
+  velocity splits are checked only on a synthetic instrument. Key-up layers (word 22) sound when the key
+  is let go, at its note-on velocity, to the end of the sample (their envelopes are not read); the factory
+  TAK PIANO's patch 3 has one. Not played: glide, legato, pitch tables.
 - Roland 12-bit patches. S-550/S-330/W-30: 16 x 256 bytes (rs12.h; the field order matches the S-550
   owner's manual's MIDI chart), two tone-to-key maps over C0-C9 (the manual's key range), so map index + 12
   = MIDI note: the factory "Rok Drums 1" kit then lands on the General MIDI drum keys. Key modes from the
-  manual: Normal and Unison play map 1, V-Sw plays map 2 from the threshold velocity, V-Mix layers both;
-  X-Fade is played as a layer (no crossfade) and Unison without its detuned double. S-50: 8 x 512 bytes
+  manual: Normal plays map 1, V-Sw plays map 2 from the threshold velocity, V-Mix layers both (its ratio,
+  given only as a picture, is not applied). X-Fade sounds both, the 1st tone's level inverted: here
+  1 - v/127 against v/127 (the tones' own level curves are not read). Unison plays map 1 on two voices at
+  -3 dB each, one detuned by the patch's detune (1 cent per step: "50 is roughly half of a semi-tone");
+  no factory patch uses it, so the byte's sign convention is unconfirmed. Octave shift (-2..2, signed:
+  factory bass patches store 255 = -1) moves the patch's pitch. Patch level is not read. S-50: 8 x 512 bytes
   (s50dir.h), maps of 128 keys with index = MIDI note (factory splits span A0-C8 exactly). Keys outside an
   instrument's range carry tone 1 as filler on factory disks; they play it, as the table says. S-7xx
   performances/patches are not read.

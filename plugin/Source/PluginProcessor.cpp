@@ -163,6 +163,24 @@ void Sector9Processor::setMidiMap (const juce::String& text)
     ++midiMapVersion;
 }
 
+// A program plays through the keys pad's controls (tune, level, pan, out, ENV, FILTER). Each zone adds its
+// root, tune, pan, play mode and level; an X-Fade zone's level follows velocity. Key-up zones play to
+// their end, unlooped: the release layer's own envelope is not read.
+void Sector9Processor::startZones (const Keymap& km, int note, int vel, bool release, int voiceLimit, int keysPad)
+{
+    for (auto& z : km.zones)
+        if (z.onRelease == release && note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel)
+            if (const auto* ps = pads[(size_t) z.slot].load())
+                if (auto* v = startNote (z.slot, note, vel / 127.0f,
+                                         std::pow (2.0, (note - (z.root >= 0 ? z.root : ps->rootNote) + z.tune) / 12.0),
+                                         voiceLimit, keysPad))
+                {
+                    v->zonePan = z.pan;
+                    v->playMode = release ? 4 : z.playMode;
+                    v->zoneLevel = z.level * (z.velFade == 1 ? vel / 127.0f : z.velFade == 2 ? 1.0f - vel / 127.0f : 1.0f);
+                }
+}
+
 void Sector9Processor::handleController (const juce::MidiMessage& msg)
 {
     const int cc = msg.getControllerNumber();
@@ -333,7 +351,7 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             else if (v.attacking) { if ((v.env += attackInc) >= 1.0f) { v.env = 1.0f; v.attacking = false; } }
             else if (v.env != sustain) v.env = sustain + (v.env - sustain) * decayMul;
             if (v.fading && (v.fade -= fadeStep) <= 0.0f) { v.sample = nullptr; break; }
-            const float g = velGain * v.env * v.fade * outGain;
+            const float g = velGain * v.zoneLevel * v.env * v.fade * outGain;
             // A mono sample is computed once and sent to both sides (the two results would be identical).
             for (int c = 0; c < juce::jmin (chans, 2); ++c)
             {
@@ -405,15 +423,8 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             {
                 if (const auto* km = keymap.load())          // a program: every zone the key and velocity fall in
                 {
-                    const int vel = msg.getVelocity();
-                    for (auto& z : km->zones)
-                        if (note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel)
-                            if (const auto* ps = pads[(size_t) z.slot].load())
-                                // A program plays through the keys pad's controls (tune, level, pan, out, ENV, FILTER).
-                                if (auto* v = startNote (z.slot, note, msg.getFloatVelocity(),
-                                                         std::pow (2.0, (note - (z.root >= 0 ? z.root : ps->rootNote) + z.tune) / 12.0),
-                                                         spec.voices, keysPad))
-                                { v->zonePan = z.pan; v->playMode = z.playMode; }
+                    noteVelocity[(size_t) note] = (juce::uint8) msg.getVelocity();
+                    startZones (*km, note, msg.getVelocity(), false, spec.voices, keysPad);
                 }
                 else if (const auto* ps = pads[(size_t) keysPad].load())
                     startNote (keysPad, note, msg.getFloatVelocity(), std::pow (2.0, (note - ps->rootNote) / 12.0), spec.voices);
@@ -447,6 +458,8 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     v.attacking = false;
                     v.envMul = (float) std::exp (std::log (0.0001) / ((own > 0.0f ? own : release) * hostRate));
                 }
+            if (const auto* km = keymap.load(); km != nullptr && keysMode && km->hasRelease)   // key-up zones sound now
+                startZones (*km, msg.getNoteNumber(), juce::jmax (1, (int) noteVelocity[(size_t) msg.getNoteNumber()]), true, spec.voices, keysPad);
         }
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
             for (auto& v : voices) if (v.sample != nullptr) v.fading = true;
@@ -819,7 +832,8 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
             at = slot++;
             setPad (at, std::move (src));
         }
-        km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode });
+        km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade, z.onRelease });
+        km->hasRelease |= z.onRelease;
     }
     for (int p = slot; p < slotCount; ++p) if (! sources[(size_t) p].empty()) setPad (p, {});
     if (km->zones.empty()) { if (error.isEmpty()) error = "none of its samples could be read"; return false; }

@@ -61,7 +61,8 @@ int main (int argc, char** argv)
                 {
                     const auto& z = prog->zones[(size_t) i];
                     const auto& w = (*want)[i];
-                    same = z.sampleId.endsWith (w["id"].toString()) && z.loKey == (int) w["lo"] && z.hiKey == (int) w["hi"];
+                    same = z.sampleId.endsWith (w["id"].toString()) && z.loKey == (int) w["lo"] && z.hiKey == (int) w["hi"]
+                        && z.onRelease == (bool) w["up"];
                 }
                 check (same, key + " " + entry.name.toString() + ": patch-0 zones agree with the layer maps (" + juce::String (want->size()) + " zones)");
                 ++zonesChecked;
@@ -159,6 +160,17 @@ int main (int argc, char** argv)
                 split |= soft && hard;
             }
         check (split, "ensoniq.img: patch 0 plays layer 1 below velocity 64 and layer 2 from 64 (layer velocity ranges)");
+        // A factory instrument with a key-up layer: TAK PIANO's patch 3 adds layer 5 on key-up.
+        for (auto& prop : images->getProperties())
+            if (prop.name.toString().contains ("TAK PIANO") && prop.name.toString().endsWith ("#path"))
+            {
+                auto tak = disk::open (juce::File (prop.value.toString()), error);
+                int up3 = 0, up0 = 0;
+                if (tak != nullptr)
+                    for (auto& p : tak->programs)
+                        for (auto& z : p.zones) (p.name.endsWith ("[P3]") ? up3 : up0) += z.onRelease ? 1 : 0;
+                check (up3 > 0 && up0 == 0, "TAK PIANO: patch 3's key-up layer reads as release zones (" + juce::String (up3) + "), other patches have none");
+            }
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;
         check (patch != nullptr && patch->zones.size() == 2 && patch->zones[0].sampleId == "I11" && patch->zones[0].loKey == 12
@@ -168,6 +180,15 @@ int main (int argc, char** argv)
         check (vsw != nullptr && vsw->zones.size() == 2 && vsw->zones[0].sampleId == "I11" && vsw->zones[0].hiVel == 63
                  && vsw->zones[1].sampleId == "I13" && vsw->zones[1].loVel == 64,
                "roland12.out: V-Sw patch plays map 1 below velocity 64 and map 2 from 64");
+        const auto* xf = r12 != nullptr ? r12->findProgram ("P:3") : nullptr;
+        check (xf != nullptr && xf->zones.size() == 2 && xf->zones[0].sampleId == "I11" && xf->zones[0].velFade == 2
+                 && xf->zones[1].sampleId == "I13" && xf->zones[1].velFade == 1,
+               "roland12.out: X-Fade patch fades the 1st tone out and the 2nd in with velocity");
+        const auto* un = r12 != nullptr ? r12->findProgram ("P:4") : nullptr;
+        check (un != nullptr && un->zones.size() == 2 && un->zones[0].sampleId == "I11" && un->zones[1].sampleId == "I11"
+                 && std::abs (un->zones[0].tune + 12.0) < 1e-9 && std::abs (un->zones[1].tune - (-12.0 + 0.20)) < 1e-9
+                 && std::abs (un->zones[0].level - 0.7071f) < 1e-4f,
+               "roland12.out: Unison patch plays the 1st tone twice, one detuned 20 cents, an octave down (shift -1)");
         auto r50 = disk::open (dir.getChildFile ("roland50.out"), error);
         const auto* p50 = r50 != nullptr ? r50->findProgram ("P:1") : nullptr;
         check (r50 != nullptr && r50->format.contains ("S-50 ") && r50->programs.size() == 1 && p50 != nullptr && p50->zones.size() == 2

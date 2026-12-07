@@ -70,10 +70,12 @@ def ensoniq_patch0(b):
     26-27 = key range; layer words 19-106 = one wavesample per key, A0-C8 = MIDI 21-108): [{id, lo, hi}],
     one per run of keys, layer by layer. The C++ reader must build the same zones."""
     layers = er._hi(b, 0, 17) & er._hi(b, 0, 21)
+    up_layers = er._hi(b, 0, 17) & er._hi(b, 0, 22)              # key-up layers: sound on release
     lo_key, hi_key = er._hi(b, 0, 26), er._hi(b, 0, 27)
     out = []
-    for L in range(8):
-        if not (layers >> L) & 1: continue
+    for L16 in range(16):
+        L, up = L16 % 8, L16 >= 8
+        if not ((up_layers if up else layers) >> L) & 1: continue
         o = er._ptr(b, 45 + 2 * L)
         if not o or o + er.BLK_HDR + 2 * er.LAYER_WORDS > len(b): continue
         key = 0
@@ -87,7 +89,7 @@ def ensoniq_patch0(b):
             lo, hi = max(first, lo_key), min(last, hi_key)
             if hi < lo: continue
             copy = er._hi(b, wo, 12)
-            out.append({'id': 'WS%03d' % (copy or w), 'lo': lo, 'hi': hi})
+            out.append({'id': 'WS%03d' % (copy or w), 'lo': lo, 'hi': hi, 'up': up})
     return out
 
 
@@ -249,9 +251,12 @@ def build(out, efe_dir=None, real_dir=None):
     # S-550 patches (rs12.h; S-550 manual): 256 bytes from 0xFC00, key mode +15, threshold +16, maps at
     # +17 and +126 over C0-C9 (MIDI 12-120). Patch 1, Normal: I11 below C4, I13 from C4.
     # Patch 2, V-Sw at 64: I11 everywhere soft, I13 everywhere hard. Output level (+237) 127.
-    for pi, name, mode in ((0, b'PIANO SPLIT ', 0), (1, b'VEL SWITCH  ', 1)):
+    # Patch 3, X-Fade: I11 (soft) against I13 (hard). Patch 4, Unison: I11 twice, detune +20 (+239),
+    # octave shift -1 (+236, signed: 255).
+    for pi, name, mode in ((0, b'PIANO SPLIT ', 0), (1, b'VEL SWITCH  ', 1), (2, b'X-FADE      ', 2), (3, b'UNISON      ', 4)):
         pt = 0xFC00 + pi * 256
         img[pt:pt + 12] = name; img[pt + 15] = mode; img[pt + 16] = 64; img[pt + 237] = 127
+        if mode == 4: img[pt + 236] = 255; img[pt + 239] = 20
         for i in range(109):
             img[pt + 17 + i] = (0 if i + 12 < 60 else 2) if mode == 0 else 0
             img[pt + 126 + i] = 2

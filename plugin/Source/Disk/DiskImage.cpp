@@ -436,7 +436,9 @@ public:
     // A0-C8 (MIDI 21-108). Each run of keys on one wavesample is a zone, at the wavesample's root (word 80).
     // The map decides, not the wavesample's own key-range words (132-133): on the real ASR-10 "BLUES DRUMS"
     // they overlap by a key where the map gives it to the neighbour. Patch 0 is the program; patches 1-3,
-    // when they differ, are offered as "NAME [Pn]". Key-up layers (release sounds) are not played.
+    // when they differ, are offered as "NAME [Pn]". Layers in the patch that are also in word 22 sound on
+    // key-up (release sounds), with the key's note-on velocity; their own envelopes are not read, so they
+    // play to the end of the sample, unlooped.
     void addProgram (const std::vector<u8>& b, const juce::String& prefix, const juce::String& folder, const juce::String& inst)
     {
         if (b.size() < blkHdr + 2 * 64) return;
@@ -445,16 +447,17 @@ public:
         std::set<int> seen;
         for (int patch = 0; patch < 4; ++patch)
         {
-            const int layers = hi (b, 0, 17 + patch) & keyDown;
-            if (layers == 0 || ! seen.insert (layers).second) continue;
+            const int layers = hi (b, 0, 17 + patch) & keyDown, upLayers = hi (b, 0, 17 + patch) & keyUp;
+            if ((layers | upLayers) == 0 || ! seen.insert (layers | (upLayers << 8)).second) continue;
             Program p;
             p.id = "P:" + prefix + (patch > 0 ? "#" + juce::String (patch) : juce::String());
             p.name = inst + (patch > 0 ? " [P" + juce::String (patch) + "]" : juce::String());
             p.folder = folder.isEmpty() ? inst : folder;
-            if (hi (b, 0, 17 + patch) & keyUp) p.note = "its key-up (release) layer is not played";
-            for (int L = 0; L < 8; ++L)
+            for (int L16 = 0; L16 < 16; ++L16)
             {
-                if (((layers >> L) & 1) == 0) continue;
+                const int L = L16 % 8;
+                const bool onRelease = L16 >= 8;
+                if ((((onRelease ? upLayers : layers) >> L) & 1) == 0) continue;
                 const size_t lo8 = ptr (b, 45 + 2 * L);
                 if (lo8 == 0 || lo8 + blkHdr + 2 * (size_t) layerWords > b.size()) continue;
                 const int vlo = juce::jlimit (1, 127, hi (b, lo8, 15)), vhi = juce::jlimit (vlo, 127, hi (b, lo8, 16));
@@ -476,6 +479,7 @@ public:
                     z.loVel = vlo; z.hiVel = vhi;
                     z.root = hi (b, o, 80);
                     z.tune = transpose;
+                    z.onRelease = onRelease;
                     if (find (z.sampleId) != nullptr) p.zones.push_back (z);
                 }
             }
@@ -696,7 +700,12 @@ public:
         // On a factory drum kit (RSB-5503 "Rok Drums 1") that puts the kick on 35/36, snare 38, toms and
         // hi-hats alternating from 41: the General MIDI layout. S-50 (s50dir.h): 8 x 512 bytes; key mode
         // 19, threshold 20, maps at 40 and 168, 128 keys, index = MIDI note (factory splits span A0-C8).
-        // Key modes (manual): 0 Normal, 1 V-Sw, 2 X-Fade, 3 V-Mix, 4 Unison.
+        // Key modes (manual): 0 Normal, 1 V-Sw, 2 X-Fade, 3 V-Mix, 4 Unison. X-Fade sounds both tones, the
+        // 1st with its level curve inverted: here 1st = 1 - v/127, 2nd = v/127 (the tones' own level curves
+        // are not read). Unison sounds the 1st tone on two voices, one detuned by the patch's detune (rs12.h
+        // +239, s50dir.h +300; -64..63, "50 is roughly half of a semi-tone": 1 cent per step), here each at
+        // -3 dB. Octave shift (+236 / +297, -2..2) shifts the pitch of the whole keyboard. Signed bytes: the
+        // factory bass patches store 255 for -1. Not read: V-Mix ratio (given only as a picture), patch level.
         const size_t pa = 0xFC00;
         bool s50 = bytes[pa + 298] > 31 && bytes[pa + 237] <= 31;            // where the output level sits
         for (int k = 1; k < 16 && ! s50; k += 2)                              // or: map bytes where S-550 names are
@@ -715,9 +724,11 @@ public:
             p.name = (s50 ? "P" + juce::String (pi + 1) : "P" + juce::String (pi / 8 + 1) + juce::String (pi % 8 + 1)) + " " + pname;
             p.folder = "Patches";
             const int mode = bytes[pt + modeAt], threshold = juce::jlimit (1, 128, (int) bytes[pt + modeAt + 1]);
-            if (mode == 2) p.note = "X-Fade plays as a layer here (no velocity crossfade)";
-            if (mode == 4) p.note = "Unison plays one voice here (no detuned double)";
-            auto addMap = [&] (size_t mapAt, int loVel, int hiVel)
+            const size_t tail = pt + map1 + 2 * (size_t) keys;                // copySource, octaveShift, level, ...
+            const int octave = juce::jlimit (-2, 2, (int) (signed char) bytes[tail + 1]);
+            const int detune = juce::jlimit (-64, 63, (int) (signed char) bytes[tail + 4]);
+            if (mode == 3) p.note = "V-Mix ratio not applied: both tones at their own level";
+            auto addMap = [&] (size_t mapAt, int loVel, int hiVel, int velFade = 0, double cents = 0.0, float level = 1.0f)
             {
                 int runStart = -1, runTone = -1;
                 auto close = [&] (int endKey)
@@ -730,6 +741,8 @@ public:
                     z.sampleId = "I" + juce::String (src / 8 + 1) + juce::String (src % 8 + 1);
                     z.loKey = runStart + base; z.hiKey = endKey + base;
                     z.loVel = loVel; z.hiVel = hiVel;
+                    z.velFade = velFade; z.level = level;
+                    z.tune = 12.0 * octave + cents / 100.0;
                     if (bytes[t + 10] != 0) z.root = bytes[t + 12];
                     if (src < 32 && find (z.sampleId) != nullptr) p.zones.push_back (z);
                 };
@@ -747,10 +760,20 @@ public:
                 if (threshold > 1) addMap (map1, 1, threshold - 1);
                 if (threshold <= 127) addMap (map2, threshold, 127);
             }
+            else if (mode == 2)                            // X-Fade: soft plays the 1st tone, hard the 2nd
+            {
+                addMap (map1, 1, 127, 2);
+                addMap (map2, 1, 127, 1);
+            }
+            else if (mode == 4)                            // Unison: the 1st tone twice, one detuned
+            {
+                addMap (map1, 1, 127, 0, 0.0, 0.7071f);
+                addMap (map1, 1, 127, 0, (double) detune, 0.7071f);
+            }
             else
             {
                 addMap (map1, 1, 127);
-                if (mode == 2 || mode == 3) addMap (map2, 1, 127);
+                if (mode == 3) addMap (map2, 1, 127);
             }
             if (! p.zones.empty()) programs.push_back (std::move (p));
         }

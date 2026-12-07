@@ -838,6 +838,62 @@ int main (int argc, char** argv)
         check (p.programZones() == 0 && near (back, 1000.0), "clearing the program gives Keys mode back to the keys pad: " + juce::String (back, 1) + " Hz");
     }
 
+    // 26. Zone level and velocity fades (Roland X-Fade), Unison's detuned double, key-up zones (Ensoniq
+    //     key-up layers): STR LONG (a 1002.7 Hz sine) in hand-made programs. Velocity-to-level is off, so
+    //     only the zone's own level moves the output.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        setParam (p, "pad1vellevel", 0.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:A/LIVE/KIT") : nullptr;
+        if (kit == nullptr) check (false, "zone test: fixture KIT missing");
+        else
+        {
+            const disk::Zone base = kit->zones[1];          // STR LONG, keys 48-59
+            auto play = [&] (std::vector<disk::Zone> zs, std::vector<std::pair<int, juce::MidiMessage>> ev, int total)
+            {
+                disk::Program prog;
+                prog.id = "P:T"; prog.name = "T"; prog.zones = std::move (zs);
+                juce::String err;
+                p.loadProgram (*img, prog, err);
+                return render (p, 48000.0, total, ev);
+            };
+            auto peak = [] (const Run& r, int from, int to)
+            {
+                float m = 0.0f;
+                for (int i = from; i < to; ++i) m = juce::jmax (m, std::abs (r.sample (0, 0, i)));
+                return m;
+            };
+            auto vel = [] (int v) { return juce::MidiMessage::noteOn (1, 48, (juce::uint8) v); };
+            disk::Zone up = base; up.velFade = 1;
+            const float hard = peak (play ({ up }, { { 0, vel (127) } }, 4800), 1000, 4800);
+            const float soft = peak (play ({ up }, { { 0, vel (32) } }, 4800), 1000, 4800);
+            disk::Zone down = base; down.velFade = 2;
+            const float dHard = peak (play ({ down }, { { 0, vel (127) } }, 4800), 1000, 4800);
+            const float dSoft = peak (play ({ down }, { { 0, vel (1) } }, 4800), 1000, 4800);
+            check (hard > 0.05f && std::abs (soft / hard - 32.0f / 127.0f) < 0.02f && dHard < 1e-6f && std::abs (dSoft / hard - 126.0f / 127.0f) < 0.02f,
+                   "X-Fade: the 2nd tone's level rises with velocity (32/127 -> " + juce::String (soft / hard, 3)
+                     + "), the 1st falls to silence at 127");
+            const float single = peak (play ({ base }, { { 0, vel (127) } }, 4800), 1000, 4800);
+            disk::Zone a = base, b = base;
+            a.level = b.level = 0.7071f; b.tune += 0.20;
+            const auto uni = play ({ a, b }, { { 0, vel (127) } }, 14400);
+            float hi = 0.0f, lo = 10.0f;
+            for (int w = 1000; w + 240 <= 14400; w += 240) { const float pk = peak (uni, w, w + 240); hi = juce::jmax (hi, pk); lo = juce::jmin (lo, pk); }
+            check (hi > 1.3f * single && lo < 0.5f * single,
+                   "Unison: two voices at -3 dB, one 20 cents sharp, beat (window peaks " + juce::String (lo / single, 2) + ".." + juce::String (hi / single, 2) + " of one voice)");
+            disk::Zone rel = base; rel.onRelease = true;
+            const auto r = play ({ rel }, { { 0, vel (100) }, { 4800, juce::MidiMessage::noteOff (1, 48) } }, 9600);
+            check (peak (r, 0, 4800) < 1e-6f && peak (r, 5800, 9600) > 0.3f * single,
+                   "a key-up zone is silent while the key is held and sounds when it is let go");
+        }
+    }
+
     // 25. MIDI learn: the next CC moved maps to the parameter and moves it at once, on its own channel only;
     //     the host hears of it; one CC per parameter and one parameter per CC; the map survives a save;
     //     forget lets go; parameters that re-render samples (machine) change through the host path only.
