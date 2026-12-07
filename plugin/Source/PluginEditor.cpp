@@ -2564,21 +2564,37 @@ struct ModPage : juce::Component, private juce::Timer
 {
     using P = Sector9Processor;
     Shared& sh;
-    Panel padsP { "PAD" }, matrix { "MATRIX - SOURCE -> DESTINATION x AMOUNT" }, lfoP { "LFO" }, stepP { "STEP SEQUENCER - 1/16 NOTES, RESTARTED BY EACH HIT" };
+    Panel padsP { "PAD" }, matrix { "MATRIX - SOURCE -> DESTINATION x AMOUNT" }, lfoP { "LFO" }, stepP { "STEP SEQUENCER - 1/16 NOTES" },
+          macroP { "MACROS - HOST AUTOMATION, RIGHT-CLICK TO LEARN A CC" };
     juce::OwnedArray<juce::TextButton> padB, shapeB, syncB, stepB;
+    juce::OwnedArray<Knob> macros;
+    juce::TextButton perHitB { "PER HIT" }, freeB { "FREE RUNNING" }, barB { "ON BAR" };
     juce::OwnedArray<juce::ComboBox> srcBox, dstBox;
     juce::OwnedArray<juce::Slider> amount;
     juce::Slider rate { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     juce::TextButton clearB { "CLEAR" }, allB { "ALL" }, invertB { "INVERT" };
     int shownPad = -1;
-    static constexpr const char* sources[] = { "OFF", "LFO", "STEP SEQ", "VELOCITY", "MOD WHEEL", "RANDOM", "ENVELOPE" };
+    static constexpr const char* sources[] = { "OFF", "LFO", "STEP SEQ", "VELOCITY", "MOD WHEEL", "RANDOM", "ENVELOPE",
+                                               "MACRO 1", "MACRO 2", "MACRO 3", "MACRO 4" };
     static constexpr const char* dests[] = { "PITCH +/-12 ST", "CUTOFF +/-4 OCT", "PAN", "LEVEL +/-24 DB", "SAMPLE START" };
     static constexpr const char* shapes[] = { "SINE", "TRI", "SAW", "SQR", "S+H" };
-    static constexpr const char* syncs[] = { "FREE", "1/2", "1/4", "1/8", "1/16" };
+    static constexpr const char* syncs[] = { "HZ", "1/2", "1/4", "1/8", "1/16" };
 
     explicit ModPage (Shared& s) : sh (s)
     {
-        for (auto* c : { &padsP, &matrix, &lfoP, &stepP }) addAndMakeVisible (c);
+        for (auto* c : { &padsP, &matrix, &lfoP, &stepP, &macroP }) addAndMakeVisible (c);
+        for (int k = 1; k <= P::numMacros; ++k)
+        {
+            auto* kb = macros.add (new Knob (sh.proc.params, "macro" + juce::String (k), "MACRO " + juce::String (k), col::cyan,
+                                             [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; }));
+            macroP.addAndMakeVisible (kb);
+        }
+        perHitB.setTooltip ("Each hit starts its own LFO from the start of its cycle");
+        freeB.setTooltip ("One LFO for the pad that keeps running; when synced it follows the host's beat");
+        perHitB.onClick = [this] { mod().lfoFree = 0; refresh (true); };
+        freeB.onClick = [this] { mod().lfoFree = 1; refresh (true); };
+        barB.setTooltip ("Step 1 on the host's bar line (own clock when the host isn't playing); off: each hit starts at step 1");
+        barB.onClick = [this] { mod().stepBar = mod().stepBar.load() != 0 ? 0 : 1; refresh (true); };
         for (int p = 0; p < P::numPads; ++p)
         {
             auto* b = padB.add (new juce::TextButton (juce::String (p + 1).paddedLeft ('0', 2)));
@@ -2613,6 +2629,8 @@ struct ModPage : juce::Component, private juce::Timer
         rate.setTextValueSuffix (" HZ");
         rate.onValueChange = [this] { mod().lfoHz = (float) rate.getValue(); repaint(); };
         lfoP.addAndMakeVisible (rate);
+        lfoP.addAndMakeVisible (perHitB);
+        lfoP.addAndMakeVisible (freeB);
         for (int k = 0; k < 16; ++k)
         {
             auto* b = stepB.add (new juce::TextButton (juce::String (k + 1)));
@@ -2623,7 +2641,7 @@ struct ModPage : juce::Component, private juce::Timer
         clearB.onClick = [this] { mod().steps = 0; refresh (true); };
         allB.onClick = [this] { mod().steps = 0xFFFF; refresh (true); };
         invertB.onClick = [this] { mod().steps = ~mod().steps.load() & 0xFFFF; refresh (true); };
-        for (auto* b : { &clearB, &allB, &invertB }) stepP.addAndMakeVisible (b);
+        for (auto* b : { &clearB, &allB, &invertB, &barB }) stepP.addAndMakeVisible (b);
         startTimerHz (8);
     }
     P::PadMod& mod() { return sh.proc.padMod (sh.pad); }
@@ -2649,6 +2667,9 @@ struct ModPage : juce::Component, private juce::Timer
         }
         rate.setValue (m.lfoHz.load(), juce::dontSendNotification);
         rate.setEnabled (m.lfoSync.load() == 0);
+        perHitB.setToggleState (m.lfoFree.load() == 0, juce::dontSendNotification);
+        freeB.setToggleState (m.lfoFree.load() != 0, juce::dontSendNotification);
+        barB.setToggleState (m.stepBar.load() != 0, juce::dontSendNotification);
         for (int k = 0; k < 16; ++k) stepB[k]->setToggleState (((m.steps.load() >> k) & 1) != 0, juce::dontSendNotification);
         repaint();
     }
@@ -2657,8 +2678,13 @@ struct ModPage : juce::Component, private juce::Timer
         auto b = getLocalBounds();
         padsP.setBounds (b.removeFromTop (64)); b.removeFromTop (10);
         auto bottom = b.removeFromBottom (150); b.removeFromTop (0);
-        lfoP.setBounds (b.removeFromRight (420)); b.removeFromRight (10);
+        auto right = b.removeFromRight (420); b.removeFromRight (10);
+        macroP.setBounds (right.removeFromBottom (150)); right.removeFromBottom (10);
+        lfoP.setBounds (right);
         matrix.setBounds (b);
+        auto mc = macroP.content();
+        const int mw = mc.getWidth() / P::numMacros;
+        for (auto* kb : macros) kb->setBounds (mc.removeFromLeft (mw).reduced (4, 0));
         stepP.setBounds (bottom.withTrimmedTop (10));
         auto pr = padsP.content();
         const int pw = (pr.getWidth() - 15 * 4) / 16;
@@ -2681,10 +2707,15 @@ struct ModPage : juce::Component, private juce::Timer
         for (auto* x : syncB) { x->setBounds (sy.removeFromLeft (sw)); sy.removeFromLeft (4); }
         l.removeFromTop (6);
         rate.setBounds (l.removeFromTop (28));
+        l.removeFromTop (6);
+        auto fr = l.removeFromTop (28);
+        perHitB.setBounds (fr.removeFromLeft (fr.getWidth() / 2 - 2)); fr.removeFromLeft (4); freeB.setBounds (fr);
         auto st = stepP.content();
-        auto tools = st.removeFromRight (90);
-        const int th = juce::jmin (32, tools.getHeight() / 3);
-        for (auto* x : { &clearB, &allB, &invertB }) x->setBounds (tools.removeFromTop (th).reduced (0, 2));
+        auto tools = st.removeFromRight (180);
+        auto col1 = tools.removeFromLeft (88), col2 = tools.withTrimmedLeft (4);
+        const int th = juce::jmin (32, col1.getHeight() / 2);
+        for (auto* x : { &clearB, &allB }) x->setBounds (col1.removeFromTop (th).reduced (0, 2));
+        for (auto* x : { &invertB, &barB }) x->setBounds (col2.removeFromTop (th).reduced (0, 2));
         st.removeFromRight (10);
         const int cw = (st.getWidth() - 15 * 4) / 16;
         for (auto* x : stepB) { x->setBounds (st.removeFromLeft (cw).withSizeKeepingCentre (cw, juce::jmin (st.getHeight(), 70))); st.removeFromLeft (4); }
@@ -2708,9 +2739,9 @@ struct ModPage : juce::Component, private juce::Timer
         g.setColour (col::inkSoft);
         g.setFont (Fonts::text (10.0f));
         g.drawFittedText ("EVALUATED EVERY 32 SAMPLES PER VOICE. SAMPLE START IS READ AT THE HIT. A LOADED PROGRAM FOLLOWS THE KEYS PAD'S MATRIX. "
-                          "MOD WHEEL IS CC 1. ENVELOPE IS THE PAD'S ENV.", matrix.getBounds().reduced (12).removeFromBottom (28), juce::Justification::bottomLeft, 2);
+                          "MOD WHEEL IS CC 1. ENVELOPE IS THE PAD'S ENV. MACROS ARE HOST PARAMETERS, SHARED BY ALL PADS.", matrix.getBounds().reduced (12).removeFromBottom (28), juce::Justification::bottomLeft, 2);
         // LFO preview: two cycles of the shape
-        auto pv = lfoP.getBounds().reduced (12).withTrimmedTop (20 + 30 + 6 + 30 + 6 + 28 + 10).withTrimmedBottom (24);
+        auto pv = lfoP.getBounds().reduced (12).withTrimmedTop (20 + 30 + 6 + 30 + 6 + 28 + 6 + 28 + 10).withTrimmedBottom (24);
         lcdBox (g, pv.toFloat());
         auto& md = mod();
         juce::Path path;
@@ -2731,9 +2762,10 @@ struct ModPage : juce::Component, private juce::Timer
         const double bpm = sh.proc.hostBpm.load() > 0.0 ? sh.proc.hostBpm.load() : 120.0;
         g.setColour (col::ink);
         g.setFont (Fonts::label (10.0f));
-        g.drawText (sync == 0 ? juce::String (md.lfoHz.load(), 2) + " HZ FREE, RESTARTED BY EACH HIT"
-                              : juce::String (syncs[sync]) + " AT " + juce::String (bpm, 1) + " BPM" + (sh.proc.hostBpm.load() > 0.0 ? "" : " (NO HOST: 120)")
-                                  + " = " + juce::String (bpm / 60.0 * perBeat[sync], 2) + " HZ",
+        const juce::String when = md.lfoFree.load() != 0 ? (sync == 0 ? ", RUNNING" : ", ON THE BEAT") : ", RESTARTED BY EACH HIT";
+        g.drawText ((sync == 0 ? juce::String (md.lfoHz.load(), 2) + " HZ"
+                               : juce::String (syncs[sync]) + " AT " + juce::String (bpm, 1) + " BPM" + (sh.proc.hostBpm.load() > 0.0 ? "" : " (NO HOST: 120)")
+                                   + " = " + juce::String (bpm / 60.0 * perBeat[sync], 2) + " HZ") + when,
                     lfoP.getBounds().reduced (12).removeFromBottom (16), juce::Justification::left);
     }
 };

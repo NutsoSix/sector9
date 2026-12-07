@@ -65,6 +65,9 @@ namespace
             l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "vellevel"), 1 }, pre + "velocity to level",
                                                                 juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
         }
+        for (int m = 1; m <= Sector9Processor::numMacros; ++m)          // MOD sources; last, so earlier parameters keep their places
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "macro" + juce::String (m), 1 }, "Macro " + juce::String (m),
+                                                                juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f));
         return l;
     }
 
@@ -89,6 +92,7 @@ Sector9Processor::Sector9Processor()
     params.addParameterListener ("machine", this);
     params.addParameterListener ("drive", this);
     params.addParameterListener ("clip", this);
+    for (int m = 0; m < numMacros; ++m) macroRaw[(size_t) m] = params.getRawParameterValue ("macro" + juce::String (m + 1));
     for (int p = 0; p < numPads; ++p)
         padParams[(size_t) p] = { params.getRawParameterValue (padParam (p, "tune")), params.getRawParameterValue (padParam (p, "level")),
                                   params.getRawParameterValue (padParam (p, "pan")), params.getRawParameterValue (padParam (p, "out")),
@@ -380,25 +384,50 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
         float mPan = 0.0f, mLevel = 0.0f;
         bool cutMod = false;
         const double bpm = hostBpm.load() > 0.0 ? hostBpm.load() : 120.0;
-        auto modulate = [&] (int len)
+        auto modulate = [&] (int at, int len)                  // at: the chunk's first sample in this block
         {
             mPitch = mCut = 0.0; mPan = mLevel = 0.0f; cutMod = false;
             if (pm == nullptr) return;
             const int shape = pm->lfoShape.load(), sync = pm->lfoSync.load();
             static constexpr double perBeat[] = { 0.0, 0.5, 1.0, 2.0, 4.0 };
-            const double hz = sync > 0 && sync < 5 ? bpm / 60.0 * perBeat[sync] : (double) juce::jlimit (0.01f, 50.0f, pm->lfoHz.load());
-            const int stepIndex = (int) (v.elapsed / (hostRate * 15.0 / bpm)) % 16;
+            const double hz = lfoHz (*pm, bpm);
+            const double ppqAt = blockPpq + at * bpm / 60.0 / hostRate;    // the clock at this chunk
+            // LFO: the voice's own (restarted by the hit), or the pad's running one
+            double phase = v.lfoPhase;
+            float held = v.held;
+            if (pm->lfoFree.load() != 0)
+            {
+                if (sync > 0 && sync < 5)
+                {
+                    const double cycles = ppqAt * perBeat[sync];
+                    phase = cycles - std::floor (cycles);
+                    // S+H on the beat: the same value for the same cycle on every pass
+                    auto h = (juce::uint32) (juce::int64) std::floor (cycles) * 2654435761u ^ (juce::uint32) v.ctl * 40503u;
+                    h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+                    held = (float) (h & 0xFFFFFF) / (float) 0x7FFFFF - 1.0f;
+                }
+                else
+                {
+                    const double ph = padLfoPhase[(size_t) v.ctl] + hz * at / hostRate;
+                    phase = ph - std::floor (ph);
+                    held = padHeld[(size_t) v.ctl];
+                }
+            }
+            const int stepIndex = pm->stepBar.load() != 0
+                                    ? ((int) std::floor ((ppqAt - blockBarPpq) * 4.0) % 16 + 16) % 16
+                                    : (int) (v.elapsed / (hostRate * 15.0 / bpm)) % 16;
             for (auto& s : pm->slots)
             {
                 const int src = s.src.load(), dst = s.dst.load();
                 const float amt = s.amount.load();
                 if (src == srcOff || amt == 0.0f) continue;
-                const float x = src == srcLfo ? lfoValue (shape, v.lfoPhase, v.held)
+                const float x = src == srcLfo ? lfoValue (shape, phase, held)
                               : src == srcStep ? (float) ((pm->steps.load() >> stepIndex) & 1)
                               : src == srcVelocity ? v.gain
                               : src == srcModWheel ? modWheel.load()
                               : src == srcRandom ? v.rnd
-                              : src == srcEnvelope ? v.env : 0.0f;
+                              : src == srcEnvelope ? v.env
+                              : src >= srcMacro1 && src <= srcMacro4 ? macroRaw[(size_t) (src - srcMacro1)]->load() : 0.0f;
                 const float a = amt * x;
                 switch (dst)
                 {
@@ -452,7 +481,7 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
         for (int c0 = from; c0 < to && v.sample != nullptr; c0 += 32)
         {
         const int c1 = juce::jmin (to, c0 + 32);
-        modulate (c1 - c0);
+        modulate (c0, c1 - c0);
         setup();
         for (int i = c0; i < c1; ++i)
         {
@@ -503,6 +532,13 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
     }
 }
 
+double Sector9Processor::lfoHz (const PadMod& m, double bpm)
+{
+    static constexpr double perBeat[] = { 0.0, 0.5, 1.0, 2.0, 4.0 };
+    const int sync = m.lfoSync.load();
+    return sync > 0 && sync < 5 ? bpm / 60.0 * perBeat[sync] : (double) juce::jlimit (0.01f, 50.0f, m.lfoHz.load());
+}
+
 float Sector9Processor::lfoValue (int shape, double phase, float held)
 {
     const float p = (float) phase;
@@ -518,12 +554,14 @@ float Sector9Processor::lfoValue (int shape, double phase, float held)
 
 juce::String Sector9Processor::modText() const
 {
-    // "pad=src,dst,amt;src,dst,amt;...|shape,hz,sync|steps" for pads that differ from the default, joined by "/"
+    // "pad=src,dst,amt;src,dst,amt;...|shape,hz,sync,free|steps,bar" for pads that differ from the default, joined
+    // by "/". Session version 2 wrote "|shape,hz,sync|steps": read as restarted by each hit.
     juce::StringArray padTexts;
     for (int p = 0; p < numPads; ++p)
     {
         const auto& m = mods[(size_t) p];
-        bool used = m.steps.load() != 0 || m.lfoShape.load() != 0 || m.lfoSync.load() != 0 || m.lfoHz.load() != 2.0f;
+        bool used = m.steps.load() != 0 || m.lfoShape.load() != 0 || m.lfoSync.load() != 0 || m.lfoHz.load() != 2.0f
+                    || m.lfoFree.load() != 0 || m.stepBar.load() != 0;
         juce::StringArray slots;
         for (auto& s : m.slots)
         {
@@ -532,7 +570,8 @@ juce::String Sector9Processor::modText() const
         }
         if (used)
             padTexts.add (juce::String (p) + "=" + slots.joinIntoString (";") + "|" + juce::String (m.lfoShape.load()) + "," + juce::String (m.lfoHz.load(), 4)
-                      + "," + juce::String (m.lfoSync.load()) + "|" + juce::String (m.steps.load()));
+                      + "," + juce::String (m.lfoSync.load()) + "," + juce::String (m.lfoFree.load()) + "|" + juce::String (m.steps.load())
+                      + "," + juce::String (m.stepBar.load()));
     }
     return padTexts.joinIntoString ("/");
 }
@@ -542,7 +581,7 @@ void Sector9Processor::setModText (const juce::String& text)
     for (auto& m : mods)
     {
         for (auto& s : m.slots) { s.src = (int) srcOff; s.dst = (int) dstPitch; s.amount = 0.0f; }
-        m.lfoShape = 0; m.lfoHz = 2.0f; m.lfoSync = 0; m.steps = 0;
+        m.lfoShape = 0; m.lfoHz = 2.0f; m.lfoSync = 0; m.steps = 0; m.lfoFree = 0; m.stepBar = 0;
     }
     for (auto& entry : juce::StringArray::fromTokens (text, "/", {}))
     {
@@ -560,13 +599,16 @@ void Sector9Processor::setModText (const juce::String& text)
             m.slots[(size_t) k].amount = juce::jlimit (-1.0f, 1.0f, f[2].getFloatValue());
         }
         const auto lfo = juce::StringArray::fromTokens (parts[1], ",", {});
-        if (lfo.size() == 3)
+        if (lfo.size() >= 3)
         {
             m.lfoShape = juce::jlimit (0, 4, lfo[0].getIntValue());
             m.lfoHz = juce::jlimit (0.01f, 50.0f, lfo[1].getFloatValue());
             m.lfoSync = juce::jlimit (0, 4, lfo[2].getIntValue());
+            m.lfoFree = lfo.size() >= 4 && lfo[3].getIntValue() != 0 ? 1 : 0;
         }
-        m.steps = parts[2].getIntValue() & 0xFFFF;
+        const auto st = juce::StringArray::fromTokens (parts[2], ",", {});
+        m.steps = st[0].getIntValue() & 0xFFFF;
+        m.stepBar = st.size() >= 2 && st[1].getIntValue() != 0 ? 1 : 0;
     }
 }
 
@@ -574,9 +616,25 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 {
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
+    bool playing = false;
     if (auto* ph = getPlayHead())
         if (const auto pos = ph->getPosition())
+        {
             if (const auto bpm = pos->getBpm()) hostBpm = *bpm;
+            if (const auto ppq = pos->getPpqPosition(); ppq.hasValue() && pos->getIsPlaying())
+            {
+                playing = true;
+                blockPpq = *ppq;
+                const auto bar = pos->getPpqPositionOfLastBarStart();
+                blockBarPpq = bar.hasValue() ? *bar : std::floor (*ppq / 4.0) * 4.0;
+            }
+        }
+    if (! playing)                                               // our own clock, carrying on from the host's
+    {
+        blockPpq = ownPpq;
+        blockBarPpq = std::floor (ownPpq / 4.0) * 4.0;
+    }
+    hostPlaying = playing;
 
     const int machine = (int) params.getRawParameterValue ("machine")->load();
     if (machine != filterMachine) updateFilter (machine);
@@ -662,6 +720,14 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     int active = 0;
     for (auto& v : voices) active += v.sample != nullptr ? 1 : 0;
     activeVoiceCount = active;
+    const double tempo = hostBpm.load() > 0.0 ? hostBpm.load() : 120.0;
+    ownPpq = blockPpq + n * tempo / 60.0 / hostRate;
+    for (int p = 0; p < numPads; ++p)                           // free unsynced LFOs run on, voices or not
+    {
+        const double next = padLfoPhase[(size_t) p] + lfoHz (mods[(size_t) p], tempo) * n / hostRate;
+        if (next >= 1.0) padHeld[(size_t) p] = nextRandom();
+        padLfoPhase[(size_t) p] = next - std::floor (next);
+    }
     samplesDone += n;
     ++blocksDone;
 }
@@ -1497,6 +1563,18 @@ void Sector9Processor::setStateInformation (const void* data, int size)
     auto state = juce::ValueTree::fromXml (*xml);
     if (! state.isValid()) return;
     loadedVersion = (int) state.getProperty ("version", 1);        // nothing to convert from 1 yet: 2 only adds the number
+    // A parameter the session doesn't mention (it is newer than the session) is written in with its default
+    // value. JUCE already plays the default, but would save it back as a bare <PARAM id=.../> at the end;
+    // this way an old session saved again matches a new one, in id order as a fresh state lists them.
+    for (auto* prm : getParameters())
+        if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (prm))
+            if (! state.getChildWithProperty ("id", r->getParameterID()).isValid())
+                state.appendChild (juce::ValueTree ("PARAM", { { "id", r->getParameterID() },
+                                                               { "value", r->convertFrom0to1 (r->getDefaultValue()) } }), nullptr);
+    struct ById { static int compareElements (const juce::ValueTree& a, const juce::ValueTree& b)
+                  { return a["id"].toString().compare (b["id"].toString()); } };
+    ById order;
+    state.sort (order, nullptr, true);
     params.replaceState (state);
     const juce::ScopedValueSetter<bool> quiet (recording, false);
     for (int p = 0; p < numPads; ++p)

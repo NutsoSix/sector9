@@ -62,9 +62,10 @@ public:
     void changeProgramName (int, const juce::String&) override {}
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
-    // Sessions carry a version: 1 = saved before versions (no "version" property), 2 = now. A session from a
+    // Sessions carry a version: 1 = saved before versions (no "version" property), 2 = numbered,
+    // 3 = MACRO 1-4 parameters, free LFO and bar-locked steps in the MOD text. A session from a
     // newer version loads what this one knows and ignores the rest; loadedSessionVersion() says which it was.
-    static constexpr int sessionVersion = 2;
+    static constexpr int sessionVersion = 3;
     int loadedSessionVersion() const { return loadedVersion; }
 
     // Message thread only.
@@ -179,12 +180,16 @@ public:
     int activeVoices() const { return activeVoiceCount.load(); }
     std::atomic<int> lastTriggeredPad { -1 };
     std::atomic<double> hostBpm { 0.0 };                      // the host's tempo, 0 when it gives none
+    std::atomic<bool> hostPlaying { false };                  // the host's transport runs and gives a position
 
     // MOD page: per pad, a modulation matrix of six slots, one LFO and a 16-step sequencer
     // (design/ModMatrix.dc.html). Evaluated every 32 samples per voice. Program zones follow the keys
     // pad's matrix, as they follow its other controls. Written by the message thread, read by the audio
     // thread: every field is atomic. Saved with the session.
-    enum ModSource { srcOff, srcLfo, srcStep, srcVelocity, srcModWheel, srcRandom, srcEnvelope, numModSources };
+    // MACRO 1-4 are host parameters ("macro1".."macro4", 0..1): automatable, and MIDI-learnable like any other.
+    enum ModSource { srcOff, srcLfo, srcStep, srcVelocity, srcModWheel, srcRandom, srcEnvelope,
+                     srcMacro1, srcMacro2, srcMacro3, srcMacro4, numModSources };
+    static constexpr int numMacros = 4;
     enum ModDest { dstPitch, dstCutoff, dstPan, dstLevel, dstStart, numModDests };
     static constexpr int modSlots = 6;
     // amount -1..1 of: PITCH +/-12 semitones, CUTOFF +/-4 octaves, PAN full left / right, LEVEL +/-24 dB,
@@ -196,7 +201,9 @@ public:
         std::atomic<int> lfoShape { 0 };          // SINE, TRI, SAW, SQR, S+H
         std::atomic<float> lfoHz { 2.0f };        // when free running
         std::atomic<int> lfoSync { 0 };           // 0 free, 1 1/2, 2 1/4, 3 1/8, 4 1/16 of the host tempo (120 without one)
-        std::atomic<int> steps { 0 };             // bit k = step k on; steps are 1/16 notes, restarted by each note
+        std::atomic<int> lfoFree { 0 };           // 0: restarted by each hit; 1: one running LFO for the pad (synced: on the host's beat)
+        std::atomic<int> steps { 0 };             // bit k = step k on; steps are 1/16 notes
+        std::atomic<int> stepBar { 0 };           // 0: restarted by each hit; 1: step 1 on the host's bar line (own clock without a host)
     };
     PadMod& padMod (int pad) { return mods[(size_t) pad]; }
     juce::String modText() const;                             // saved in the state
@@ -335,6 +342,13 @@ private:
     void startZones (const Keymap&, int note, int velocity, bool release, int voiceLimit, int keysPad);
     juce::uint64 voiceAge = 0;
     double hostRate = 44100.0;
+    // Clock for free LFOs and bar-locked steps (audio thread): the host's position in quarter notes while it
+    // plays, else our own count that carries on from it. Per pad, the phase of the free unsynced LFO.
+    double blockPpq = 0.0, blockBarPpq = 0.0, ownPpq = 0.0;
+    std::array<double, numPads> padLfoPhase {};
+    std::array<float, numPads> padHeld {};
+    std::array<std::atomic<float>*, numMacros> macroRaw {};
+    static double lfoHz (const PadMod&, double bpm);
     int maxBlock = 512, filterMachine = -1;
     double fb0 = 1, fb1 = 0, fb2 = 0, fa1 = 0, fa2 = 0;
     bool filterOn = false;

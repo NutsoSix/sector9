@@ -1379,7 +1379,7 @@ int main (int argc, char** argv)
     if (argc > 1)
     {
         const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
-        const auto file = juce::File (__FILE__).getSiblingFile ("sessions").getChildFile ("session_v1.xml");
+        const auto sessions = juce::File (__FILE__).getSiblingFile ("sessions");
         auto withFixtures = [&] (juce::String text)
         {
             const auto dir = fixtures.getFullPathName() + juce::File::getSeparatorString();
@@ -1394,8 +1394,7 @@ int main (int argc, char** argv)
             x.setStateInformation (st.getData(), (int) st.getSize());
             return true;
         };
-        Sector9Processor old, now;
-        const bool read = file.existsAsFile() && load (old, withFixtures (file.loadFileAsString()));
+        Sector9Processor now;
         buildSession (now, fixtures);
         auto tree = [&] (Sector9Processor& x)                     // the saved state, without its version number
         {
@@ -1404,21 +1403,32 @@ int main (int argc, char** argv)
             return v;
         };
         const auto b = tree (now);
-        check (read && old.loadedSessionVersion() == 1 && old.missingCount() == 0 && tree (old).isEquivalentTo (b),
-               "a session saved by the previous version (v1, no number) loads to the same state, nothing missing");
+        for (int version = 1; version < Sector9Processor::sessionVersion; ++version)
+        {
+            const auto file = sessions.getChildFile ("session_v" + juce::String (version) + ".xml");
+            Sector9Processor earlier;
+            const bool read = file.existsAsFile() && load (earlier, withFixtures (file.loadFileAsString()));
+            check (read && earlier.loadedSessionVersion() == version && earlier.missingCount() == 0 && tree (earlier).isEquivalentTo (b),
+                   "a session saved by version " + juce::String (version) + " (" + file.getFileName() + ") loads to the state the same steps build now");
+        }
+        Sector9Processor old;
+        setParam (old, "macro2", 0.7f);                            // newer than the v1 session: must go back to 0
+        load (old, withFixtures (sessions.getChildFile ("session_v1.xml").loadFileAsString()));
+        check (old.params.getRawParameterValue ("macro2")->load() == 0.0f,
+               "a parameter newer than the session goes to its default, not the value the instance had");
         check (old.padSource (0).loopStart == 100 && old.padSource (2).origin.endsWith ("#1250-2500") && old.programEdited()
                    && old.zoneList().size() == now.zoneList().size() && old.ccFor ("machine").isNotEmpty()
                    && old.padMod (0).steps.load() == 0x0F0F && (int) old.params.getRawParameterValue ("machine")->load() == machineIndex ("Akai S950"),
                "v1 session: loop edit, slices, program zone edits, MIDI map, MOD and machine all came back");
         const auto saved = sessionXml (old, fixtures);
         check (saved.contains ("version=\"" + juce::String (Sector9Processor::sessionVersion) + "\""), "sessions are now saved with their version");
-        auto future = saved.replace ("version=\"2\"", "version=\"9\" somethingnew=\"x\"");
+        auto future = saved.replace ("version=\"" + juce::String (Sector9Processor::sessionVersion) + "\"", "version=\"99\" somethingnew=\"x\"");
         Sector9Processor next;
         const bool loaded = load (next, withFixtures (future));
         auto nextTree = tree (next);
         const bool kept = nextTree.getProperty ("somethingnew").toString() == "x";      // saving again doesn't lose it
         nextTree.removeProperty ("somethingnew", nullptr);
-        check (loaded && next.loadedSessionVersion() == 9 && next.missingCount() == 0 && kept && nextTree.isEquivalentTo (b),
+        check (loaded && next.loadedSessionVersion() == 99 && next.missingCount() == 0 && kept && nextTree.isEquivalentTo (b),
                "a session from a newer version loads what this version knows and keeps what it doesn't");
     }
 
@@ -1498,6 +1508,98 @@ int main (int argc, char** argv)
         });
         worker.join();
         check (ended && ! subnormal, "a resonant tail ends within its release (voices back to 0) and leaves no subnormal samples");
+    }
+
+    // 36. MACROS, free LFO, bar-locked steps. MACRO 1 -> LEVEL follows the host parameter (and a learned CC).
+    //     A square LFO -> LEVEL (+/-12 dB) at 1 Hz: restarted by each hit, two hits half a second apart start
+    //     alike; running free, they start a half cycle apart. Synced and free, it follows the host's beat, the
+    //     same at the same position on every pass. Steps on the bar: with only step 1 on, a hit on the second
+    //     1/16 of the bar is off; restarted by the hit, it is on.
+    {
+        using P = Sector9Processor;
+        struct Head : juce::AudioPlayHead
+        {
+            double ppq = 0.0, bpm = 120.0;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo i;
+                i.setBpm (bpm); i.setPpqPosition (ppq); i.setPpqPositionOfLastBarStart (std::floor (ppq / 4.0) * 4.0); i.setIsPlaying (true);
+                return i;
+            }
+        };
+        auto make = [] (P& p)
+        {
+            setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+            p.setPad (0, sine (500.0, 48000.0, 3.0, 4800, 4800 + 96 * 100 - 1));     // looped: whole cycles of 500 Hz
+        };
+        auto db = [] (const Run& r, int from, int to) { return juce::Decibels::gainToDecibels (r.buses[0].getRMSLevel (0, from, to - from), -120.0f); };
+        auto hitAt = [] (int at) { return std::pair<int, juce::MidiMessage> { at, juce::MidiMessage::noteOn (1, P::firstNote, (juce::uint8) 127) }; };
+        {
+            P p;
+            make (p);
+            auto& m = p.padMod (0);
+            m.slots[0].src = (int) P::srcMacro1; m.slots[0].dst = (int) P::dstLevel; m.slots[0].amount = -1.0f;   // macro up: -24 dB
+            setParam (p, "macro1", 0.0f);
+            const auto low = render (p, 48000.0, 9600, { hitAt (0) });
+            setParam (p, "macro1", 1.0f);
+            const auto high = render (p, 48000.0, 9600, { hitAt (0) });
+            const float drop = db (low, 2400, 9600) - db (high, 2400, 9600);
+            setParam (p, "macro1", 0.0f);
+            p.setMidiMap ("1:30=macro3");
+            m.slots[0].src = (int) P::srcMacro3;
+            const auto cc = render (p, 48000.0, 9600, { hitAt (0), { 1, juce::MidiMessage::controllerEvent (1, 30, 127) } });
+            p.flushMidiControl();
+            check (std::abs (drop - 24.0f) < 0.5f && db (low, 2400, 9600) - db (cc, 2400, 9600) > 23.5f
+                       && p.params.getRawParameterValue ("macro3")->load() == 1.0f && p.params.getParameter ("macro1")->isAutomatable(),
+                   "MACRO 1 -> LEVEL: automatable host parameter, " + juce::String (drop, 1) + " dB down at full (24); MACRO 3 follows a learned CC");
+        }
+        auto lfoHits = [&] (int free)
+        {
+            P p;
+            make (p);
+            auto& m = p.padMod (0);
+            m.slots[0].src = (int) P::srcLfo; m.slots[0].dst = (int) P::dstLevel; m.slots[0].amount = 0.5f;
+            m.lfoShape = 3; m.lfoHz = 1.0f; m.lfoFree = free;
+            const auto r = render (p, 48000.0, 48000, { hitAt (0), hitAt (24000) });
+            return db (r, 24000 + 2400, 24000 + 9600) - db (r, 2400, 9600);   // second hit against the first
+        };
+        const float again = lfoHits (0), freeRun = lfoHits (1);
+        check (std::abs (again) < 0.5f && std::abs (std::abs (freeRun) - 24.0f) < 1.0f,
+               "LFO restarted by each hit: hits alike (" + juce::String (again, 1) + " dB); running free: half a cycle apart ("
+                   + juce::String (freeRun, 1) + " dB, square +/-12)");
+        auto synced = [&] (double startPpq, int free, int stepBar, bool steps)
+        {
+            P p;
+            make (p);
+            Head head;
+            head.ppq = startPpq;
+            p.setPlayHead (&head);
+            auto& m = p.padMod (0);
+            if (steps) { m.slots[0].src = (int) P::srcStep; m.steps = 0x0001; m.stepBar = stepBar; m.slots[0].amount = 0.5f; }
+            else { m.slots[0].src = (int) P::srcLfo; m.lfoShape = 3; m.lfoSync = 2; m.lfoFree = free; m.slots[0].amount = 0.5f; }
+            m.slots[0].dst = (int) P::dstLevel;
+            const auto r = render (p, 48000.0, 4800, { hitAt (0) }, 256, [&] (int start) { head.ppq = startPpq + start * 120.0 / 60.0 / 48000.0; });
+            p.setPlayHead (nullptr);
+            return db (r, 600, 4800);
+        };
+        // 1/4 sync at 120 bpm: a cycle per beat, the square high for the first half beat
+        const float onBeat = synced (8.0, 1, 0, false), offBeat = synced (8.5, 1, 0, false), onBeatAgain = synced (8.0, 1, 0, false);
+        const float hitRestart = synced (8.5, 0, 0, false);
+        check (std::abs (onBeat - offBeat - 24.0f) < 1.0f && onBeat == onBeatAgain && std::abs (hitRestart - onBeat) < 0.5f,
+               "free synced LFO follows the host's beat: on the beat " + juce::String (onBeat - offBeat, 1)
+                   + " dB above half a beat later, the same on a second pass; restarted by the hit it ignores the position");
+        const float barStep1 = synced (4.0, 0, 1, true), barStep2 = synced (4.25, 0, 1, true), hitStep = synced (4.25, 0, 0, true);
+        check (std::abs (barStep1 - barStep2 - 12.0f) < 1.0f && std::abs (hitStep - barStep1) < 0.5f,
+               "steps locked to the bar: a hit on the bar's 2nd 1/16 plays step 2 (" + juce::String (barStep1 - barStep2, 1)
+                   + " dB below step 1); restarted by the hit it plays step 1");
+        P q;
+        auto& qm = q.padMod (3);
+        qm.lfoFree = 1; qm.stepBar = 1; qm.steps = 5;
+        q.setModText (q.modText());
+        const bool kept = q.padMod (3).lfoFree.load() == 1 && q.padMod (3).stepBar.load() == 1;
+        q.setModText ("2=1,0,0.5000;0,0,0;0,0,0;0,0,0;0,0,0;0,0,0|1,3.5000,0|3855");       // as version 2 wrote it
+        check (kept && q.padMod (2).lfoFree.load() == 0 && q.padMod (2).stepBar.load() == 0 && q.padMod (2).steps.load() == 3855 && q.padMod (2).lfoShape.load() == 1,
+               "FREE and BAR are saved in the MOD text; version 2's text reads as restarted by each hit");
     }
 
     check (renderAllocs.load() == 0, "no heap allocation or free on the audio thread in any test render: " + juce::String (renderAllocs.load()));
