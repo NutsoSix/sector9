@@ -2086,6 +2086,141 @@ struct LayersPage : juce::Component, private juce::Timer
     void mouseUp (const juce::MouseEvent&) override { drag = 0; fitView(); repaint(); }
 };
 
+// PREAMP: the input drive stage (design/Preamp.dc.html). Shape and drive are the engine's own; the curve
+// and the harmonics are computed from the same function the samples go through.
+struct PreampPage : juce::Component, private juce::Timer
+{
+    Shared& sh;
+    Panel stage { "INPUT STAGE - CLIP SHAPE" }, curveP { "TRANSFER CURVE - IN -> OUT" }, harmP { "HARMONICS ADDED - FULL-SCALE SINE" };
+    juce::OwnedArray<Learnable<juce::TextButton>> shapeB;
+    Knob drive;
+    float shownDrive = -1.0f;
+    int shownClip = -1;
+    Harmonics harm;
+    static constexpr const char* notes[] = { "tanh: rounds peaks evenly, odd harmonics, never passes full scale.",
+                                             "a hard wall at full scale: flat tops, strong odd harmonics.",
+                                             "lopsided: the negative half saturates early and lower, so even harmonics (2nd) appear; DC is blocked.",
+                                             "a gentler tanh that sags slightly as it is pushed.",
+                                             "folds back past the peak: bright, metallic when pushed." };
+
+    explicit PreampPage (Shared& s)
+        : sh (s), drive (s.proc.params, "drive", "DRIVE", col::orange, [] (double v) { return v <= 0.0 ? juce::String ("BYPASS") : "+" + juce::String (v, 1) + " DB"; })
+    {
+        for (auto* c : { &stage, &curveP, &harmP }) addAndMakeVisible (c);
+        for (auto* c : { &curveP, &harmP }) c->setInterceptsMouseClicks (false, false);
+        for (int i = 0; i < 5; ++i)
+        {
+            auto* b = shapeB.add (new Learnable<juce::TextButton> (clipNames[i]));
+            b->onClick = [this, i] { auto* p = sh.proc.params.getParameter ("clip"); p->setValueNotifyingHost (p->convertTo0to1 ((float) i)); };
+            b->learnable (sh.proc, [] { return juce::String ("clip"); });
+            stage.addAndMakeVisible (b);
+        }
+        stage.addAndMakeVisible (drive);
+        startTimerHz (10);
+    }
+    int clip() const { return (int) sh.proc.params.getRawParameterValue ("clip")->load(); }
+    float driveDb() const { return sh.proc.params.getRawParameterValue ("drive")->load(); }
+    void refresh()
+    {
+        if (clip() == shownClip && driveDb() == shownDrive) return;
+        shownClip = clip(); shownDrive = driveDb();
+        harm = preampHarmonics (shownDrive, (Clip) shownClip);
+        for (int i = 0; i < shapeB.size(); ++i) shapeB[i]->setToggleState (i == shownClip, juce::dontSendNotification);
+        repaint();
+    }
+    void timerCallback() override { if (isShowing()) refresh(); }
+    void visibilityChanged() override { if (isVisible()) refresh(); }
+    void resized() override
+    {
+        auto b = getLocalBounds();
+        stage.setBounds (b.removeFromLeft (300)); b.removeFromLeft (10);
+        harmP.setBounds (b.removeFromRight (330)); b.removeFromRight (10);
+        curveP.setBounds (b);
+        auto c = stage.content();
+        for (auto* s : shapeB) { s->setBounds (c.removeFromTop (34).reduced (0, 3)); }
+        c.removeFromTop (16);
+        drive.setBounds (c.removeFromTop (110).withSizeKeepingCentre (110, 104));
+    }
+    void paint (juce::Graphics&) override {}
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        refresh();
+        const float gain = juce::Decibels::decibelsToGain (shownDrive);
+        const auto cl = (Clip) juce::jlimit (0, 4, shownClip);
+        // shape note under the knob
+        {
+            auto c = stage.getBounds().reduced (10).withTrimmedTop (20 + 5 * 34 + 16 + 120);
+            g.setColour (col::inkSoft);
+            g.setFont (Fonts::text (11.0f));
+            g.drawFittedText (juce::String (clipNames[(int) cl]) + ": " + notes[(int) cl] + "\n\n"
+                              + (shownDrive <= 0.0f ? juce::String ("DRIVE AT 0 DB: THE PREAMP IS BYPASSED, WHATEVER THE SHAPE.")
+                                                    : juce::String ("APPLIED WHEN A SAMPLE IS RENDERED FOR THE MACHINE, BEFORE ITS CONVERTER; CHANGING IT RE-RENDERS EVERY PAD.")),
+                              c.removeFromTop (130), juce::Justification::topLeft, 8);
+            const auto tag = learnTag (sh.proc, "clip");
+            if (tag.isNotEmpty()) { g.setColour (col::amber); g.setFont (Fonts::label (10.0f)); g.drawText ("SHAPE - " + tag, c.removeFromTop (14), juce::Justification::left); }
+        }
+        // transfer curve
+        auto a = curveP.getBounds().reduced (14).withTrimmedTop (22).withTrimmedBottom (26);
+        a = a.withSizeKeepingCentre (juce::jmin (a.getWidth(), a.getHeight()), juce::jmin (a.getWidth(), a.getHeight()));
+        lcdBox (g, a.toFloat().expanded (4.0f));
+        auto px = [&] (float x) { return (float) a.getCentreX() + x * (float) a.getWidth() * 0.5f; };
+        auto py = [&] (float y) { return (float) a.getCentreY() - y * (float) a.getHeight() * 0.45f; };
+        g.setColour (col::lcdLine);
+        g.drawHorizontalLine (juce::roundToInt (py (0.0f)), (float) a.getX(), (float) a.getRight());
+        g.drawVerticalLine (juce::roundToInt (px (0.0f)), (float) a.getY(), (float) a.getBottom());
+        for (float y : { -1.0f, 1.0f }) g.drawHorizontalLine (juce::roundToInt (py (y)), (float) a.getX(), (float) a.getRight());
+        {
+            juce::Path unity;
+            unity.startNewSubPath (px (-1.0f), py (-1.0f)); unity.lineTo (px (1.0f), py (1.0f));
+            juce::Path dashed;
+            const float dash[] = { 5.0f, 5.0f };
+            juce::PathStrokeType (1.0f).createDashedStroke (dashed, unity, dash, 2);
+            g.setColour (col::dim);
+            g.fillPath (dashed);
+        }
+        juce::Path curve;
+        for (int i = 0; i <= 200; ++i)
+        {
+            const float x = -1.0f + (float) i / 100.0f;
+            const float y = shownDrive > 0.0f ? preamp (x, gain, cl) : x;
+            if (i == 0) curve.startNewSubPath (px (x), py (y)); else curve.lineTo (px (x), py (y));
+        }
+        g.setColour (col::cyan);
+        g.strokePath (curve, juce::PathStrokeType (2.0f));
+        g.setFont (Fonts::screen (17.0f));
+        g.setColour (col::dim);
+        g.drawText ("0 DBFS", a.getX() + 6, juce::roundToInt (py (1.0f)) - 18, 80, 16, juce::Justification::left);
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.0f));
+        g.drawText ("DASHED = UNITY. LINES = FULL SCALE.", curveP.getBounds().reduced (14).removeFromBottom (14), juce::Justification::left);
+
+        // harmonics
+        auto h = harmP.getBounds().reduced (14).withTrimmedTop (22);
+        auto readout = h.removeFromBottom (60);
+        lcdBox (g, h.toFloat());
+        auto bars = h.reduced (12, 10).withTrimmedBottom (18);
+        const int n = 7, w = bars.getWidth() / n;
+        for (int k = 1; k < 8; ++k)
+        {
+            const float db = harm.db[(size_t) k];
+            const float frac = juce::jlimit (0.0f, 1.0f, (db + 80.0f) / 80.0f);        // -80 .. 0 dB
+            auto col = bars.withX (bars.getX() + (k - 1) * w).withWidth (w).reduced (5, 0);
+            auto bar = col.withTop (col.getBottom() - juce::roundToInt (frac * (float) col.getHeight()));
+            g.setColour ((k + 1) % 2 == 0 ? col::cyan : col::amber);      // harmonic k + 1
+            g.fillRect (bar);
+            lcdText (g, "H" + juce::String (k + 1), col.translated (0, 18).removeFromBottom (16), col::dim, 15.0f, juce::Justification::centred);
+            if (frac > 0.0f) lcdText (g, juce::String (juce::roundToInt (db)), bar.translated (0, -18).withHeight (16), col::titleText, 14.0f, juce::Justification::centred);
+        }
+        g.setColour (col::ink);
+        g.setFont (Fonts::label (11.0f));
+        g.drawText ("THD " + juce::String (harm.thd, 1) + " %", readout.removeFromTop (20), juce::Justification::left);
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.0f));
+        g.drawFittedText ("DB AGAINST THE FUNDAMENTAL; BARS FROM -80 DB. CYAN = EVEN, AMBER = ODD.\n"
+                          "THE SHAPES ARE VOICED BY EAR, NOT MEASURED FROM ANY SAMPLER'S INPUT.", readout, juce::Justification::topLeft, 3);
+    }
+};
+
 struct PrefsPage : juce::Component, juce::ListBoxModel
 {
     Shared& sh;
@@ -2212,7 +2347,7 @@ struct Sector9Editor::Root : juce::Component
 {
     Shared& sh;
     juce::TextButton engineTab { "ENGINE" }, chopTab { "CHOP" }, printTab { "PRINT" }, outputsTab { "OUTPUTS" },
-                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" };
+                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" }, preampTab { "PREAMP" };
     EnginePage engine;
     LibraryPage library;
     ChopPage chop;
@@ -2220,18 +2355,19 @@ struct Sector9Editor::Root : juce::Component
     OutputsPage outputs;
     PrefsPage prefs;
     LayersPage layers;
-    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS (tabs shown in the canvas order)
+    PreampPage preamp;
+    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS, 7 PREAMP (tabs shown in the canvas order)
     std::vector<std::pair<juce::TextButton*, juce::Component*>> pages() 
     {
         return { { &engineTab, &engine }, { &libraryTab, &library }, { &chopTab, &chop }, { &printTab, &printPage }, { &outputsTab, &outputs }, { &prefsTab, &prefs },
-                 { &layersTab, &layers } };
+                 { &layersTab, &layers }, { &preampTab, &preamp } };
     }
     juce::String message = "DROP A DISK IMAGE ANYWHERE TO MOUNT IT";
     int lastMidi = 0;
     float midiLed = 0.0f;
     int page = 0;
 
-    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s)
+    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s), preamp (s)
     {
         int i = 0;
         for (auto [tab, pageComp] : pages())
@@ -2273,7 +2409,7 @@ struct Sector9Editor::Root : juce::Component
         g.drawText ("SECTOR-9", bar.withTrimmedLeft (12).withWidth (160), juce::Justification::centredLeft);
         g.setColour (col::titleSub);
         g.setFont (Fonts::text (11.0f).withExtraKerningFactor (0.18f));
-        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS" };
+        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS", "INPUT DRIVE PREAMP" };
         g.drawText (subtitles[page], bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
         auto led = [&] (int x, const char* label, juce::Colour c, bool on)
         {
@@ -2306,10 +2442,13 @@ struct Sector9Editor::Root : juce::Component
     void resized() override
     {
         auto bar = titleBar();
-        auto tabs = bar.withTrimmedRight (130).removeFromRight (510).reduced (0, 7);
-        for (auto [tab, w] : { std::pair { &engineTab, 70 }, { &chopTab, 58 }, { &layersTab, 66 }, { &printTab, 62 }, { &outputsTab, 76 },
-                               { &libraryTab, 76 }, { &prefsTab, 62 } })
-        { tab->setBounds (tabs.removeFromLeft (w)); tabs.removeFromLeft (4); }
+        // canvas order; each tab as wide as its name
+        const std::vector<juce::TextButton*> order { &engineTab, &preampTab, &chopTab, &layersTab, &printTab, &libraryTab, &outputsTab, &prefsTab };
+        auto width = [] (juce::TextButton* t) { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (Fonts::label (10.0f).withExtraKerningFactor (0.1f), t->getButtonText())) + 22; };
+        int total = 0;
+        for (auto* t : order) total += width (t) + 3;
+        auto tabs = bar.withTrimmedRight (130).removeFromRight (total).reduced (0, 7);
+        for (auto* t : order) { t->setBounds (tabs.removeFromLeft (width (t))); tabs.removeFromLeft (3); }
         auto body = inner().withTrimmedTop (46).withTrimmedBottom (28);
         for (auto [tab, pageComp] : pages()) pageComp->setBounds (body);
     }

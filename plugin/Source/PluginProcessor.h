@@ -99,7 +99,7 @@ public:
     // level, pan, envelope and filter are not printed: they still apply when the print is played.
     struct Print { bool ok = false; juce::String error; juce::File file; int pad = -1; };
     Print printPad (int pad, int targetPad, const juce::File& folder, double rate = 44100.0);
-    static juce::AudioBuffer<float> renderThrough (const Source&, int machine, float driveDb, double rate);
+    static juce::AudioBuffer<float> renderThrough (const Source&, int machine, float driveDb, double rate, int clip = 0);
     static juce::File defaultPrintFolder();
 
     // Undo for pad changes (loads, clears, chops, loop edits). Several pads changed by one action

@@ -71,19 +71,75 @@ float interpolate (const float* d, int n, double pos, Interp mode, int loopStart
     }
 }
 
+float preamp (float x, float g, Clip clip) noexcept
+{
+    const float u = x * g;
+    switch (clip)
+    {
+        case Clip::hard:  return juce::jlimit (-1.0f, 1.0f, u);
+        case Clip::diode: return u > 0.0f ? std::tanh (u * 1.2f) : 0.8f * std::tanh (u * 0.6f);     // asymmetric: even harmonics
+        case Clip::tape:  return std::tanh (u * 0.8f) * (1.0f - 0.05f * std::abs (u) / (1.0f + std::abs (u)));
+        case Clip::fold:  return std::sin (juce::jlimit (-3.0f, 3.0f, u) * juce::MathConstants<float>::pi / 2.4f);
+        default:          return std::tanh (u);
+    }
+}
+
+Harmonics preampHarmonics (float driveDb, Clip clip)
+{
+    // 64 cycles of a full-scale sine, 256 points each: harmonic k sits exactly on DFT bin 64 k.
+    constexpr int per = 256, cycles = 64, n = per * cycles;
+    const float g = juce::Decibels::decibelsToGain (driveDb);
+    std::vector<float> y ((size_t) n);
+    double mean = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const float x = std::sin (juce::MathConstants<float>::twoPi * (float) (i % per) / (float) per);
+        y[(size_t) i] = driveDb > 0.0f ? preamp (x, g, clip) : x;
+        mean += y[(size_t) i];
+    }
+    mean /= n;
+    Harmonics h;
+    std::array<double, 8> amp {};
+    for (int k = 1; k <= 8; ++k)
+    {
+        double re = 0.0, im = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double ph = juce::MathConstants<double>::twoPi * k * (i % per) / per;
+            re += (y[(size_t) i] - mean) * std::cos (ph);
+            im += (y[(size_t) i] - mean) * std::sin (ph);
+        }
+        amp[(size_t) k - 1] = 2.0 * std::sqrt (re * re + im * im) / n;
+    }
+    double rest = 0.0;
+    for (int k = 0; k < 8; ++k)
+    {
+        h.db[(size_t) k] = (float) juce::Decibels::gainToDecibels (amp[(size_t) k] / juce::jmax (1e-12, amp[0]), -120.0);
+        if (k > 0) rest += amp[(size_t) k] * amp[(size_t) k];
+    }
+    h.thd = (float) (100.0 * std::sqrt (rest) / juce::jmax (1e-12, amp[0]));
+    return h;
+}
+
 PadSample renderForMachine (const juce::AudioBuffer<float>& source, double sourceRate,
                             int rootNote, int loopStart, int loopEnd,
-                            const MachineSpec& m, float driveDb)
+                            const MachineSpec& m, float driveDb, Clip clip)
 {
     const int n = source.getNumSamples(), chans = juce::jlimit (1, 2, source.getNumChannels());
     juce::AudioBuffer<float> x (chans, n);
     const float g = juce::Decibels::decibelsToGain (driveDb);
     for (int c = 0; c < chans; ++c)
+    {
+        float dcIn = 0.0f, dcOut = 0.0f;                       // DIODE is lopsided: a 5 Hz DC blocker after it
+        const float r = 1.0f - juce::MathConstants<float>::twoPi * 5.0f / (float) sourceRate;
         for (int i = 0; i < n; ++i)
         {
             const float s = source.getSample (c, i);
-            x.setSample (c, i, driveDb > 0.0f ? std::tanh (s * g) : s);
+            float y = driveDb > 0.0f ? preamp (s, g, clip) : s;
+            if (driveDb > 0.0f && clip == Clip::diode) { const float o = y - dcIn + r * dcOut; dcIn = y; dcOut = o; y = o; }
+            x.setSample (c, i, y);
         }
+    }
 
     PadSample out;
     out.rootNote = rootNote;

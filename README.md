@@ -138,6 +138,13 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   filter), writes a 24-bit WAV (root and loop in its smpl chunk) to the print folder, loads it on the next
   empty pad. "+ PASS" prints the print (next generation). Measures 99 %-energy bandwidth before and after.
   Drag prints from HISTORY into the DAW. The print equals a live hit sample for sample (tested).
+- PREAMP page: the input drive's clip shape (SOFT tanh as before, HARD, DIODE, TAPE, FOLD; the canvas's
+  curves, voiced by ear, not measured from any sampler) and DRIVE, with the transfer curve and the
+  harmonics a full-scale sine gains (DFT, THD), both computed from the function the samples go through.
+  The preamp runs when a sample is rendered for the machine, before its converter; 0 dB bypasses it;
+  DIODE is lopsided, so a 5 Hz DC blocker follows it. CLIP is a host parameter and MIDI-learnable.
+  Tested: odd-only harmonics for the symmetric shapes, a 2nd for DIODE, a pad playing a flat-topped
+  sine on HARD, no DC after DIODE.
 - LAYERS page: the loaded program's zones on a key x velocity grid (zoomed to the program's keys; amber
   marks key-up layers). Drag a zone's edges to change its key or velocity range, its middle to move it;
   the side panel steps the selected zone's keys, velocities, root, tune (semitones and cents), pan and
@@ -195,6 +202,6 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 ```
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
-Not yet tried in a DAW. Canvas pages not built: DAC detail, preamp
-("voiced by ear" on the canvas), stretch, and the mod page's matrix, LFO and step sequencer (its
+Not yet tried in a DAW. Canvas pages not built: DAC detail,
+stretch, and the mod page's matrix, LFO and step sequencer (its
 envelope is the per-pad ENV). The LAYERS page edits zones but cannot add or delete them.

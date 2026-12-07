@@ -199,6 +199,17 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
         juce::PNGImageFormat().writeImageToStream (img, os);
     }
     p.learn ({});
+    // PREAMP: DIODE at +12 dB
+    {
+        auto set = [&] (const char* id, float v) { auto* q = p.params.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+        set ("drive", 12.0f); set ("clip", 2.0f);
+        e->showPage (7);
+        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream os (outDir.getChildFile ("preamp.png"));
+        os.setPosition (0); os.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, os);
+        set ("drive", 0.0f); set ("clip", 0.0f);
+    }
     std::printf ("snapshots written to %s\n", outDir.getFullPathName().toRawUTF8());
     return 0;
 }
@@ -1000,6 +1011,44 @@ int main (int argc, char** argv)
         q.flushMidiControl();
         check (q.ccFor ("output") == "CC 30 CH 1" && q.ccMode ("output") == Sector9Processor::CcMode::absolute,
                "relearning starts the new CC as ABSOLUTE");
+    }
+
+    // 29. PREAMP: the clip shapes' harmonics (odd only for the symmetric shapes, 2nd for DIODE), 0 dB
+    //     bypasses, and a pad plays what the shape makes: a hard-clipped sine is flat-topped, DIODE has no DC.
+    {
+        const auto soft = preampHarmonics (12.0f, Clip::soft), hard = preampHarmonics (12.0f, Clip::hard),
+                   diode = preampHarmonics (12.0f, Clip::diode), off = preampHarmonics (0.0f, Clip::fold);
+        check (soft.db[1] < -80.0f && soft.db[2] > -30.0f && hard.db[1] < -80.0f && hard.thd > soft.thd && diode.db[1] > -40.0f && off.thd < 0.01f,
+               "PREAMP harmonics at +12 dB: SOFT H2 " + juce::String (soft.db[1], 0) + " H3 " + juce::String (soft.db[2], 1) + " dB, THD "
+                 + juce::String (soft.thd, 1) + "%; HARD THD " + juce::String (hard.thd, 1) + "%; DIODE H2 " + juce::String (diode.db[1], 1)
+                 + " dB; 0 dB bypasses");
+        auto hit = [] (int clip)
+        {
+            Sector9Processor p;
+            auto set = [&] (const char* id, float v) { auto* q = p.params.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+            set ("machine", (float) machineIndex ("Clean 32F"));
+            set ("drive", 18.0f);
+            set ("clip", (float) clip);
+            Sector9Processor::Source s;
+            s.audio.setSize (1, 48000);
+            for (int i = 0; i < 48000; ++i) s.audio.setSample (0, i, 0.5f * std::sin (juce::MathConstants<float>::twoPi * 200.0f * (float) i / 48000.0f));
+            s.rate = 48000.0; s.root = 60; s.name = "SINE";
+            p.setPad (0, std::move (s));
+            p.applyParameterChangesNow();
+            return render (p, 48000.0, 24000, { { 0, juce::MidiMessage::noteOn (1, Sector9Processor::firstNote, (juce::uint8) 127) } });
+        };
+        auto flatTop = [] (const Run& r)      // share of samples within 1 % of the peak, in the steady part
+        {
+            float pk = 0.0f; int near = 0;
+            for (int i = 4800; i < 20000; ++i) pk = juce::jmax (pk, std::abs (r.sample (0, 0, i)));
+            for (int i = 4800; i < 20000; ++i) near += std::abs (r.sample (0, 0, i)) > 0.99f * pk ? 1 : 0;
+            return (float) near / 15200.0f;
+        };
+        auto dc = [] (const Run& r) { double m = 0, a = 0; for (int i = 4800; i < 20000; ++i) { m += r.sample (0, 0, i); a += std::abs (r.sample (0, 0, i)); } return std::abs (m) / a; };
+        const auto rs = hit (0), rh = hit (1), rd = hit (2);
+        check (flatTop (rh) > 0.3f && flatTop (rs) < flatTop (rh) && dc (rd) < 0.01,
+               "a pad plays its shape: HARD flat-tops " + juce::String (juce::roundToInt (100.0f * flatTop (rh))) + "% of a driven sine (SOFT "
+                 + juce::String (juce::roundToInt (100.0f * flatTop (rs))) + "%); DIODE's DC is blocked (" + juce::String (100.0 * dc (rd), 2) + "%)");
     }
 
     // 25. MIDI learn: the next CC moved maps to the parameter and moves it at once, on its own channel only;

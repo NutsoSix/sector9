@@ -15,6 +15,8 @@ namespace
         l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "machine", 1 }, "Machine", names, 1));
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "drive", 1 }, "Input drive",
                                                             juce::NormalisableRange<float> (0.0f, 24.0f, 0.5f), 0.0f));
+        l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "clip", 1 }, "Clip shape",
+                                                             juce::StringArray (clipNames, (int) std::size (clipNames)), 0));
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "output", 1 }, "Output",
                                                             juce::NormalisableRange<float> (-30.0f, 6.0f, 0.5f), -6.0f));
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "release", 1 }, "Release",
@@ -83,6 +85,7 @@ Sector9Processor::Sector9Processor()
     formats.registerBasicFormats();
     params.addParameterListener ("machine", this);
     params.addParameterListener ("drive", this);
+    params.addParameterListener ("clip", this);
     for (int p = 0; p < numPads; ++p)
         padParams[(size_t) p] = { params.getRawParameterValue (padParam (p, "tune")), params.getRawParameterValue (padParam (p, "level")),
                                   params.getRawParameterValue (padParam (p, "pan")), params.getRawParameterValue (padParam (p, "out")),
@@ -97,7 +100,7 @@ Sector9Processor::Sector9Processor()
         if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (prm))
         {
             learnables.push_back (r);
-            const bool listened = r->paramID == "machine" || r->paramID == "drive";   // re-renders samples
+            const bool listened = r->paramID == "machine" || r->paramID == "drive" || r->paramID == "clip";   // re-renders samples
             learnRaw.push_back (listened ? nullptr : params.getRawParameterValue (r->paramID));
         }
     ccPending.reset (new std::atomic<float>[learnables.size()]);
@@ -277,6 +280,7 @@ Sector9Processor::~Sector9Processor()
     stopTimer();
     params.removeParameterListener ("machine", this);
     params.removeParameterListener ("drive", this);
+    params.removeParameterListener ("clip", this);
     cancelPendingUpdate();
 }
 
@@ -669,7 +673,7 @@ juce::File Sector9Processor::defaultPrintFolder()
     return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("SECTOR-9").getChildFile ("Prints");
 }
 
-juce::AudioBuffer<float> Sector9Processor::renderThrough (const Source& src, int machine, float driveDb, double rate)
+juce::AudioBuffer<float> Sector9Processor::renderThrough (const Source& src, int machine, float driveDb, double rate, int clip)
 {
     // A private engine, so the print uses exactly the playback path a pad hit uses.
     Sector9Processor tmp;
@@ -677,6 +681,7 @@ juce::AudioBuffer<float> Sector9Processor::renderThrough (const Source& src, int
     auto setRaw = [&] (const char* id, float v) { auto* p = tmp.params.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
     setRaw ("machine", (float) machine);
     setRaw ("drive", driveDb);
+    setRaw ("clip", (float) clip);
     setRaw ("output", 0.0f);
     Source once = src;                         // straight through: the loop is put back on the print
     once.loopStart = once.loopEnd = -1;
@@ -708,7 +713,8 @@ Sector9Processor::Print Sector9Processor::printPad (int pad, int targetPad, cons
     const auto src = sources[(size_t) pad];
     if (src.empty()) { result.error = "pad " + juce::String (pad + 1) + " is empty"; return result; }
     const int machine = (int) params.getRawParameterValue ("machine")->load();
-    const auto audio = renderThrough (src, machine, params.getRawParameterValue ("drive")->load(), rate);
+    const auto audio = renderThrough (src, machine, params.getRawParameterValue ("drive")->load(), rate,
+                                      (int) params.getRawParameterValue ("clip")->load());
 
     // "STR LONG" -> "STR LONG P1" -> "STR LONG P2": the generation count rides on the name.
     auto stem = src.name;
@@ -779,7 +785,8 @@ void Sector9Processor::rerender (int pad)
         const int machine = (int) params.getRawParameterValue ("machine")->load();
         fresh = std::make_unique<PadSample> (renderForMachine (s.audio, s.rate, s.root, s.loopStart, s.loopEnd,
                                                                machines()[(size_t) machine],
-                                                               params.getRawParameterValue ("drive")->load()));
+                                                               params.getRawParameterValue ("drive")->load(),
+                                                               (Clip) (int) params.getRawParameterValue ("clip")->load()));
     }
     if (fresh != nullptr) { fresh->loopType = s.loopType; fresh->dwellMs = s.dwellMs; }
     pads[(size_t) pad].store (fresh.get());

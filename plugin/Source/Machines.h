@@ -36,10 +36,20 @@ struct PadSample
     int length() const noexcept { return data.getNumSamples(); }
 };
 
-// Input drive (tanh) -> anti-alias low-pass -> resample to machine rate -> quantise, no dither.
+// The input preamp: drive gain into a clip shape (design/Preamp.dc.html). The shapes are voiced by ear,
+// not measured from any hardware input. 0 dB drive bypasses the preamp whatever the shape.
+enum class Clip { soft, hard, diode, tape, fold };
+inline const char* const clipNames[] = { "SOFT", "HARD", "DIODE", "TAPE", "FOLD" };
+float preamp (float x, float gain, Clip clip) noexcept;
+// A full-scale sine through the preamp: levels of harmonics 1-8 in dB against the fundamental
+// ([0] is 0 dB) and THD in percent, measured by DFT.
+struct Harmonics { std::array<float, 8> db {}; float thd = 0.0f; };
+Harmonics preampHarmonics (float driveDb, Clip clip);
+
+// Input drive (preamp) -> anti-alias low-pass -> resample to machine rate -> quantise, no dither.
 PadSample renderForMachine (const juce::AudioBuffer<float>& source, double sourceRate,
                             int rootNote, int loopStart, int loopEnd,
-                            const MachineSpec& m, float driveDb);
+                            const MachineSpec& m, float driveDb, Clip clip = Clip::soft);
 
 // Read one channel at a fractional position. Inside a loop, points past the loop end wrap to
 // the loop start, so the interpolator never reads across the seam into audio that isn't played.
