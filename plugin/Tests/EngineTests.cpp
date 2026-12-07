@@ -143,12 +143,13 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
         p.setPad (8, std::move (br));
     }
     outDir.createDirectory();
-    for (int page : { 0, 1, 2 })
+    const char* names[] = { "engine.png", "library.png", "chop.png", "print.png", "outputs.png", "prefs.png" };
+    for (int page : { 0, 1, 2, 3, 4, 5 })
     {
         if (page == 2) { st.pad = 8; st.notify(); }
         e->showPage (page);
         auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
-        juce::FileOutputStream os (outDir.getChildFile (page == 0 ? "engine.png" : page == 1 ? "library.png" : "chop.png"));
+        juce::FileOutputStream os (outDir.getChildFile (names[page]));
         os.setPosition (0); os.truncate();
         juce::PNGImageFormat().writeImageToStream (img, os);
     }
@@ -503,6 +504,90 @@ int main (int argc, char** argv)
                  && s.loopStart == 100 && s.loopEnd == 5000 && s.loopType == 1,
                "session restores a slice from the original file, with its edited ping-pong loop");
         wavFile.deleteFile();
+    }
+
+    // 18. Envelope: linear attack, decay to sustain, per-pad release.
+    {
+        auto pp = [] (Sector9Processor& p, const char* what, float v) { setParam (p, Sector9Processor::padParam (0, what).toRawUTF8(), v); };
+        auto level = [] (const Run& r, double at) { return peak (r, 0, 0, (int) (at * 44100) - 100, (int) (at * 44100) + 100); };
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        p.setPad (0, sine (441.0, 44100.0, 2.0, 2000, 2999));
+        auto r = render (p, 44100.0, 44100, { { 0, on (36) } });
+        const float full = level (r, 0.5);
+        pp (p, "attack", 0.1f);
+        r = render (p, 44100.0, 44100, { { 0, on (36) } });
+        const float half = level (r, 0.05) / full, after = level (r, 0.3) / full;
+        check (std::abs (half - 0.5f) < 0.04f && std::abs (after - 1.0f) < 0.01f,
+               "attack 100 ms: half level at 50 ms (" + juce::String (half, 3) + "), full after (" + juce::String (after, 3) + ")");
+        pp (p, "attack", 0.0f); pp (p, "decay", 0.2f); pp (p, "sustain", 0.25f);
+        r = render (p, 44100.0, 66150, { { 0, on (36) } });
+        const float sus = level (r, 1.0) / full, early = level (r, 0.05) / full;
+        // -80 dB over the decay time: a quarter of the way in, 0.25 + 0.75 x 10^-1 = 0.325
+        check (std::abs (sus - 0.25f) < 0.01f && std::abs (early - 0.325f) < 0.02f,
+               "decay 200 ms to sustain 25 %: " + juce::String (early, 3) + " at 50 ms, " + juce::String (sus, 3) + " at 1 s");
+        pp (p, "decay", 0.5f); pp (p, "sustain", 1.0f);
+        double t[2] {};
+        for (int k = 0; k < 2; ++k)
+        {
+            pp (p, "release", k == 0 ? 0.0f : 1.0f);                    // 0 = the global knob (0.15 s)
+            r = render (p, 44100.0, 2 * 44100, { { 0, on (36) }, { 8820, off (36) } });
+            int quiet = 8820;
+            for (int i = 8820; i < 2 * 44100; ++i) if (std::abs (r.sample (0, 0, i)) > 0.0005f) quiet = i;
+            t[k] = (quiet - 8820) / 44100.0;
+        }
+        check (std::abs (t[1] / t[0] - 1.0 / 0.15) < 0.3, "pad release 1 s overrides the global 0.15 s: " + juce::String (t[0], 3) + " s -> " + juce::String (t[1], 3) + " s");
+    }
+
+    // 19. Filter: 12 dB/oct low-pass, resonance peak, velocity to cutoff and to level.
+    {
+        auto gainAt = [] (double freq, float cutoff, float reso, float velCut, float velLevel, float velocity)
+        {
+            Sector9Processor p;
+            setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+            p.setPad (0, sine (freq, 44100.0, 1.0));
+            auto ref = render (p, 44100.0, 30000, { { 0, juce::MidiMessage::noteOn (1, 36, 1.0f) } });
+            setParam (p, Sector9Processor::padParam (0, "cutoff").toRawUTF8(), cutoff);
+            setParam (p, Sector9Processor::padParam (0, "reso").toRawUTF8(), reso);
+            setParam (p, Sector9Processor::padParam (0, "velcut").toRawUTF8(), velCut);
+            setParam (p, Sector9Processor::padParam (0, "vellevel").toRawUTF8(), velLevel);
+            auto r = render (p, 44100.0, 30000, { { 0, juce::MidiMessage::noteOn (1, 36, velocity) } });
+            return peak (r, 0, 0, 10000, 30000) / peak (ref, 0, 0, 10000, 30000);
+        };
+        const float pass = gainAt (250.0, 1000.0f, 0.0f, 0.0f, 1.0f, 1.0f), stop = gainAt (4000.0, 1000.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+        check (pass > 0.97f && stop < 0.075f && stop > 0.05f, "low-pass at 1 kHz: 250 Hz x" + juce::String (pass, 3) + ", 4 kHz x" + juce::String (stop, 3) + " (~ -24 dB)");
+        const float peakGain = gainAt (1000.0, 1000.0f, 1.0f, 0.0f, 1.0f, 1.0f);
+        check (peakGain > 8.0f, "full resonance peaks at the cutoff: x" + juce::String (peakGain, 2));
+        const float hard = gainAt (1000.0, 2000.0f, 0.0f, 1.0f, 0.0f, 1.0f), soft = gainAt (1000.0, 2000.0f, 0.0f, 1.0f, 0.0f, 0.5f);
+        check (hard > 0.9f && soft < 0.35f, "velocity closes the filter: x" + juce::String (hard, 3) + " hard, x" + juce::String (soft, 3) + " at half velocity");
+        const float flat = gainAt (441.0, 20000.0f, 0.0f, 0.0f, 0.0f, 0.5f);
+        check (std::abs (flat - 1.0f) < 0.01f, "velocity to level 0: half velocity plays at full level (x" + juce::String (flat, 3) + ")");
+    }
+
+    // 20. PRINT: the pad played once through the machine, written to a WAV, loaded on another pad.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Akai S950"));
+        p.setPad (0, sine (441.0, 44100.0, 0.5, 2025, 3024));
+        auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9_prints");
+        folder.deleteRecursively();
+        const auto pr = p.printPad (0, 3, folder, 48000.0);
+        const auto& s = p.padSource (3);
+        std::unique_ptr<juce::AudioFormatReader> rd (juce::WavAudioFormat().createReaderFor (pr.file.createInputStream().release(), true));
+        check (pr.ok && rd != nullptr && rd->sampleRate == 48000.0 && rd->bitsPerSample == 24 && std::abs ((int) rd->lengthInSamples - 24000) <= 3,
+               "print writes a 24-bit 48 kHz WAV of the 0.5 s pad: " + pr.file.getFileName());
+        check (s.loopStart == 2204 && std::abs (s.loopEnd - 3292) <= 1 && s.name == "sine P1" && ! p.padSource (0).empty(),
+               "print keeps the loop (scaled to 48 kHz: " + juce::String (s.loopStart) + "-" + juce::String (s.loopEnd) + "), source pad untouched");
+        // The print is what the S950 plays: compare with a live hit at 48 kHz, Out 1 at 0 dB.
+        setParam (p, "output", 0.0f);
+        auto r = render (p, 48000.0, 20000, { { 0, on (36) } });
+        double worst = 0;
+        for (int i = 0; i < 3200; ++i) worst = std::max (worst, (double) std::abs (r.sample (0, 0, i) - s.audio.getSample (0, i)));
+        check (worst < 1.0e-5, "printed audio equals a live S950 hit up to the loop end, sample for sample (max diff " + juce::String (worst, 8) + ")");
+        const auto pr2 = p.printPad (3, 4, folder, 48000.0);
+        check (pr2.ok && p.padSource (4).name == "sine P2", "printing a print is generation 2");
+        check (p.undo() && p.padSource (4).empty(), "a print is one undo step");
+        folder.deleteRecursively();
     }
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);

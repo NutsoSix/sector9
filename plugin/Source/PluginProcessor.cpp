@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <juce_audio_formats/juce_audio_formats.h>
+#include "Prefs.h"
 #include <algorithm>
 #include <cmath>
 
@@ -38,6 +40,25 @@ namespace
                                                                 juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f));
             l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { Sector9Processor::padParam (p, "out"), 1 }, pre + "output", outs, 0));
             l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { Sector9Processor::padParam (p, "choke"), 1 }, pre + "choke group", chokes, 0));
+            // Envelope and filter. The defaults (instant attack, full sustain, release from the global
+            // knob, filter open, full velocity to level) are how a pad played before these existed.
+            auto secs = [] (float lo, float hi) { return juce::NormalisableRange<float> (lo, hi, 0.0f, 0.3f); };
+            auto sAttr = juce::AudioParameterFloatAttributes().withLabel ("s");
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "attack"), 1 }, pre + "attack", secs (0.0f, 4.0f), 0.0f, sAttr));
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "decay"), 1 }, pre + "decay", secs (0.005f, 8.0f), 0.5f, sAttr));
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "sustain"), 1 }, pre + "sustain",
+                                                                juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "release"), 1 }, pre + "release (0 = global)",
+                                                                secs (0.0f, 8.0f), 0.0f, sAttr));
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "cutoff"), 1 }, pre + "filter cutoff",
+                                                                juce::NormalisableRange<float> (20.0f, 20000.0f, 0.0f, 0.25f), 20000.0f,
+                                                                juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "reso"), 1 }, pre + "filter resonance",
+                                                                juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "velcut"), 1 }, pre + "velocity to cutoff",
+                                                                juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.0f));
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "vellevel"), 1 }, pre + "velocity to level",
+                                                                juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f));
         }
         return l;
     }
@@ -65,7 +86,13 @@ Sector9Processor::Sector9Processor()
     for (int p = 0; p < numPads; ++p)
         padParams[(size_t) p] = { params.getRawParameterValue (padParam (p, "tune")), params.getRawParameterValue (padParam (p, "level")),
                                   params.getRawParameterValue (padParam (p, "pan")), params.getRawParameterValue (padParam (p, "out")),
-                                  params.getRawParameterValue (padParam (p, "choke")) };
+                                  params.getRawParameterValue (padParam (p, "choke")),
+                                  params.getRawParameterValue (padParam (p, "attack")), params.getRawParameterValue (padParam (p, "decay")),
+                                  params.getRawParameterValue (padParam (p, "sustain")), params.getRawParameterValue (padParam (p, "release")),
+                                  params.getRawParameterValue (padParam (p, "cutoff")), params.getRawParameterValue (padParam (p, "reso")),
+                                  params.getRawParameterValue (padParam (p, "velcut")), params.getRawParameterValue (padParam (p, "vellevel")) };
+    if (const int m = Prefs::get().startMachine(); m >= 0 && m < (int) machines().size())   // PREFS: machine for new instances
+        if (auto* prm = params.getParameter ("machine")) prm->setValueNotifyingHost (prm->convertTo0to1 ((float) m));
     startTimer (250);
 }
 
@@ -134,6 +161,7 @@ void Sector9Processor::startNote (int pad, int note, float velocity, double pitc
     slot->note = note;
     slot->gain = velocity;
     slot->step = ps->rate / hostRate * pitchRatio;
+    if (pad < numPads && padParams[(size_t) pad].attack->load() > 0.0005f) { slot->env = 0.0f; slot->attacking = true; }
     slot->age = ++voiceAge;
     slot->filtered = filterOn;
     if (pad < numPads) { lastTriggeredPad = pad; ++padHits[(size_t) pad]; }
@@ -155,8 +183,10 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
         if (v.sample == nullptr) continue;
         const auto& ps = *v.sample;
         auto out = getBusBuffer (buffer, false, padBus (v.pad));
-        float gl = 1.0f, gr = 1.0f;
+        float gl = 1.0f, gr = 1.0f, velGain = v.gain, sustain = 1.0f, attackInc = 1.0f, decayMul = 0.0f;
         double step = v.step;
+        bool padFilter = false;
+        double sa1 = 0, sa2 = 0, sa3 = 0, sk = 0;
         if (v.pad < numPads)
         {
             const auto& pp = padParams[(size_t) v.pad];
@@ -164,6 +194,20 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             gl = level * juce::jmin (1.0f, 1.0f - pan);     // balance law: centre leaves both sides at full level
             gr = level * juce::jmin (1.0f, 1.0f + pan);
             step *= std::exp2 (pp.tune->load() / 12.0);
+            velGain = 1.0f - pp.velLevel->load() * (1.0f - v.gain);
+            // Envelope: linear attack, then exponential decay to the sustain level (-80 dB in `decay`).
+            sustain = pp.sustain->load();
+            attackInc = (float) (1.0 / (juce::jmax (0.0005f, pp.attack->load()) * hostRate));
+            decayMul = (float) std::exp (std::log (0.0001) / (pp.decay->load() * hostRate));
+            // 12 dB/oct resonant low-pass (TPT state variable). Velocity can close it by up to 4 octaves.
+            const double cutoff = pp.cutoff->load() * std::exp2 (pp.velCut->load() * (v.gain - 1.0) * 4.0);
+            if (cutoff < 19900.0 || pp.reso->load() > 0.0f)
+            {
+                padFilter = true;
+                const double g = std::tan (juce::MathConstants<double>::pi * juce::jmin (cutoff, 0.45 * hostRate) / hostRate);
+                sk = 1.0 / (0.7071 * std::pow (14.0, (double) pp.reso->load()));      // Q 0.71 .. 10
+                sa1 = 1.0 / (1.0 + g * (g + sk)); sa2 = g * sa1; sa3 = g * sa2;
+            }
         }
         const int n = ps.length(), chans = ps.data.getNumChannels();
         // "Loop until release" stops looping at note-off and plays on to the end.
@@ -187,9 +231,11 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             }
             if (timed && looped && v.pos >= ls) v.loopedFor += 1.0;
             if (! looped && v.pos >= n - 1.0) { v.sample = nullptr; break; }
-            if (v.releasing && (v.env *= v.envMul) < 0.0001f) { v.sample = nullptr; break; }
+            if (v.releasing) { if ((v.env *= v.envMul) < 0.0001f) { v.sample = nullptr; break; } }
+            else if (v.attacking) { if ((v.env += attackInc) >= 1.0f) { v.env = 1.0f; v.attacking = false; } }
+            else if (v.env != sustain) v.env = sustain + (v.env - sustain) * decayMul;
             if (v.fading && (v.fade -= fadeStep) <= 0.0f) { v.sample = nullptr; break; }
-            const float g = v.gain * v.env * v.fade * outGain;
+            const float g = velGain * v.env * v.fade * outGain;
             for (int c = 0; c < 2; ++c)
             {
                 const auto* d = ps.data.getReadPointer (juce::jmin (c, chans - 1));
@@ -201,6 +247,13 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
                     auto* z = v.z[c];
                     const double y = fb0 * s + fb1 * z[0] + fb2 * z[1] - fa1 * z[2] - fa2 * z[3];
                     z[1] = z[0]; z[0] = s; z[3] = z[2]; z[2] = y; s = y;
+                }
+                if (padFilter)
+                {
+                    auto* f = v.svf[c];
+                    const double v3 = s - f[1], v1 = sa1 * f[0] + sa2 * v3, v2 = f[1] + sa2 * f[0] + sa3 * v3;
+                    f[0] = 2.0 * v1 - f[0]; f[1] = 2.0 * v2 - f[1];
+                    s = v2;
                 }
                 out.addSample (c, i, (float) s * g * (c == 0 ? gl : gr));
             }
@@ -268,12 +321,13 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         {
             // In Pads mode one-shots play to the end, like drum pads on the hardware, and looped
             // samples release. In Keys mode every note releases, like a keyboard sampler's envelope.
-            const float mul = (float) std::exp (std::log (0.0001) / (release * hostRate));
             for (auto& v : voices)
                 if (v.sample != nullptr && v.note == msg.getNoteNumber() && ! v.releasing && (keysMode || v.sample->looped()))
                 {
+                    const float own = v.pad < numPads ? padParams[(size_t) v.pad].release->load() : 0.0f;
                     v.releasing = true;
-                    v.envMul = mul;
+                    v.attacking = false;
+                    v.envMul = (float) std::exp (std::log (0.0001) / ((own > 0.0f ? own : release) * hostRate));
                 }
         }
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
@@ -414,6 +468,104 @@ void Sector9Processor::setLoop (int pad, int start, int end, int type)
                                   : juce::String ("none");
     UndoGroup group (*this, "loop on pad " + juce::String (pad + 1));
     setPad (pad, std::move (s));
+}
+
+juce::File Sector9Processor::defaultPrintFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("SECTOR-9").getChildFile ("Prints");
+}
+
+juce::AudioBuffer<float> Sector9Processor::renderThrough (const Source& src, int machine, float driveDb, double rate)
+{
+    // A private engine, so the print uses exactly the playback path a pad hit uses.
+    Sector9Processor tmp;
+    tmp.recording = false;
+    auto setRaw = [&] (const char* id, float v) { auto* p = tmp.params.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+    setRaw ("machine", (float) machine);
+    setRaw ("drive", driveDb);
+    setRaw ("output", 0.0f);
+    Source once = src;                         // straight through: the loop is put back on the print
+    once.loopStart = once.loopEnd = -1;
+    once.loopType = 0;
+    tmp.setPad (0, std::move (once));
+    tmp.applyParameterChangesNow();
+    const int block = 512;
+    tmp.setPlayConfigDetails (0, tmp.getTotalNumOutputChannels(), rate, block);
+    tmp.prepareToPlay (rate, block);
+    const int total = (int) std::ceil (src.audio.getNumSamples() / src.rate * rate) + 2;
+    const int chans = src.audio.getNumChannels() > 1 ? 2 : 1;
+    juce::AudioBuffer<float> out (chans, total), buf (tmp.getTotalNumOutputChannels(), block);
+    out.clear();
+    for (int start = 0; start < total; start += block)
+    {
+        const int n = juce::jmin (block, total - start);
+        juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), buf.getNumChannels(), n);
+        juce::MidiBuffer midi;
+        if (start == 0) midi.addEvent (juce::MidiMessage::noteOn (1, firstNote, 1.0f), 0);
+        tmp.processBlock (view, midi);
+        for (int c = 0; c < chans; ++c) out.copyFrom (c, start, view, c, 0, n);
+    }
+    return out;
+}
+
+Sector9Processor::Print Sector9Processor::printPad (int pad, int targetPad, const juce::File& folder, double rate)
+{
+    Print result;
+    const auto src = sources[(size_t) pad];
+    if (src.empty()) { result.error = "pad " + juce::String (pad + 1) + " is empty"; return result; }
+    const int machine = (int) params.getRawParameterValue ("machine")->load();
+    const auto audio = renderThrough (src, machine, params.getRawParameterValue ("drive")->load(), rate);
+
+    // "STR LONG" -> "STR LONG P1" -> "STR LONG P2": the generation count rides on the name.
+    auto stem = src.name;
+    int generation = 1;
+    const auto last = stem.fromLastOccurrenceOf (" P", false, false);
+    if (stem.contains (" P") && last.isNotEmpty() && last.containsOnly ("0123456789"))
+    {
+        generation = last.getIntValue() + 1;
+        stem = stem.upToLastOccurrenceOf (" P", false, false);
+    }
+    const auto name = stem + " P" + juce::String (generation);
+    const auto machineName = juce::String (machines()[(size_t) machine].name).removeCharacters (" ").toUpperCase();
+    if (! folder.createDirectory()) { result.error = "cannot create " + folder.getFullPathName(); return result; }
+    result.file = folder.getNonexistentChildFile (juce::File::createLegalFileName (name + " " + machineName), ".wav", false);
+
+    const double ratio = rate / src.rate;
+    juce::StringPairArray md;
+    md.set ("MidiUnityNote", juce::String (src.root));
+    if (src.loopStart >= 0)
+    {
+        md.set ("NumSampleLoops", "1");
+        md.set ("Loop0Start", juce::String (juce::roundToInt (src.loopStart * ratio)));
+        md.set ("Loop0End", juce::String (juce::jmin (audio.getNumSamples() - 1, juce::roundToInt ((src.loopEnd + 1) * ratio) - 1)));
+        md.set ("Loop0Type", src.loopType == 1 ? "1" : "0");
+    }
+    {
+        juce::WavAudioFormat wav;
+        auto os = std::unique_ptr<juce::OutputStream> (result.file.createOutputStream().release());
+        JUCE_BEGIN_IGNORE_DEPRECATION_WARNINGS
+        std::unique_ptr<juce::AudioFormatWriter> w (os != nullptr ? wav.createWriterFor (os.get(), rate, (unsigned) audio.getNumChannels(), 24, md, 0) : nullptr);
+        JUCE_END_IGNORE_DEPRECATION_WARNINGS
+        if (w == nullptr) { result.error = "cannot write " + result.file.getFullPathName(); return result; }
+        os.release();                          // the writer owns the stream now
+        w->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    }
+    UndoGroup group (*this, "print " + name);
+    if (! loadPad (targetPad, result.file)) { result.error = "the print could not be read back"; return result; }
+    auto& s = sources[(size_t) targetPad];
+    s.name = name;
+    if (src.loopStart >= 0 && (src.loopType == 2 || src.loopType == 3))   // types a WAV loop can't carry
+    {
+        auto copy = s;
+        copy.loopType = src.loopType;
+        copy.dwellMs = src.dwellMs;
+        copy.loopEdit = juce::String (copy.loopStart) + "," + juce::String (copy.loopEnd) + "," + juce::String (copy.loopType);
+        setPad (targetPad, std::move (copy));
+    }
+    else rerender (targetPad);
+    result.ok = true;
+    result.pad = targetPad;
+    return result;
 }
 
 void Sector9Processor::auditionSource (Source src)

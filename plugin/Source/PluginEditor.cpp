@@ -1,5 +1,7 @@
 #include "PluginEditor.h"
 #include "Chop.h"
+#include "Prefs.h"
+#include <juce_dsp/juce_dsp.h>
 #include <set>
 
 using namespace ui;
@@ -627,22 +629,30 @@ struct PadGrid : Panel
 struct PadInfo : Panel
 {
     Shared& sh;
-    int bound = -1;
-    Knob tune, level, pan;
+    int bound = -1, boundPage = -1, page = 0;      // page: 0 MIX, 1 ENV, 2 FILTER
+    Knob k0, k1, k2, k3;
+    juce::TextButton mixB { "MIX" }, envB { "ENV" }, fltB { "FILTER" };
     juce::ComboBox out, choke;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> outAtt, chokeAtt;
     juce::TextButton folderB { "LOAD FOLDER -> 16 PADS" }, clearAllB { "CLEAR ALL PADS" };
 
+    static juce::String secs (double v) { return v < 0.0005 ? juce::String ("0 MS") : v < 1.0 ? juce::String (juce::roundToInt (v * 1000)) + " MS" : juce::String (v, 2) + " S"; }
+    static juce::String pct (double v) { return juce::String (juce::roundToInt (v * 100)) + " %"; }
+
     explicit PadInfo (Shared& s)
         : Panel ("PAD INFO"), sh (s),
-          tune (s.proc.params, Sector9Processor::padParam (0, "tune"), "TUNE", col::amber,
-                [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, std::abs (v - std::round (v)) < 0.005 ? 0 : 2) + " ST"; }),
-          level (s.proc.params, Sector9Processor::padParam (0, "level"), "LEVEL", col::cyan,
-                 [] (double v) { return v <= -47.95 ? juce::String ("-INF") : juce::String (v, 1) + " DB"; }),
-          pan (s.proc.params, Sector9Processor::padParam (0, "pan"), "PAN", col::cyan,
-               [] (double v) { const int p = juce::roundToInt (v * 100); return p == 0 ? juce::String ("C") : (p < 0 ? "L" : "R") + juce::String (std::abs (p)); })
+          k0 (s.proc.params, Sector9Processor::padParam (0, "tune"), "", col::amber, {}),
+          k1 (s.proc.params, Sector9Processor::padParam (0, "level"), "", col::cyan, {}),
+          k2 (s.proc.params, Sector9Processor::padParam (0, "pan"), "", col::cyan, {}),
+          k3 (s.proc.params, Sector9Processor::padParam (0, "release"), "", col::cyan, {})
     {
-        for (auto* k : { &tune, &level, &pan }) addAndMakeVisible (k);
+        for (auto* k : { &k0, &k1, &k2, &k3 }) addAndMakeVisible (k);
+        int i = 0;
+        for (auto* b : { &mixB, &envB, &fltB })
+        {
+            b->onClick = [this, i] { page = i; follow(); resized(); };
+            addAndMakeVisible (b); ++i;
+        }
         out.addItem ("OUT AUTO", 1);
         for (int o = 1; o <= Sector9Processor::numPads; ++o) out.addItem ("OUT " + juce::String (o), o + 1);
         choke.addItem ("NO CHOKE", 1);
@@ -668,51 +678,85 @@ struct PadInfo : Panel
         };
         follow();
     }
-    void follow()            // attach the controls to the selected pad's parameters
+    void follow()            // attach the controls to the selected pad's parameters, for the shown page
     {
-        if (bound == sh.pad) return;
-        bound = sh.pad;
+        if (bound == sh.pad && boundPage == page) return;
+        bound = sh.pad; boundPage = page;
         auto& ps = sh.proc.params;
-        tune.bind (ps, Sector9Processor::padParam (bound, "tune"));
-        level.bind (ps, Sector9Processor::padParam (bound, "level"));
-        pan.bind (ps, Sector9Processor::padParam (bound, "pan"));
-        outAtt.reset(); chokeAtt.reset();
-        outAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (ps, Sector9Processor::padParam (bound, "out"), out);
-        chokeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (ps, Sector9Processor::padParam (bound, "choke"), choke);
+        auto set = [&] (Knob& k, const char* id, const char* label, juce::Colour c, std::function<juce::String (double)> f)
+        {
+            k.name = label; k.format = std::move (f);
+            k.slider.setColour (juce::Slider::thumbColourId, c);
+            k.bind (ps, Sector9Processor::padParam (bound, id));
+        };
+        if (page == 0)
+        {
+            set (k0, "tune", "TUNE", col::amber, [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, std::abs (v - std::round (v)) < 0.005 ? 0 : 2) + " ST"; });
+            set (k1, "level", "LEVEL", col::cyan, [] (double v) { return v <= -47.95 ? juce::String ("-INF") : juce::String (v, 1) + " DB"; });
+            set (k2, "pan", "PAN", col::cyan, [] (double v) { const int p = juce::roundToInt (v * 100); return p == 0 ? juce::String ("C") : (p < 0 ? "L" : "R") + juce::String (std::abs (p)); });
+            outAtt.reset(); chokeAtt.reset();
+            outAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (ps, Sector9Processor::padParam (bound, "out"), out);
+            chokeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (ps, Sector9Processor::padParam (bound, "choke"), choke);
+        }
+        else if (page == 1)
+        {
+            set (k0, "attack", "ATTACK", col::amber, secs);
+            set (k1, "decay", "DECAY", col::cyan, secs);
+            set (k2, "sustain", "SUSTAIN", col::cyan, pct);
+            set (k3, "release", "RELEASE", col::cyan, [] (double v) { return v < 0.0005 ? juce::String ("GLOBAL") : secs (v); });
+        }
+        else
+        {
+            set (k0, "cutoff", "CUTOFF", col::amber, [] (double v) { return v >= 19900 ? juce::String ("OPEN") : v >= 1000 ? juce::String (v / 1000, 1) + " KHZ" : juce::String (juce::roundToInt (v)) + " HZ"; });
+            set (k1, "reso", "RESO", col::cyan, pct);
+            set (k2, "velcut", "VEL>CUT", col::cyan, pct);
+            set (k3, "vellevel", "VEL>LEVEL", col::cyan, pct);
+        }
+        mixB.setToggleState (page == 0, juce::dontSendNotification);
+        envB.setToggleState (page == 1, juce::dontSendNotification);
+        fltB.setToggleState (page == 2, juce::dontSendNotification);
+        k3.setVisible (page != 0);
+        out.setVisible (page == 0);
+        choke.setVisible (page == 0);
         repaint();
     }
     juce::Rectangle<int> screenArea() const { return content().removeFromTop (64); }
     void paint (juce::Graphics& g) override
     {
+        title = "PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2);
         Panel::paint (g);
-        aside = "PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2);
         auto r = screenArea();
         lcdBox (g, r.toFloat());
         r = r.reduced (10, 4);
         const auto& src = sh.proc.padSource (sh.pad);
         auto line = [&] (const juce::String& s, juce::Colour c) { lcdText (g, s, r.removeFromTop (19), c, 18.0f); };
         if (src.empty()) { line ("EMPTY", col::dim); return; }
-        static const char* loopNames[] = { "LOOP", "ALT LOOP", "LOOP+REL" };
         line (src.name.toUpperCase(), col::amber);
         line (khz (src.rate) + (src.audio.getNumChannels() > 1 ? " ST" : " MONO") + "  ROOT " + noteName (src.root)
-                + (src.loopStart >= 0 ? juce::String ("  ") + loopNames[juce::jlimit (0, 2, src.loopType)] : juce::String ("  ONE-SHOT")), col::cyan);
+                + (src.loopStart >= 0 ? juce::String ("  ") + loopTypeName (src.loopType) : juce::String ("  ONE-SHOT")), col::cyan);
         line (src.origin.contains ("|") ? "FROM " + juce::File (src.origin.upToFirstOccurrenceOf ("|", false, false)).getFileName().toUpperCase()
-                                        : juce::String ("FROM WAV FILE"), col::dim);
+                                        : src.origin.isEmpty() ? juce::String ("NOT SAVED WITH THE SESSION")
+                                                               : "FROM " + juce::File (src.origin.upToFirstOccurrenceOf ("#", false, false)).getFileName().toUpperCase(), col::dim);
     }
     void resized() override
     {
+        auto tabs = getLocalBounds().reduced (8, 4).removeFromTop (18);
+        for (auto* b : { &fltB, &envB, &mixB }) { b->setBounds (tabs.removeFromRight (b == &fltB ? 54 : 40)); tabs.removeFromRight (3); }
         auto r = content();
         r.removeFromTop (68);
         auto b = r.removeFromBottom (34);
         clearAllB.setBounds (b.removeFromRight (110)); b.removeFromRight (6);
         folderB.setBounds (b);
         r.removeFromBottom (6);
-        auto combos = r.removeFromBottom (24);
-        out.setBounds (combos.removeFromLeft (combos.getWidth() / 2 - 3)); combos.removeFromLeft (6);
-        choke.setBounds (combos);
-        const int w = r.getWidth() / 3;
-        for (auto* k : { &tune, &level, &pan })
-            k->setBounds (r.removeFromLeft (w).withSizeKeepingCentre (juce::jmin (w, 96), 104));
+        if (page == 0)
+        {
+            auto combos = r.removeFromBottom (24);
+            out.setBounds (combos.removeFromLeft (combos.getWidth() / 2 - 3)); combos.removeFromLeft (6);
+            choke.setBounds (combos);
+        }
+        const int n = page == 0 ? 3 : 4, w = r.getWidth() / n;
+        for (auto* k : { &k0, &k1, &k2, &k3 })
+            if (k->isVisible()) k->setBounds (r.removeFromLeft (w).withSizeKeepingCentre (juce::jmin (w, 96), 104));
     }
 };
 
@@ -1244,41 +1288,463 @@ struct ChopPage : juce::Component
     }
 };
 
+// ================================================================ PRINT page (design/Print.dc.html)
+// Resample a pad through the selected machine into a new pad and a WAV file; print again for the next
+// generation. Measured: the bandwidth holding 99 % of the energy, before and after.
+
+double bandwidth99 (const juce::AudioBuffer<float>& a, double rate)
+{
+    constexpr int order = 12, size = 1 << order;
+    if (a.getNumSamples() == 0) return 0.0;
+    juce::dsp::FFT fft (order);
+    std::vector<float> buf (2 * size);
+    std::vector<double> energy (size / 2 + 1, 0.0);
+    const int hop = size / 2, n = a.getNumSamples();
+    int frames = 0;
+    for (int start = 0; start == 0 || (start + size <= n && frames < 200); start += hop, ++frames)
+    {
+        std::fill (buf.begin(), buf.end(), 0.0f);
+        for (int i = 0; i < size && start + i < n; ++i)
+        {
+            float s = 0; for (int c = 0; c < a.getNumChannels(); ++c) s += a.getSample (c, start + i);
+            buf[(size_t) i] = s * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * i / (size - 1)));
+        }
+        fft.performFrequencyOnlyForwardTransform (buf.data());
+        for (int k = 0; k <= size / 2; ++k) energy[(size_t) k] += (double) buf[(size_t) k] * buf[(size_t) k];
+    }
+    double total = 0; for (double e : energy) total += e;
+    if (total <= 0.0) return 0.0;
+    double run = 0;
+    for (int k = 0; k <= size / 2; ++k) if ((run += energy[(size_t) k]) >= 0.99 * total) return k * rate / size;
+    return rate / 2;
+}
+
+struct PrintPage : juce::Component, juce::ListBoxModel
+{
+    Shared& sh;
+    Panel source { "SOURCE PAD" }, view { "BEFORE / AFTER" }, measure { "MEASURED" }, history { "HISTORY" };
+    juce::OwnedArray<juce::TextButton> padB, rateB;
+    juce::TextButton printB { "PRINT" }, passB { "+ PASS" }, folderB { "OPEN FOLDER" };
+    Waveform before, after;
+    juce::ListBox list { "prints", this };
+    juce::Array<juce::File> files;
+    int sourcePad = -1, lastPrint = -1, rateIndex = 0;
+    double bwBefore = 0, bwAfter = 0;
+    static constexpr double rates[] = { 44100.0, 48000.0, 96000.0 };
+
+    explicit PrintPage (Shared& s) : sh (s)
+    {
+        for (auto* p : { &source, &view, &measure, &history }) addAndMakeVisible (p);
+        for (int i = 0; i < Sector9Processor::numPads; ++i)
+        {
+            auto* b = padB.add (new juce::TextButton (juce::String (i + 1).paddedLeft ('0', 2)));
+            b->onClick = [this, i] { sourcePad = i; lastPrint = -1; update(); };
+            source.addAndMakeVisible (b);
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            auto* b = rateB.add (new juce::TextButton (khz (rates[i]).toUpperCase()));
+            b->onClick = [this, i] { rateIndex = i; update(); };
+            source.addAndMakeVisible (b);
+        }
+        for (auto* b : { &printB, &passB }) source.addAndMakeVisible (b);
+        printB.getProperties().set ("hot", true);
+        printB.onClick = [this] { print (sourcePad); };
+        passB.setTooltip ("Print the last print again: one more generation through the machine");
+        passB.onClick = [this] { if (lastPrint >= 0) print (lastPrint); };
+        history.addAndMakeVisible (list);
+        history.addAndMakeVisible (folderB);
+        folderB.onClick = [this] { folder().createDirectory(); folder().startAsProcess(); };
+        list.setRowHeight (20);
+        list.setColour (juce::ListBox::backgroundColourId, col::lcd);
+        before.emptyText = "PICK A LOADED SOURCE PAD";
+        after.emptyText = "NOT PRINTED YET";
+        view.addAndMakeVisible (before);
+        view.addAndMakeVisible (after);
+        history.screen = [this] { return list.getBounds().expanded (4); };
+    }
+    juce::File folder() const { return Prefs::get().printFolder (Sector9Processor::defaultPrintFolder()); }
+    int targetFor (int from) const
+    {
+        for (int k = 1; k < Sector9Processor::numPads; ++k)
+        {
+            const int p = (from + k) % Sector9Processor::numPads;
+            if (sh.proc.padSource (p).empty()) return p;
+        }
+        return -1;
+    }
+    void print (int from)
+    {
+        if (from < 0 || sh.proc.padSource (from).empty()) { sh.say ("pick a loaded source pad"); return; }
+        const int to = targetFor (from);
+        if (to < 0) { sh.say ("no empty pad for the print: clear one first (the source is never overwritten)"); return; }
+        const auto r = sh.proc.printPad (from, to, folder(), rates[rateIndex]);
+        if (! r.ok) { sh.say ("print failed: " + r.error); return; }
+        lastPrint = r.pad;
+        bwBefore = bandwidth99 (sh.proc.padSource (from).audio, sh.proc.padSource (from).rate);
+        bwAfter = bandwidth99 (sh.proc.padSource (to).audio, sh.proc.padSource (to).rate);
+        sh.say (sh.proc.padSource (to).name + " -> pad " + juce::String (to + 1) + ", " + r.file.getFileName() + " (undo removes it from the pad)");
+        sh.notify();
+    }
+    void refresh()
+    {
+        if (sourcePad < 0 || sh.proc.padSource (sourcePad).empty()) sourcePad = sh.proc.padSource (sh.pad).empty() ? -1 : sh.pad;
+        files = folder().findChildFiles (juce::File::findFiles, false, "*.wav");
+        std::sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
+        list.updateContent();
+        update();
+    }
+    void update()
+    {
+        for (int i = 0; i < padB.size(); ++i)
+        {
+            padB[i]->setEnabled (! sh.proc.padSource (i).empty());
+            padB[i]->setToggleState (i == sourcePad, juce::dontSendNotification);
+        }
+        for (int i = 0; i < rateB.size(); ++i) rateB[i]->setToggleState (i == rateIndex, juce::dontSendNotification);
+        const int to = sourcePad >= 0 ? targetFor (sourcePad) : -1;
+        printB.setButtonText (sourcePad < 0 ? juce::String ("PRINT") : "PRINT PAD " + juce::String (sourcePad + 1).paddedLeft ('0', 2)
+                              + (to >= 0 ? " -> PAD " + juce::String (to + 1).paddedLeft ('0', 2) : juce::String (" (NO EMPTY PAD)")));
+        printB.setEnabled (sourcePad >= 0 && to >= 0);
+        passB.setEnabled (lastPrint >= 0 && to >= 0);
+        const auto* src = sourcePad >= 0 ? &sh.proc.padSource (sourcePad) : nullptr;
+        before.set (src != nullptr && ! src->empty() ? &src->audio : nullptr, src != nullptr ? src->loopStart : -1, src != nullptr ? src->loopEnd : -1);
+        before.caption = src != nullptr && ! src->empty() ? "BEFORE  " + src->name.toUpperCase() + "  " + khz (src->rate) : juce::String();
+        const auto* pr = lastPrint >= 0 ? &sh.proc.padSource (lastPrint) : nullptr;
+        after.set (pr != nullptr && ! pr->empty() ? &pr->audio : nullptr, pr != nullptr ? pr->loopStart : -1, pr != nullptr ? pr->loopEnd : -1);
+        after.caption = pr != nullptr && ! pr->empty() ? "AFTER  " + pr->name.toUpperCase() + "  PAD " + juce::String (lastPrint + 1).paddedLeft ('0', 2) : juce::String();
+        repaint();
+    }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        auto r = measure.getBounds().reduced (8).withTrimmedTop (22);
+        lcdBox (g, r.toFloat());
+        r = r.reduced (10, 6);
+        const auto& m = machines()[(size_t) (int) sh.proc.params.getRawParameterValue ("machine")->load()];
+        auto line = [&] (const juce::String& s, juce::Colour c) { lcdText (g, s, r.removeFromTop (20), c, 18.0f); };
+        line ("MACHINE " + juce::String (m.name).toUpperCase(), col::amber);
+        line ((m.bits ? juce::String (m.bits) + "-BIT" : juce::String ("32F")) + "  " + (m.rate > 0 ? khz (m.rate).toUpperCase() : juce::String ("NATIVE RATE"))
+              + "  " + (m.interp == Interp::hold ? "HOLD" : m.interp == Interp::linear ? "LINEAR" : "CUBIC"), col::cyan);
+        line ("DRIVE +" + juce::String (sh.proc.params.getRawParameterValue ("drive")->load(), 1) + " DB  (ENGINE PAGE)", col::dim);
+        r.removeFromTop (8);
+        if (lastPrint >= 0)
+        {
+            line ("BANDWIDTH (99 % OF ENERGY)", col::amber);
+            line ("BEFORE " + juce::String (bwBefore / 1000.0, 1) + " KHZ", col::cyan);
+            line ("AFTER  " + juce::String (bwAfter / 1000.0, 1) + " KHZ", col::cyan);
+        }
+        else line ("PRINT TO MEASURE", col::dim);
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.0f));
+        g.drawFittedText ("SOURCE PAD IS NEVER OVERWRITTEN - EVERY PRINT CAN BE UNDONE.\nPRINTED: DRIVE, RATE, BITS, INTERPOLATION, OUTPUT FILTER. NOT PRINTED: TUNE, LEVEL, PAN, ENVELOPE, FILTER.\n"
+                          "A PRINT PLAYS THROUGH THE MACHINE AGAIN: CHOOSE CLEAN 32F TO HEAR IT AS PRINTED.",
+                          source.getBounds().reduced (10).removeFromBottom (52), juce::Justification::bottomLeft, 4);
+    }
+    // history list: drag a print into the DAW
+    int getNumRows() override { return files.size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+    {
+        if (row >= files.size()) return;
+        if (selected) { g.setColour (col::lcdLine); g.fillRect (0, 0, w, h); }
+        lcdText (g, files[row].getFileNameWithoutExtension().toUpperCase(), { 6, 0, w - 70, h }, selected ? col::amber : col::cyan, 18.0f);
+        lcdText (g, files[row].getLastModificationTime().formatted ("%H:%M"), { w - 60, 0, 54, h }, col::dim, 18.0f, juce::Justification::centredRight);
+    }
+    juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override
+    {
+        if (rows.size() > 0 && rows[0] < files.size())
+            juce::DragAndDropContainer::performExternalDragDropOfFiles ({ files[rows[0]].getFullPathName() }, false, this);
+        return {};
+    }
+    juce::String getTooltipForRow (int) override { return "Drag a print into your DAW"; }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto left = r.removeFromLeft (330); r.removeFromLeft (8);
+        auto right = r.removeFromRight (340); r.removeFromRight (8);
+        source.setBounds (left);
+        view.setBounds (r);
+        measure.setBounds (right.removeFromTop (230)); right.removeFromTop (8);
+        history.setBounds (right);
+
+        auto s = source.content();
+        const int w = (s.getWidth() - 3 * 6) / 4;
+        for (int i = 0; i < padB.size(); ++i)
+            padB[i]->setBounds (s.getX() + (i % 4) * (w + 6), s.getY() + (i / 4) * 40, w, 34);
+        s.removeFromTop (4 * 40 + 10);
+        auto rr = s.removeFromTop (30);
+        for (auto* b : rateB) { b->setBounds (rr.removeFromLeft (w + 20)); rr.removeFromLeft (6); }
+        s.removeFromTop (12);
+        printB.setBounds (s.removeFromTop (44)); s.removeFromTop (8);
+        passB.setBounds (s.removeFromTop (34));
+
+        auto v = view.content();
+        before.setBounds (v.removeFromTop (v.getHeight() / 2 - 4)); v.removeFromTop (8);
+        after.setBounds (v);
+        auto h = history.content();
+        folderB.setBounds (h.removeFromBottom (30).removeFromLeft (120)); h.removeFromBottom (8);
+        list.setBounds (h.reduced (4));
+    }
+};
+
+// ================================================================ OUTPUTS page (design/Routing.dc.html)
+// Click a cell to route a pad. Outputs past Out 1 work once the host enables them.
+
+struct OutputsPage : juce::Component
+{
+    Shared& sh;
+    Panel grid { "OUTPUTS - CLICK A CELL TO ROUTE" };
+    explicit OutputsPage (Shared& s) : sh (s) { addAndMakeVisible (grid); grid.setInterceptsMouseClicks (false, false); }
+
+    static constexpr int nameW = 190, cols = Sector9Processor::numPads + 1;   // AUTO, OUT 1..16
+    juce::Rectangle<int> area() const { return grid.getBounds().reduced (10).withTrimmedTop (24).withTrimmedBottom (40); }
+    int cellW() const { return (area().getWidth() - nameW - 90) / cols; }
+    int rowH() const { return area().getHeight() / (Sector9Processor::numPads + 1); }
+    juce::Rectangle<int> cell (int row, int c) const
+    {
+        auto a = area();
+        return { a.getX() + nameW + c * cellW(), a.getY() + (row + 1) * rowH(), cellW() - 3, rowH() - 3 };
+    }
+    juce::Rectangle<int> chokeCell (int row) const { auto a = area(); return { a.getRight() - 84, a.getY() + (row + 1) * rowH(), 84, rowH() - 3 }; }
+    bool busOn (int b) const { return b == 0 || (b < sh.proc.getBusCount (false) && sh.proc.getBus (false, b)->isEnabled()); }
+
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        auto a = area();
+        g.setFont (Fonts::label (10.0f));
+        g.setColour (col::ink);
+        g.drawText ("PAD", a.getX(), a.getY(), nameW, rowH(), juce::Justification::centredLeft);
+        for (int c = 0; c < cols; ++c)
+        {
+            g.setColour (c == 0 || busOn (c - 1) ? col::ink : col::inkSoft.withAlpha (0.6f));
+            g.drawText (c == 0 ? juce::String ("AUTO") : juce::String (c), a.getX() + nameW + c * cellW(), a.getY(), cellW() - 3, rowH(), juce::Justification::centred);
+        }
+        g.setColour (col::ink);
+        g.drawText ("CHOKE", a.getRight() - 84, a.getY(), 84, rowH(), juce::Justification::centred);
+        for (int p = 0; p < Sector9Processor::numPads; ++p)
+        {
+            const auto& src = sh.proc.padSource (p);
+            const int choice = (int) sh.proc.params.getRawParameterValue (Sector9Processor::padParam (p, "out"))->load();
+            const int actual = sh.proc.padBus (p);
+            auto label = juce::Rectangle<int> (a.getX(), cell (p, 0).getY(), nameW - 8, rowH() - 3);
+            lcdBox (g, label.toFloat());
+            lcdText (g, juce::String (p + 1).paddedLeft ('0', 2) + " " + (src.empty() ? juce::String ("--") : src.name.toUpperCase()),
+                     label.reduced (6, 0), src.empty() ? col::dim : col::cyan, 17.0f);
+            for (int c = 0; c < cols; ++c)
+            {
+                const auto r = cell (p, c).toFloat();
+                const bool chosen = c == choice, sounding = c > 0 && c - 1 == actual && (choice == c || choice == 0);
+                g.setColour (chosen ? (choice == 0 || busOn (c - 1) ? col::orange : col::amber.withAlpha (0.5f)) : col::button);
+                g.fillRoundedRectangle (r, 2.0f);
+                g.setColour (col::chassisDark);
+                g.drawRoundedRectangle (r, 2.0f, 1.0f);
+                if (sounding && ! chosen) { g.setColour (col::orange); g.fillEllipse (r.withSizeKeepingCentre (6, 6)); }   // Auto lands here
+            }
+            const int ch = (int) sh.proc.params.getRawParameterValue (Sector9Processor::padParam (p, "choke"))->load();
+            const auto cr = chokeCell (p);
+            bevel (g, cr.toFloat(), ch > 0 ? col::cyan : col::button, col::buttonLight, col::chassisDark, true);
+            g.setColour (col::ink);
+            g.drawText (ch > 0 ? "GROUP " + juce::String (ch) : juce::String ("--"), cr, juce::Justification::centred);
+        }
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.0f));
+        g.drawFittedText ("FILLED = CHOSEN OUTPUT. DOT = WHERE AUTO SENDS THE PAD NOW. A PAD ROUTED TO AN OUTPUT THE HOST HAS NOT ENABLED PLAYS ON OUT 1.\n"
+                          "CLICK CHOKE TO STEP THROUGH GROUPS 1-8. VST3 / CLAP / AU MULTI-OUT: ENABLE THE PAD OUTPUTS IN YOUR DAW.",
+                          grid.getBounds().reduced (12).removeFromBottom (30), juce::Justification::bottomLeft, 2);
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        auto set = [&] (int pad, const char* what, float v)
+        {
+            auto* prm = sh.proc.params.getParameter (Sector9Processor::padParam (pad, what));
+            prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 (v)); prm->endChangeGesture();
+        };
+        for (int p = 0; p < Sector9Processor::numPads; ++p)
+        {
+            for (int c = 0; c < cols; ++c)
+                if (cell (p, c).contains (e.getPosition())) { set (p, "out", (float) c); repaint(); return; }
+            if (chokeCell (p).contains (e.getPosition()))
+            {
+                const int ch = (int) sh.proc.params.getRawParameterValue (Sector9Processor::padParam (p, "choke"))->load();
+                set (p, "choke", (float) ((ch + 1) % (Sector9Processor::chokeGroups + 1)));
+                repaint(); return;
+            }
+        }
+    }
+    void resized() override { grid.setBounds (getLocalBounds()); }
+};
+
+// ================================================================ PREFS page (design/Prefs.dc.html)
+
+struct PrefsPage : juce::Component, juce::ListBoxModel
+{
+    Shared& sh;
+    Panel crates { "CRATE FOLDERS" }, printing { "PRINTS" }, start { "NEW INSTANCES" }, about { "ABOUT" };
+    juce::ListBox list { "crates", this };
+    juce::TextButton addB { "+ ADD FOLDER" }, removeB { "REMOVE" }, rescanB { "RESCAN ALL" }, autoB { "MOUNT CRATES ON OPEN" },
+                     printFolderB { "CHANGE FOLDER" }, resetB { "RESET ALL PREFS" };
+    juce::ComboBox machineBox;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    explicit PrefsPage (Shared& s) : sh (s)
+    {
+        for (auto* p : { &crates, &printing, &start, &about }) addAndMakeVisible (p);
+        for (auto* b : { &addB, &removeB, &rescanB, &autoB }) crates.addAndMakeVisible (b);
+        crates.addAndMakeVisible (list);
+        crates.screen = [this] { return list.getBounds().expanded (4); };
+        list.setRowHeight (20);
+        list.setColour (juce::ListBox::backgroundColourId, col::lcd);
+        printing.addAndMakeVisible (printFolderB);
+        start.addAndMakeVisible (machineBox);
+        about.addAndMakeVisible (resetB);
+        autoB.setClickingTogglesState (true);
+        machineBox.addItem ("PLUGIN DEFAULT (AKAI S950)", 1);
+        for (int m = 0; m < (int) machines().size(); ++m) machineBox.addItem (juce::String (machines()[(size_t) m].name).toUpperCase(), m + 2);
+        machineBox.onChange = [this] { Prefs::get().setStartMachine (machineBox.getSelectedId() - 2); };
+        autoB.onClick = [this] { Prefs::get().setMountCratesOnOpen (autoB.getToggleState()); };
+        addB.onClick = [this]
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Add a crate folder (its disk images mount in the library)");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this] (const juce::FileChooser& fc)
+            {
+                if (fc.getResult() == juce::File()) return;
+                auto a = Prefs::get().crateFolders();
+                a.addIfNotAlreadyThere (fc.getResult().getFullPathName());
+                Prefs::get().setCrateFolders (a);
+                refresh();
+                mountCrates (sh);
+            });
+        };
+        removeB.onClick = [this]
+        {
+            auto a = Prefs::get().crateFolders();
+            if (list.getSelectedRow() >= 0) a.remove (list.getSelectedRow());
+            Prefs::get().setCrateFolders (a);
+            refresh();
+        };
+        rescanB.onClick = [this] { mountCrates (sh); };
+        printFolderB.onClick = [this]
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Folder for printed WAVs", Prefs::get().printFolder (Sector9Processor::defaultPrintFolder()));
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this] (const juce::FileChooser& fc)
+            {
+                if (fc.getResult() != juce::File()) { Prefs::get().setPrintFolder (fc.getResult()); repaint(); }
+            });
+        };
+        resetB.onClick = [this] { Prefs::get().reset(); refresh(); };
+        refresh();
+    }
+    static void mountCrates (Shared& sh)
+    {
+        const auto images = Prefs::get().crateImages (imageExtensions);
+        if (images.isEmpty()) { sh.say ("no disk images in the crate folders"); return; }
+        mountFiles (sh, images);
+    }
+    void refresh()
+    {
+        list.updateContent();
+        autoB.setToggleState (Prefs::get().mountCratesOnOpen(), juce::dontSendNotification);
+        machineBox.setSelectedId (Prefs::get().startMachine() + 2, juce::dontSendNotification);
+        repaint();
+    }
+    int getNumRows() override { return Prefs::get().crateFolders().size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+    {
+        if (selected) { g.setColour (col::lcdLine); g.fillRect (0, 0, w, h); }
+        lcdText (g, Prefs::get().crateFolders()[row].toUpperCase(), { 6, 0, w - 12, h }, selected ? col::amber : col::cyan, 18.0f);
+    }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        auto pr = printing.content().removeFromTop (24);
+        lcdBox (g, pr.toFloat().translated ((float) printing.getX(), (float) printing.getY()));
+        lcdText (g, Prefs::get().printFolder (Sector9Processor::defaultPrintFolder()).getFullPathName().toUpperCase(),
+                 pr.translated (printing.getX(), printing.getY()).reduced (6, 0), col::cyan, 17.0f);
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.5f));
+        g.drawFittedText ("DISK IMAGES IN THESE FOLDERS (AND ONE LEVEL OF SUBFOLDERS) MOUNT IN THE LIBRARY.",
+                          crates.getBounds().reduced (10).removeFromBottom (16), juce::Justification::left, 1);
+        g.drawFittedText ("WHICH MACHINE A NEW SECTOR-9 STARTS ON. SAVED SESSIONS KEEP THEIR OWN.",
+                          start.getBounds().reduced (10).removeFromBottom (16), juce::Justification::left, 1);
+        auto a = about.getBounds().reduced (10).withTrimmedTop (22);
+        g.setColour (col::ink);
+        g.setFont (Fonts::label (18.0f).withExtraKerningFactor (0.14f));
+        g.drawText ("SECTOR-9", a.removeFromTop (24), juce::Justification::left);
+        g.setFont (Fonts::text (11.0f));
+        for (auto* l : { "LEGACY DISK SAMPLER - 0.2", "VST3 - CLAP - STANDALONE (AU ON MACOS) - 64-BIT",
+                         "READS AKAI S1000/S3000, ENSONIQ EPS/EPS-16+/ASR, ROLAND S-7XX AND S-50/550/330/W-30 DISKS",
+                         "MACHINE MODELS ARE BEHAVIOURAL, NOT CIRCUIT MODELS. NAMES BELONG TO THEIR OWNERS.",
+                         "FONTS: CHAKRA PETCH, VT323 (SIL OPEN FONT LICENSE)",
+                         "PREFS APPLY TO EVERY INSTANCE, SAVED TO YOUR USER FOLDER, NOT TO THE PROJECT." })
+            g.drawText (l, a.removeFromTop (18), juce::Justification::left);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto left = r.removeFromLeft (r.getWidth() / 2 - 4); r.removeFromLeft (8);
+        crates.setBounds (left.removeFromTop (left.getHeight() - 120)); left.removeFromTop (8);
+        start.setBounds (left);
+        printing.setBounds (r.removeFromTop (120)); r.removeFromTop (8);
+        about.setBounds (r);
+        auto c = crates.content().withTrimmedBottom (22);
+        auto b = c.removeFromBottom (30); c.removeFromBottom (8);
+        list.setBounds (c.reduced (4));
+        for (auto* x : { &addB, &removeB, &rescanB }) { x->setBounds (b.removeFromLeft (110)); b.removeFromLeft (6); }
+        autoB.setBounds (b);
+        printFolderB.setBounds (printing.content().withTrimmedTop (32).removeFromTop (30).removeFromLeft (140));
+        machineBox.setBounds (start.content().removeFromTop (26).removeFromLeft (320));
+        resetB.setBounds (about.content().removeFromBottom (30).removeFromLeft (140));
+    }
+};
+
 // ================================================================ editor
 
 struct Sector9Editor::Root : juce::Component
 {
     Shared& sh;
-    juce::TextButton engineTab { "ENGINE" }, chopTab { "CHOP" }, libraryTab { "LIBRARY" };
+    juce::TextButton engineTab { "ENGINE" }, chopTab { "CHOP" }, printTab { "PRINT" }, outputsTab { "OUTPUTS" },
+                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" };
     EnginePage engine;
     LibraryPage library;
     ChopPage chop;
+    PrintPage printPage;
+    OutputsPage outputs;
+    PrefsPage prefs;
+    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS (tabs shown in the canvas order)
+    std::vector<std::pair<juce::TextButton*, juce::Component*>> pages() 
+    {
+        return { { &engineTab, &engine }, { &libraryTab, &library }, { &chopTab, &chop }, { &printTab, &printPage }, { &outputsTab, &outputs }, { &prefsTab, &prefs } };
+    }
     juce::String message = "DROP A DISK IMAGE ANYWHERE TO MOUNT IT";
     int lastMidi = 0;
     float midiLed = 0.0f;
     int page = 0;
 
-    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s)
+    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s)
     {
-        for (auto* t : { &engineTab, &chopTab, &libraryTab }) { t->getProperties().set ("tab", true); addAndMakeVisible (t); }
-        engineTab.onClick = [this] { show (0); };
-        libraryTab.onClick = [this] { show (1); };
-        chopTab.onClick = [this] { show (2); };
-        addAndMakeVisible (engine);
-        addChildComponent (library);
-        addChildComponent (chop);
+        int i = 0;
+        for (auto [tab, pageComp] : pages())
+        {
+            tab->getProperties().set ("tab", true);
+            tab->onClick = [this, i] { show (i); };
+            addAndMakeVisible (tab);
+            addChildComponent (pageComp);
+            ++i;
+        }
         show (0);
     }
     void show (int p)
     {
         page = p;
-        engine.setVisible (p == 0);
-        library.setVisible (p == 1);
-        chop.setVisible (p == 2);
+        int i = 0;
+        for (auto [tab, pageComp] : pages())
+        {
+            pageComp->setVisible (i == p);
+            tab->setToggleState (i == p, juce::dontSendNotification);
+            ++i;
+        }
         if (p == 2) chop.refresh();
-        engineTab.setToggleState (p == 0, juce::dontSendNotification);
-        libraryTab.setToggleState (p == 1, juce::dontSendNotification);
-        chopTab.setToggleState (p == 2, juce::dontSendNotification);
+        if (p == 3) printPage.refresh();
+        if (p == 5) prefs.refresh();
         repaint();
     }
     void paint (juce::Graphics& g) override
@@ -1295,7 +1761,8 @@ struct Sector9Editor::Root : juce::Component
         g.drawText ("SECTOR-9", bar.withTrimmedLeft (12).withWidth (160), juce::Justification::centredLeft);
         g.setColour (col::titleSub);
         g.setFont (Fonts::text (11.0f).withExtraKerningFactor (0.18f));
-        g.drawText (page == 0 ? "LEGACY DISK SAMPLER" : page == 1 ? "DISK & PATCH LIBRARY" : "CHOP & SLICE", bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
+        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES" };
+        g.drawText (subtitles[page], bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
         auto led = [&] (int x, const char* label, juce::Colour c, bool on)
         {
             const auto dot = juce::Rectangle<float> ((float) x, (float) bar.getCentreY() - 4.0f, 8.0f, 8.0f);
@@ -1327,14 +1794,11 @@ struct Sector9Editor::Root : juce::Component
     void resized() override
     {
         auto bar = titleBar();
-        auto tabs = bar.withTrimmedRight (130).removeFromRight (214).reduced (0, 7);
-        engineTab.setBounds (tabs.removeFromLeft (70)); tabs.removeFromLeft (4);
-        chopTab.setBounds (tabs.removeFromLeft (60)); tabs.removeFromLeft (4);
-        libraryTab.setBounds (tabs.removeFromLeft (76));
+        auto tabs = bar.withTrimmedRight (130).removeFromRight (440).reduced (0, 7);
+        for (auto [tab, w] : { std::pair { &engineTab, 70 }, { &chopTab, 58 }, { &printTab, 62 }, { &outputsTab, 76 }, { &libraryTab, 76 }, { &prefsTab, 62 } })
+        { tab->setBounds (tabs.removeFromLeft (w)); tabs.removeFromLeft (4); }
         auto body = inner().withTrimmedTop (46).withTrimmedBottom (28);
-        engine.setBounds (body);
-        library.setBounds (body);
-        chop.setBounds (body);
+        for (auto [tab, pageComp] : pages()) pageComp->setBounds (body);
     }
     void tick()
     {
@@ -1345,7 +1809,13 @@ struct Sector9Editor::Root : juce::Component
         repaint (titleBar());
         repaint (statusBar());
     }
-    void refresh() { engine.refresh(); library.rebuild(); if (chop.isVisible()) chop.refresh(); repaint(); }
+    void refresh()
+    {
+        engine.refresh(); library.rebuild();
+        if (chop.isVisible()) chop.refresh();
+        if (printPage.isVisible()) printPage.update();
+        repaint();
+    }
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { PadWave::undo (sh); return true; }
@@ -1374,6 +1844,8 @@ Sector9Editor::Sector9Editor (Sector9Processor& p) : AudioProcessorEditor (p), p
     proc.onLibraryChanged = [this] { root->refresh(); };
     addAndMakeVisible (*root);
     root->setWantsKeyboardFocus (true);          // Ctrl+Z reaches it when nothing else has focus
+    if (Prefs::get().mountCratesOnOpen() && proc.mounted().empty() && ! Prefs::get().crateFolders().isEmpty())
+        PrefsPage::mountCrates (shared);         // PREFS: crate folders mount when SECTOR-9 opens
     root->setBounds (0, 0, designW, designH);
     setResizable (true, true);
     setResizeLimits (800, 800 * designH / designW, 1920, 1920 * designH / designW);

@@ -67,7 +67,18 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   beat grid (4/8/16) or by hand (drag, double-click to add, alt-click to remove); audition slices;
   send them to pads 1-N. Slices are ranges on the original, so sessions cut them again on load.
   Not built from the canvas: chord-change / note-onset slicing, stems, transient-tonal split, groove.
-- Undo (button or Ctrl+Z) for loads, clears, chops and loop edits, 16 steps.
+- Undo (button or Ctrl+Z) for loads, clears, chops, prints and loop edits, 16 steps.
+- Per pad, PAD INFO panel, MIX / ENV / FILTER: envelope (linear attack, exponential decay to sustain,
+  release; release 0 = the global knob), 12 dB/oct resonant low-pass (Q 0.71-10), velocity to cutoff
+  (up to 4 octaves) and to level. Defaults reproduce the plain playback. The filter is generic, not a
+  model of any machine's filter.
+- PRINT page: plays a pad once through the selected machine (drive, rate, bits, interpolation, output
+  filter), writes a 24-bit WAV (root and loop in its smpl chunk) to the print folder, loads it on the next
+  empty pad. "+ PASS" prints the print (next generation). Measures 99 %-energy bandwidth before and after.
+  Drag prints from HISTORY into the DAW. The print equals a live hit sample for sample (tested).
+- OUTPUTS page: click a cell to route a pad (Auto or Out 1-16), click CHOKE to step its group.
+- PREFS page (shared by every instance, saved in the user folder): crate folders whose disk images mount
+  on open, print folder, machine for new instances.
 - Disk images mount on a background thread; the DISK light blinks while one is read.
 - Sessions remember pads loaded from a disk as "image path | sample id" and reload them from the image.
 - Fonts: Chakra Petch and VT323, SIL Open Font License 1.1 (`Resources/fonts`).
@@ -98,5 +109,6 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 ```
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
-Not yet tried in a DAW. The canvas's other pages (DAC detail, preamp, layers, choke, print,
-stretch, mod, outputs, prefs) have no engine behind them yet and are not in the plugin.
+Not yet tried in a DAW. Canvas pages not built: DAC detail, preamp
+("voiced by ear" on the canvas), layers, stretch, and the mod page's matrix, LFO and step sequencer (its
+envelope is the per-pad ENV). Also not built: MIDI learn.

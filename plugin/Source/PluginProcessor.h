@@ -72,6 +72,15 @@ public:
     void setLoop (int pad, int start, int end, int type);      // start < 0 removes the loop
     void auditionSource (Source);                              // plays anything through the audition slot
 
+    // PRINT: plays a pad's sample once through the selected machine (drive, rate, bits, interpolation,
+    // output filter), writes it as a 24-bit WAV (root and loop in its smpl chunk) into `folder` and loads
+    // it on `targetPad`. The source pad is untouched; printing a print is the next generation. Tune,
+    // level, pan, envelope and filter are not printed: they still apply when the print is played.
+    struct Print { bool ok = false; juce::String error; juce::File file; int pad = -1; };
+    Print printPad (int pad, int targetPad, const juce::File& folder, double rate = 44100.0);
+    static juce::AudioBuffer<float> renderThrough (const Source&, int machine, float driveDb, double rate);
+    static juce::File defaultPrintFolder();
+
     // Undo for pad changes (loads, clears, chops, loop edits). Several pads changed by one action
     // are one step: wrap them in an UndoGroup.
     struct UndoGroup
@@ -122,7 +131,9 @@ private:
         const PadSample* sample = nullptr;   // null = free
         int pad = 0, note = 0;
         double pos = 0.0, step = 1.0;        // step before the pad's tune
-        float gain = 0.0f, env = 1.0f, envMul = 1.0f, fade = 1.0f;
+        float gain = 0.0f, env = 1.0f, envMul = 1.0f, fade = 1.0f;   // gain = note velocity
+        bool attacking = false;              // envelope rising (attack); then decays to sustain
+        double svf[2][2] {};                 // pad filter state per channel
         double loopedFor = 0.0;              // samples spent inside a timed loop
         bool releasing = false, fading = false, filtered = false, loopDone = false;   // filter on/off is fixed at note start
         juce::uint64 age = 0;
@@ -159,7 +170,12 @@ private:
     std::atomic<juce::int64> blocksDone { 0 }, samplesDone { 0 };
     std::atomic<int> activeVoiceCount { 0 };
 
-    struct PadParams { std::atomic<float>* tune; std::atomic<float>* level; std::atomic<float>* pan; std::atomic<float>* out; std::atomic<float>* choke; };
+    struct PadParams
+    {
+        std::atomic<float>* tune; std::atomic<float>* level; std::atomic<float>* pan; std::atomic<float>* out; std::atomic<float>* choke;
+        std::atomic<float>* attack; std::atomic<float>* decay; std::atomic<float>* sustain; std::atomic<float>* release;
+        std::atomic<float>* cutoff; std::atomic<float>* reso; std::atomic<float>* velCut; std::atomic<float>* velLevel;
+    };
     std::array<PadParams, numPads> padParams {};
 
     std::array<Voice, maxVoices> voices;
