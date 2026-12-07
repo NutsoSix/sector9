@@ -163,7 +163,14 @@ public:
     juce::String learning() const;                            // the parameter waiting for a CC, or empty
     void forget (const juce::String& paramId);
     juce::String ccFor (const juce::String& paramId) const;   // "CC 74 CH 1", or empty
-    juce::String midiMapText() const;                         // "1:74=pad3tune;..." (saved in the state)
+    // How a mapped CC moves its parameter. ABSOLUTE: the CC value is the position. SOFT: the same, but
+    // only once the controller has reached or crossed the parameter's current value (no jumps after the
+    // screen or automation moved it). RELATIVE: an encoder sending steps, 64 +/- n (REL64) or 1..63 up /
+    // 127..65 down (REL2C); a step is 1/127 of the range, or one choice on a menu or button parameter.
+    enum class CcMode { absolute, soft, rel64, rel2c };
+    CcMode ccMode (const juce::String& paramId) const;
+    void setCcMode (const juce::String& paramId, CcMode);
+    juce::String midiMapText() const;                         // "1:74=pad3tune;1:20=machine/rel64" (saved)
     void setMidiMap (const juce::String& text);
     std::atomic<int> midiMapVersion { 0 };                    // bumps when the map changes
     void flushMidiControl();                                  // message thread (the processor's timer)
@@ -252,7 +259,10 @@ private:
     std::vector<std::atomic<float>*> learnRaw;                // what the engine reads; null where a change
                                                               // must go through the listener (machine, drive)
     std::unique_ptr<std::atomic<int>[]> ccTarget { new std::atomic<int>[ccSlots] };   // learnable index, or -1
-    std::unique_ptr<std::atomic<int>[]> ccPending;            // per learnable: latest CC value for the host, or -1
+    std::unique_ptr<std::atomic<float>[]> ccPending;          // per learnable: latest 0..1 value for the host, or -1
+    std::unique_ptr<std::atomic<int>[]> ccModeOf { new std::atomic<int>[ccSlots] };   // CcMode per slot
+    std::array<int, ccSlots> ccLast {};                       // audio thread: each slot's last CC value, -1 none (SOFT)
+    void unmapSlot (int slot) { ccTarget[slot] = -1; ccModeOf[slot] = 0; }
     std::atomic<int> learnIndex { -1 }, learnedSlot { -1 };
     std::map<int, int> midiMap;                               // message thread: slot -> learnable index
     int learnableIndex (const juce::String& paramId) const;

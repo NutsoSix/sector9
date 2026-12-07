@@ -117,6 +117,64 @@ struct Waveform : juce::Component
     }
 };
 
+// ---------------------------------------------------------------- MIDI learn menu
+// Shared by knobs, buttons and menus: learn (or cancel), forget, and how the controller moves the value.
+void showLearnMenu (Sector9Processor& proc, const juce::String& paramId, juce::Component* target)
+{
+    using Mode = Sector9Processor::CcMode;
+    juce::PopupMenu m;
+    const bool waiting = proc.learning() == paramId;
+    auto* prm = proc.params.getParameter (paramId);
+    m.addSectionHeader (prm != nullptr ? prm->getName (40).toUpperCase() : paramId);
+    m.addItem (1, waiting ? "CANCEL MIDI LEARN" : "MIDI LEARN");
+    if (const auto cc = proc.ccFor (paramId); cc.isNotEmpty())
+    {
+        m.addItem (2, "FORGET " + cc);
+        juce::PopupMenu modes;
+        const auto now = proc.ccMode (paramId);
+        modes.addItem (10, "ABSOLUTE", true, now == Mode::absolute);
+        modes.addItem (11, "SOFT TAKEOVER (NO JUMPS)", true, now == Mode::soft);
+        modes.addItem (12, "RELATIVE ENCODER (64 +/- N)", true, now == Mode::rel64);
+        modes.addItem (13, "RELATIVE ENCODER (2'S COMPLEMENT)", true, now == Mode::rel2c);
+        m.addSubMenu ("CONTROLLER MODE", modes);
+    }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target),
+                     [p = &proc, paramId, waiting, safe = juce::Component::SafePointer<juce::Component> (target)] (int r)
+                     {
+                         if (safe == nullptr) return;              // the editor closed
+                         if (r == 1) p->learn (waiting ? juce::String() : paramId);
+                         if (r == 2) p->forget (paramId);
+                         if (r >= 10 && r <= 13) p->setCcMode (paramId, (Mode) (r - 10));
+                     });
+}
+
+// "CC20 REL", "MIDI LEARN" while waiting, or empty: for controls without room for the knob's label.
+juce::String learnTag (const Sector9Processor& proc, const juce::String& paramId)
+{
+    using Mode = Sector9Processor::CcMode;
+    if (proc.learning() == paramId) return "MIDI LEARN";
+    const auto cc = proc.ccFor (paramId).upToFirstOccurrenceOf (" CH", false, false).removeCharacters (" ");
+    if (cc.isEmpty()) return {};
+    const auto m = proc.ccMode (paramId);
+    return cc + (m == Mode::soft ? " SOFT" : m == Mode::absolute ? "" : " REL");
+}
+
+// A button or menu that opens the learn menu on right-click instead of acting on it.
+template <class Base> struct Learnable : Base
+{
+    using Base::Base;
+    Sector9Processor* proc = nullptr;
+    std::function<juce::String()> learnId;
+    void learnable (Sector9Processor& p, std::function<juce::String()> id) { proc = &p; learnId = std::move (id); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && proc != nullptr && learnId) { showLearnMenu (*proc, learnId(), this); return; }
+        Base::mouseDown (e);
+    }
+    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) Base::mouseUp (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) Base::mouseDrag (e); }
+};
+
 // ---------------------------------------------------------------- knob with label and LCD value
 struct Knob : juce::Component, private juce::Timer
 {
@@ -156,21 +214,7 @@ struct Knob : juce::Component, private juce::Timer
         if (auto* p = s.getParameter (id)) slider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
         repaint();
     }
-    void showMenu()
-    {
-        if (proc == nullptr) return;
-        juce::PopupMenu m;
-        const bool waiting = proc->learning() == paramId;
-        m.addItem (1, waiting ? "CANCEL MIDI LEARN" : "MIDI LEARN");
-        if (const auto cc = proc->ccFor (paramId); cc.isNotEmpty()) m.addItem (2, "FORGET " + cc);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                         [safe = juce::Component::SafePointer<Knob> (this), waiting] (int r)
-                         {
-                             if (safe == nullptr) return;
-                             if (r == 1) safe->proc->learn (waiting ? juce::String() : safe->paramId);
-                             if (r == 2) safe->proc->forget (safe->paramId);
-                         });
-    }
+    void showMenu() { if (proc != nullptr) showLearnMenu (*proc, paramId, this); }
     void timerCallback() override        // follow the MIDI map: the CC tag, and a blinking label while learning
     {
         if (proc == nullptr) return;
@@ -508,10 +552,10 @@ struct PadWave : Panel
 struct DacPanel : Panel
 {
     Shared& sh;
-    struct Machine : juce::Button
+    struct Machine : Learnable<juce::Button>
     {
         int index;
-        explicit Machine (int i) : juce::Button (machines()[(size_t) i].name), index (i) { setClickingTogglesState (false); }
+        explicit Machine (int i) : Learnable<juce::Button> (machines()[(size_t) i].name), index (i) { setClickingTogglesState (false); }
         void paintButton (juce::Graphics& g, bool over, bool down) override
         {
             const bool on = getToggleState();
@@ -533,7 +577,8 @@ struct DacPanel : Panel
         for (int i = 0; i < (int) machines().size(); ++i)
         {
             auto* b = buttons.add (new Machine (i));
-            b->setTooltip (machines()[(size_t) i].status);
+            b->setTooltip (juce::String (machines()[(size_t) i].status) + "\nRight-click: MIDI learn the machine choice");
+            b->learnable (sh.proc, [] { return juce::String ("machine"); });
             b->onClick = [this, i]
             {
                 auto* prm = sh.proc.params.getParameter ("machine");
@@ -543,10 +588,12 @@ struct DacPanel : Panel
         }
         update();
     }
+    void paint (juce::Graphics& g) override { aside = learnTag (sh.proc, "machine"); Panel::paint (g); }
     void update()
     {
         const int m = (int) sh.proc.params.getRawParameterValue ("machine")->load();
         for (auto* b : buttons) b->setToggleState (b->index == m, juce::dontSendNotification);
+        if (const auto tag = learnTag (sh.proc, "machine"); tag != aside) { aside = tag; repaint(); }
     }
     void resized() override
     {
@@ -562,7 +609,8 @@ struct Controls : Panel
 {
     Shared& sh;
     Knob drive, release, output, keysPad;
-    juce::TextButton padsB { "PADS" }, keysB { "KEYS" };
+    Learnable<juce::TextButton> padsB { "PADS" }, keysB { "KEYS" };
+    juce::String modeTag;
 
     explicit Controls (Shared& s)
         : sh (s),
@@ -575,6 +623,7 @@ struct Controls : Panel
         for (auto* b : { &padsB, &keysB }) addAndMakeVisible (b);
         padsB.onClick = [this] { setMode (0); };
         keysB.onClick = [this] { setMode (1); };
+        for (auto* b : { &padsB, &keysB }) b->learnable (sh.proc, [] { return juce::String ("mode"); });
         update();
     }
     void setMode (int m)
@@ -585,6 +634,7 @@ struct Controls : Panel
     juce::String shownProgram;
     void update()
     {
+        if (const auto tag = learnTag (sh.proc, "mode"); tag != modeTag) { modeTag = tag; repaint(); }
         if (sh.proc.programName() != shownProgram) { shownProgram = sh.proc.programName(); repaint(); }
         const bool keys = sh.proc.params.getRawParameterValue ("mode")->load() > 0.5f;
         padsB.setToggleState (! keys, juce::dontSendNotification);
@@ -592,10 +642,12 @@ struct Controls : Panel
     }
     void paint (juce::Graphics& g) override
     {
+        modeTag = learnTag (sh.proc, "mode");
         Panel::paint (g);
         g.setColour (col::ink);
         g.setFont (Fonts::label (10.0f).withExtraKerningFactor (0.08f));
-        g.drawText ("PLAY MODE", modeArea().removeFromBottom (36).translated (0, 2), juce::Justification::centredTop);
+        g.drawText (modeTag.isEmpty() ? juce::String ("PLAY MODE") : "PLAY MODE - " + modeTag, modeArea().removeFromBottom (36).translated (0, 2),
+                    juce::Justification::centredTop);
         g.setColour (col::inkSoft);
         g.setFont (Fonts::text (10.0f));
         const auto prog = sh.proc.programName();
@@ -713,8 +765,9 @@ struct PadInfo : Panel
     int bound = -1, boundPage = -1, page = 0;      // page: 0 MIX, 1 ENV, 2 FILTER
     Knob k0, k1, k2, k3;
     juce::TextButton mixB { "MIX" }, envB { "ENV" }, fltB { "FILTER" };
-    juce::ComboBox out, choke;
+    Learnable<juce::ComboBox> out, choke;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> outAtt, chokeAtt;
+    juce::String outTag, chokeTag;
     juce::TextButton folderB { "LOAD FOLDER -> 16 PADS" }, clearAllB { "CLEAR ALL PADS" };
 
     static juce::String secs (double v) { return v < 0.0005 ? juce::String ("0 MS") : v < 1.0 ? juce::String (juce::roundToInt (v * 1000)) + " MS" : juce::String (v, 2) + " S"; }
@@ -738,8 +791,10 @@ struct PadInfo : Panel
         for (int o = 1; o <= Sector9Processor::numPads; ++o) out.addItem ("OUT " + juce::String (o), o + 1);
         choke.addItem ("NO CHOKE", 1);
         for (int c = 1; c <= Sector9Processor::chokeGroups; ++c) choke.addItem ("CHOKE " + juce::String (c), c + 1);
-        out.setTooltip ("Output: Auto = the pad's own output when the host enables it, else Out 1");
-        choke.setTooltip ("Pads in the same choke group cut each other off, like open and closed hi-hats");
+        out.setTooltip ("Output: Auto = the pad's own output when the host enables it, else Out 1. Right-click: MIDI learn");
+        choke.setTooltip ("Pads in the same choke group cut each other off, like open and closed hi-hats. Right-click: MIDI learn");
+        out.learnable (sh.proc, [this] { return Sector9Processor::padParam (sh.pad, "out"); });
+        choke.learnable (sh.proc, [this] { return Sector9Processor::padParam (sh.pad, "choke"); });
         addAndMakeVisible (out);
         addAndMakeVisible (choke);
         addAndMakeVisible (folderB);
@@ -760,9 +815,25 @@ struct PadInfo : Panel
         follow();
     }
     juce::String shownProgram;
+    juce::String shownTags;
+    juce::String menuTags() const            // learned controllers on the OUT / CHOKE menus
+    {
+        return learnTag (sh.proc, Sector9Processor::padParam (sh.pad, "out")) + "|" + learnTag (sh.proc, Sector9Processor::padParam (sh.pad, "choke"));
+    }
+    void paintOverChildren (juce::Graphics& g) override     // each menu names its controller, before the arrow
+    {
+        for (auto [box, what] : { std::pair { (juce::Component*) &out, "out" }, { (juce::Component*) &choke, "choke" } })
+            if (const auto tag = learnTag (sh.proc, Sector9Processor::padParam (sh.pad, what)); tag.isNotEmpty() && box->isVisible())
+            {
+                g.setColour (col::amber);
+                g.setFont (Fonts::label (9.0f));
+                g.drawText (tag, box->getBounds().withTrimmedRight (36), juce::Justification::centredRight);
+            }
+    }
     void follow()            // attach the controls to the selected pad's parameters, for the shown page
     {
         if (sh.proc.programName() != shownProgram) { shownProgram = sh.proc.programName(); repaint(); }
+        if (const auto tag = menuTags(); tag != shownTags) { shownTags = tag; repaint(); }
         if (bound == sh.pad && boundPage == page) return;
         bound = sh.pad; boundPage = page;
         auto& ps = sh.proc.params;

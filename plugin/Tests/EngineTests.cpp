@@ -188,7 +188,8 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
         }
     }
     // MIDI learn: OUTPUT follows CC 7, KEYS PAD waits for a controller (label and status bar say so)
-    p.setMidiMap ("1:7=output");
+    p.setMidiMap ("1:7=output;1:20=machine/rel64;1:22=mode/soft;1:23=" + Sector9Processor::padParam (st.pad, "out") + "/rel2c;1:24="
+                  + Sector9Processor::padParam (st.pad, "choke"));
     p.learn ("keyspad");
     e->showPage (0);
     {
@@ -942,6 +943,63 @@ int main (int argc, char** argv)
             q.revertProgram();
             check (! q.programEdited() && q.zoneList()[(size_t) str].hiKey == 59, "REVERT gives back the zones as read from the disk");
         }
+    }
+
+    // 28. CC modes. SOFT ignores the controller until it reaches or crosses the parameter's value; RELATIVE
+    //     encoders step it (one choice per step on menu / button parameters: MACHINE, PLAY MODE, OUT, CHOKE);
+    //     the modes are saved in the map.
+    {
+        auto cc = [] (int num, int v) { return juce::MidiMessage::controllerEvent (1, num, v); };
+        Sector9Processor p;
+        auto send = [&] (std::vector<std::pair<int, juce::MidiMessage>> m) { render (p, 48000.0, 256, m); p.flushMidiControl(); };
+        auto norm = [&] (const juce::String& id) { return p.params.getParameter (id)->getValue(); };
+        auto setNorm = [&] (const juce::String& id, float v) { p.params.getParameter (id)->setValueNotifyingHost (v); };
+        auto snapped = [&] (const juce::String& id, float v)           // OUTPUT moves in 0.5 dB steps
+        { auto* prm = p.params.getParameter (id); return prm->convertTo0to1 (prm->convertFrom0to1 (v)); };
+        p.setMidiMap ("1:7=output/soft;1:20=machine/rel64;1:21=release/rel2c;1:22=mode;1:23=pad2out/rel64;1:24=pad2choke");
+        setNorm ("output", 0.5f);
+        send ({ { 0, cc (7, 120) } });
+        const bool ignored = std::abs (norm ("output") - snapped ("output", 0.5f)) < 1e-6f;
+        send ({ { 0, cc (7, 100) }, { 10, cc (7, 40) } });                          // 100 -> 40 passes 63.5: taken over
+        const bool crossed = std::abs (norm ("output") - snapped ("output", 40.0f / 127.0f)) < 1e-6f;
+        send ({ { 0, cc (7, 127) } });
+        const bool follows = norm ("output") == 1.0f;
+        setNorm ("output", 0.25f);                                                     // the screen moves it: let go again
+        send ({ { 0, cc (7, 126) } });
+        const bool letGo = std::abs (norm ("output") - 0.25f) < 1e-6f;
+        send ({ { 0, cc (7, 32) }, { 10, cc (7, 50) } });                             // 32/127 is within one position of 0.25
+        check (ignored && crossed && follows && letGo && std::abs (norm ("output") - snapped ("output", 50.0f / 127.0f)) < 1e-6f,
+               "SOFT takeover: ignored until the controller crosses or reaches the value, then follows; lets go when the value moves");
+        auto* machine = p.params.getParameter ("machine");
+        setNorm ("machine", machine->convertTo0to1 (1.0f));
+        send ({ { 0, cc (20, 65) }, { 50, cc (20, 65) } });                          // two steps in one block
+        const int m2 = (int) p.params.getRawParameterValue ("machine")->load();
+        send ({ { 0, cc (20, 62) } });
+        check (m2 == 3 && (int) p.params.getRawParameterValue ("machine")->load() == 1,
+               "RELATIVE (64 +/- n) on MACHINE: +1 +1 then -2 step one machine each");
+        auto* rel = p.params.getParameter ("release");
+        setNorm ("release", 0.5f);
+        send ({ { 0, cc (21, 3) } });
+        const float up = rel->getValue();
+        send ({ { 0, cc (21, 127) } });
+        check (std::abs (up - (0.5f + 3.0f / 127.0f)) < 1e-5f && std::abs (rel->getValue() - (0.5f + 2.0f / 127.0f)) < 1e-5f,
+               "RELATIVE (two's complement) on RELEASE: 3 steps up, 127 one step down, 1/127 of the range each");
+        send ({ { 0, cc (22, 127) }, { 1, cc (23, 66) }, { 2, cc (24, 127) } });
+        check (p.params.getRawParameterValue ("mode")->load() == 1.0f && (int) p.params.getRawParameterValue ("pad2out")->load() == 2
+                 && (int) p.params.getRawParameterValue ("pad2choke")->load() == Sector9Processor::chokeGroups,
+               "PLAY MODE, a pad's OUT and CHOKE are learnable: KEYS, OUT AUTO + 2 steps, top choke group");
+        juce::MemoryBlock st;
+        p.getStateInformation (st);
+        Sector9Processor q;
+        q.setStateInformation (st.getData(), (int) st.getSize());
+        check (q.ccMode ("output") == Sector9Processor::CcMode::soft && q.ccMode ("machine") == Sector9Processor::CcMode::rel64
+                 && q.ccMode ("release") == Sector9Processor::CcMode::rel2c && q.ccMode ("mode") == Sector9Processor::CcMode::absolute,
+               "CC modes are saved with the map: " + q.midiMapText());
+        q.learn ("output");
+        render (q, 48000.0, 256, { { 0, cc (30, 0) } });
+        q.flushMidiControl();
+        check (q.ccFor ("output") == "CC 30 CH 1" && q.ccMode ("output") == Sector9Processor::CcMode::absolute,
+               "relearning starts the new CC as ABSOLUTE");
     }
 
     // 25. MIDI learn: the next CC moved maps to the parameter and moves it at once, on its own channel only;

@@ -155,7 +155,14 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   TUNE), so the keys pad's knobs can play a loaded program. A CC sets the value the engine reads within
   the block (no allocation), then the host is told, so automation records it; MACHINE and DRIVE wait for
   the message thread (about 30 ms), where their samples are re-rendered. The map is saved with the session.
-  Absolute 7-bit CCs only: no relative encoders, 14-bit pairs, NRPN or soft takeover.
+  Right-click also learns the machine buttons (one CC picks the machine), PADS / KEYS, and the selected
+  pad's OUT and CHOKE menus; their CC shows in the panel corner, under PLAY MODE or inside the menu.
+  CONTROLLER MODE (in the same menu, saved with the map): ABSOLUTE; SOFT TAKEOVER (the CC is ignored
+  until the controller reaches the current value or passes it between two messages, so nothing jumps
+  after the screen or automation moved it; it lets go again whenever the value is moved elsewhere);
+  RELATIVE ENCODER, 64 +/- n or two's complement (1..63 up, 127..65 down): each step moves 1/127 of the
+  range, or one choice on MACHINE, PLAY MODE, OUT and CHOKE. Tested: crossing, catching, letting go,
+  both encoder formats, several steps inside one audio block. 7-bit CCs only: no 14-bit pairs or NRPN.
 - Disk images mount on a background thread; the DISK light blinks while one is read.
 - Sessions remember pads loaded from a disk as "image path | sample id" and reload them from the image.
 - Fonts: Chakra Petch and VT323, SIL Open Font License 1.1 (`Resources/fonts`).
@@ -189,7 +196,5 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
 Not yet tried in a DAW. Canvas pages not built: DAC detail, preamp
-("voiced by ear" on the canvas), the layers page's own editor (programs load and play, but zones cannot be
-edited), stretch, and the mod page's matrix, LFO and step sequencer (its
-envelope is the per-pad ENV). MIDI learn covers knobs only (the machine buttons, mode buttons and
-OUT / CHOKE menus cannot be learned yet).
+("voiced by ear" on the canvas), stretch, and the mod page's matrix, LFO and step sequencer (its
+envelope is the per-pad ENV). The LAYERS page edits zones but cannot add or delete them.
