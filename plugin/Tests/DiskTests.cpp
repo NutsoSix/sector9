@@ -1,0 +1,76 @@
+// Disk reader tests: the C++ readers must find exactly what the Python readers find.
+// Fixtures and manifest come from tools/make_fixtures.py:
+//   python tools/make_fixtures.py out/fixtures [folder of real .efe files]
+//   Sector9DiskTests out/fixtures
+#include "../Source/Disk/DiskImage.h"
+#include <cstdio>
+
+int main (int argc, char** argv)
+{
+    std::setvbuf (stdout, nullptr, _IONBF, 0);
+    if (argc != 2) { std::printf ("usage: Sector9DiskTests FIXTURE_DIR\n"); return 2; }
+    const juce::File dir (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
+    const auto manifest = juce::JSON::parse (dir.getChildFile ("manifest.json"));
+    auto* images = manifest.getDynamicObject();
+    if (images == nullptr) { std::printf ("no manifest.json in %s\n", dir.getFullPathName().toRawUTF8()); return 2; }
+
+    int passed = 0, failed = 0, samplesChecked = 0;
+    auto check = [&] (bool ok, const juce::String& what)
+    {
+        if (! ok) std::printf ("FAIL  %s\n", what.toRawUTF8());
+        (ok ? passed : failed)++;
+    };
+
+    for (auto& prop : images->getProperties())
+    {
+        const auto key = prop.name.toString();
+        if (key.endsWith ("#path")) continue;
+        const juce::File file = key.startsWith ("real/") ? juce::File (images->getProperty (key + "#path").toString())
+                                                         : dir.getChildFile (key);
+        juce::String error;
+        auto img = disk::open (file, error);
+        check (img != nullptr, key + ": opens (" + error + ")");
+        if (img == nullptr) continue;
+
+        const auto* expected = prop.value.getArray();
+        int mono = 0;
+        for (auto& s : img->samples) mono += s.rightId.isEmpty() ? 1 : 0;
+        check (mono == expected->size(), key + ": " + juce::String (mono) + " samples, Python found " + juce::String (expected->size()));
+
+        for (auto& e : *expected)
+        {
+            const auto id = e["id"].toString();
+            const auto* s = img->find (id);
+            check (s != nullptr, key + ": has " + id);
+            if (s == nullptr) continue;
+            std::vector<juce::int16> pcm;
+            const bool ok = img->pcm (*s, pcm, error);
+            const auto hash = juce::String::toHexString ((juce::int64) disk::fnv1a (pcm)).paddedLeft ('0', 16);
+            const bool same = ok && (int) s->rate == (int) e["rate"] && s->root == (int) e["root"]
+                           && s->loopStart == (int) e["loopStart"] && s->loopEnd == (int) e["loopEnd"]
+                           && s->frames == (int) e["frames"] && (int) pcm.size() == s->frames && hash == e["hash"].toString();
+            check (same, key + " " + id + ": got rate " + juce::String (s->rate) + " root " + juce::String (s->root)
+                         + " loop " + juce::String (s->loopStart) + ".." + juce::String (s->loopEnd) + " frames " + juce::String (s->frames)
+                         + " hash " + hash + "; expected " + juce::JSON::toString (e, true));
+            ++samplesChecked;
+        }
+    }
+
+    // Stereo pairs are offered as one more entry, left and right in their channels.
+    for (auto [file, name] : { std::pair { "akai_hd.iso", "CHOIR (stereo)" }, std::pair { "roland_cd.iso", "PAD:Wide Pad (stereo)" } })
+    {
+        juce::String error;
+        auto img = disk::open (dir.getChildFile (file), error);
+        const disk::SampleInfo* st = nullptr;
+        if (img != nullptr) for (auto& s : img->samples) if (s.name == name) st = &s;
+        juce::AudioBuffer<float> buf;
+        check (st != nullptr && img->load (*st, buf, error) && buf.getNumChannels() == 2 && buf.getNumSamples() == st->frames,
+               juce::String (file) + ": stereo entry " + name);
+    }
+
+    juce::String error;
+    check (disk::open (dir.getChildFile ("manifest.json"), error) == nullptr && error.isNotEmpty(), "a non-disk file is refused with a reason");
+
+    std::printf ("%d passed, %d failed (%d samples compared with the Python readers)\n", passed, failed, samplesChecked);
+    return failed == 0 ? 0 : 1;
+}

@@ -1,0 +1,66 @@
+#pragma once
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_core/juce_core.h>
+#include <memory>
+#include <vector>
+
+// Sampler disk images, read in place: Akai S1000/S3000, Ensoniq EPS/ASR, Roland S-7xx and
+// Roland S-50/S-550/S-330/W-30. A C++ port of tools/*_reader.py, tested against them sample for
+// sample (Tests/DiskTests.cpp + tools/make_fixtures.py). Format notes and sources: those files.
+namespace disk
+{
+struct SampleInfo
+{
+    juce::String id;          // stable within the image; also what a saved session stores
+    juce::String folder;      // grouping shown in the library ("A / STRINGS")
+    juce::String name;
+    juce::String note;        // anything the reader wants the user to know
+    double rate = 44100.0;
+    int root = 60, loopStart = -1, loopEnd = -1;   // loop end inclusive; -1 = no loop
+    int frames = 0;
+    juce::String rightId;     // set on joined stereo entries: the right channel's id
+    int index = -1;           // reader-private
+};
+
+// The image's bytes: memory-mapped when they can be read as they are, decoded into memory when
+// the container has to be unwrapped (CD .bin sectors, Giebler block maps).
+struct Bytes
+{
+    std::unique_ptr<juce::MemoryMappedFile> map;
+    juce::MemoryBlock owned;
+    const juce::uint8* p = nullptr;
+    size_t n = 0;
+
+    bool openFile (const juce::File&);
+    void own (juce::MemoryBlock&& m) { owned = std::move (m); map.reset(); p = (const juce::uint8*) owned.getData(); n = owned.getSize(); }
+    bool has (size_t offset, size_t len) const { return offset <= n && len <= n - offset; }
+    juce::uint8 operator[] (size_t i) const { return i < n ? p[i] : 0; }
+};
+
+class Image
+{
+public:
+    virtual ~Image() = default;
+
+    juce::String format, label;
+    std::vector<SampleInfo> samples;
+    juce::StringArray notes;
+
+    // The sample as signed 16-bit words, exactly as the Python readers export it.
+    virtual bool pcm (const SampleInfo&, std::vector<juce::int16>& out, juce::String& error) const = 0;
+
+    // Mono or joined stereo, as floats in -1..1.
+    bool load (const SampleInfo&, juce::AudioBuffer<float>& out, juce::String& error) const;
+    const SampleInfo* find (const juce::String& id) const;
+
+    Bytes bytes;               // the image itself (readers only)
+
+protected:
+    void addStereoPairs();     // "NAME-L"/"NAME-R" (Akai), "NAME~L"/"NAME~R" (Roland): one stereo entry more
+};
+
+// Detects the format. On failure returns null and says why.
+std::unique_ptr<Image> open (const juce::File& file, juce::String& error);
+
+juce::uint64 fnv1a (const std::vector<juce::int16>& pcm);   // checksum used by the tests
+}

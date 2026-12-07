@@ -1,0 +1,655 @@
+#include "DiskImage.h"
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <set>
+
+namespace disk
+{
+namespace
+{
+using u8 = juce::uint8;
+
+inline unsigned le16 (const Bytes& b, size_t o) { return (unsigned) b[o] | (unsigned) b[o + 1] << 8; }
+inline unsigned le24 (const Bytes& b, size_t o) { return le16 (b, o) | (unsigned) b[o + 2] << 16; }
+inline unsigned le32 (const Bytes& b, size_t o) { return le24 (b, o) | (unsigned) b[o + 3] << 24; }
+inline unsigned be (const Bytes& b, size_t o, int len) { unsigned v = 0; for (int i = 0; i < len; ++i) v = v << 8 | b[o + (size_t) i]; return v; }
+inline unsigned le16 (const u8* p) { return (unsigned) p[0] | (unsigned) p[1] << 8; }
+inline unsigned le32 (const u8* p) { return le16 (p) | (unsigned) p[2] << 16 | (unsigned) p[3] << 24; }
+
+juce::String ascii (const Bytes& b, size_t o, int len)
+{
+    juce::String s;
+    for (int i = 0; i < len; ++i) { const auto c = b[o + (size_t) i]; s += (c >= 32 && c < 127) ? (juce::juce_wchar) c : (juce::juce_wchar) (c == 0x7F ? '~' : ' '); }
+    return s.trimEnd();
+}
+
+// CD .bin: 2352-byte Mode 1 sectors -> 2048-byte user data.
+bool unwrapBin (Bytes& b)
+{
+    static const u8 sync[12] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    if (b.n < 2352 || b.n % 2352 != 0 || std::memcmp (b.p, sync, 12) != 0) return false;
+    juce::MemoryBlock m (b.n / 2352 * 2048);
+    for (size_t s = 0; s < b.n / 2352; ++s) std::memcpy ((u8*) m.getData() + s * 2048, b.p + s * 2352 + 16, 2048);
+    b.own (std::move (m));
+    return true;
+}
+
+// ================================================================ Akai S1000 / S3000
+class Akai final : public Image
+{
+public:
+    static constexpr size_t flBlock = 0x400, hdBlock = 0x2000;
+    static constexpr int fllBlocks = 0x320, flhBlocks = 0x640, partMax = 18, headBlocks = 3, partMaxBlocks = 0x1E00;
+    static constexpr unsigned fatFree = 0, fatSys = 0x4000, fatS3Dir = 0x8000, fatEnd = 0xC000;
+    static constexpr size_t offVols = 2 + 98 * 2 + 4, offFat = offVols + 100 * 16, offTable = 0x4500;
+
+    struct File { juce::String name; int type; unsigned size, start; };
+    struct Part { char letter; size_t start, block; std::vector<unsigned> fat; };
+    struct Rec { int part; File file; };
+
+    static bool isHeader (const Bytes& b, size_t o)
+    {
+        if (! b.has (o, 0xC8) || le16 (b, o) == 0) return false;
+        for (unsigned i = 0; i < 98; ++i) if (le16 (b, o + 2 + 2 * i) != ((i * 3333) & 0xFFFF)) return false;
+        return le16 (b, o + 0xC6) == ((le16 (b, o) + 47573) & 0xFFFF);
+    }
+
+    static juce::String name (const Bytes& b, size_t o)
+    {
+        juce::String s;
+        for (size_t i = 0; i < 12; ++i)
+        {
+            const int c = b[o + i];
+            s += c <= 9 ? (juce::juce_wchar) ('0' + c) : c == 10 ? (juce::juce_wchar) ' '
+               : c <= 36 ? (juce::juce_wchar) ('A' + c - 11) : (juce::juce_wchar) (c == 37 ? '#' : c == 38 ? '+' : c == 39 ? '-' : '.');
+        }
+        return s.trimEnd();
+    }
+
+    bool parse (juce::String& error)
+    {
+        const bool floppySize = bytes.n == (size_t) fllBlocks * flBlock || bytes.n == (size_t) flhBlocks * flBlock;
+        if (floppySize && ! isHeader (bytes, 0)) { floppy(); finish(); return true; }
+        if (! isHeader (bytes, 0)) { error = "no Akai S1000/S3000 partition header"; return false; }
+        if (! harddisk()) { error = "no readable partitions"; return false; }
+        finish();
+        return true;
+    }
+
+    // Samples whose header was refused are listed in the notes, not offered for loading.
+    void finish()
+    {
+        samples.erase (std::remove_if (samples.begin(), samples.end(), [this] (const SampleInfo& s)
+                       { if (s.frames == 0) { notes.add (s.id + ": " + s.note); return true; } return false; }), samples.end());
+        addStereoPairs();
+    }
+
+    // Directory entries from `src` (the image, or a joined two-block S3000 directory).
+    static std::vector<File> entries (const Bytes& src, size_t o, int count, bool strict)
+    {
+        static const std::set<int> valid { 'p', 's', 'd', 'x', 'm', 'q', 't', 'h', 'S', 'P' };
+        std::vector<File> out;
+        for (int i = 0; i < count; ++i)
+        {
+            const size_t e = o + (size_t) i * 24;
+            if (! src.has (e, 24)) break;
+            const int t = src[e + 16];
+            if (t == 0x00 || t == 0xFF) continue;
+            if (strict && valid.count (t & 0x7F) == 0) break;
+            if (strict && (le24 (src, e + 17) == 0 || le16 (src, e + 20) == 0)) continue;
+            out.push_back ({ name (src, e), t, le24 (src, e + 17), le16 (src, e + 20) });
+        }
+        return out;
+    }
+
+    void addVolume (int part, const juce::String& vol, const std::vector<File>& files)
+    {
+        for (auto& f : files)
+        {
+            if (f.type != 's' && f.type != ('s' | 0x80)) continue;
+            SampleInfo s;
+            s.id = juce::String::charToString (parts[(size_t) part].letter) + "/" + vol + "/" + f.name;
+            s.folder = juce::String::charToString (parts[(size_t) part].letter) + " / " + vol;
+            s.name = f.name;
+            s.index = (int) recs.size();
+            recs.push_back ({ part, f });
+            juce::String err;
+            if (! header (s, err)) s.note = err;
+            samples.push_back (s);
+        }
+    }
+
+    bool floppy()
+    {
+        const int nblk = (int) (bytes.n / flBlock);
+        format = juce::String ("Akai floppy, ") + (nblk == flhBlocks ? "high" : "low") + " density";
+        Part p { 'A', 0, flBlock, {} };
+        for (int i = 0; i < nblk; ++i) p.fat.push_back (le16 (bytes, 0x600 + 2 * (size_t) i));
+        const size_t lbl = 0x600 + 2 * (size_t) nblk;
+        label = name (bytes, lbl);
+        if (label.isEmpty()) label = "VOLUME 001";
+        parts.push_back (p);
+        if (bytes[16] == 0xFF) addVolume (0, label, entries (bytes, (nblk == flhBlocks ? 5 : 4) * flBlock, 510, false));
+        else                   addVolume (0, label, entries (bytes, 0, 64, false));
+        return true;
+    }
+
+    bool harddisk()
+    {
+        const size_t total = bytes.n / hdBlock;
+        format = "Akai hard disk / CD-ROM";
+        std::vector<unsigned> sizes;
+        const int n = bytes[offTable];
+        if (n > 0 && n <= partMax)
+        {
+            unsigned sum = 0;
+            for (int i = 0; i < n; ++i) { sizes.push_back (le16 (bytes, offTable + 2 + 2 * (size_t) i)); sum += sizes.back(); }
+            if (sum != le16 (bytes, offTable + 2 + 2 * (size_t) n)) sizes.clear();
+        }
+        size_t start = 0;
+        const int count = sizes.empty() ? partMax : (int) sizes.size();
+        for (int pi = 0; pi < count; ++pi)
+        {
+            if (start + headBlocks > total) break;
+            const size_t off = start * hdBlock;
+            unsigned size = le16 (bytes, off);
+            if (! isHeader (bytes, off) || (! sizes.empty() && size != sizes[(size_t) pi]))
+            {
+                if (sizes.empty()) break;
+                notes.add ("partition " + juce::String::charToString ((juce::juce_wchar) ('A' + pi)) + " declared but not in this image");
+                start += sizes[(size_t) pi];
+                continue;
+            }
+            if (start + size > total) { notes.add ("image is truncated"); size = (unsigned) (total - start); }
+            Part p { (char) ('A' + pi), start, hdBlock, {} };
+            for (unsigned i = 0; i < juce::jmin (size, (unsigned) partMaxBlocks); ++i) p.fat.push_back (le16 (bytes, off + offFat + 2 * i));
+            parts.push_back (p);
+            const int partIndex = (int) parts.size() - 1;
+            for (int vi = 0; vi < 100; ++vi)
+            {
+                const size_t e = off + offVols + 16 * (size_t) vi;
+                const int vt = bytes[e + 12];
+                const unsigned dblk = le16 (bytes, e + 14);
+                if (! (dblk >= (unsigned) headBlocks && dblk < size)) continue;
+                const auto& fat = parts.back().fat;
+                std::vector<File> files;
+                const unsigned next = dblk < fat.size() ? fat[dblk] : fatFree;
+                if ((vt == 3 || vt == 7) && next != fatFree && next != fatSys && next != fatS3Dir && next != fatEnd && next < size)
+                {
+                    // S3000 / CD3000 directory: two chained blocks, read as one run of 510 entries
+                    if (! bytes.has ((start + dblk) * hdBlock, hdBlock) || ! bytes.has ((start + next) * hdBlock, hdBlock)) continue;
+                    juce::MemoryBlock two (2 * hdBlock);
+                    std::memcpy (two.getData(), bytes.p + (start + dblk) * hdBlock, hdBlock);
+                    std::memcpy ((u8*) two.getData() + hdBlock, bytes.p + (start + next) * hdBlock, hdBlock);
+                    Bytes joined;
+                    joined.own (std::move (two));
+                    files = entries (joined, 0, 510, true);
+                }
+                else
+                    files = entries (bytes, (start + dblk) * hdBlock, 126, true);
+                if (vt == 0 && files.empty()) continue;       // never-used slot (type 0 can be a deleted volume)
+                addVolume (partIndex, name (bytes, e), files);
+            }
+            start += sizes.empty() ? size : sizes[(size_t) pi];
+        }
+        return ! parts.empty();
+    }
+
+    bool readFile (const Rec& r, std::vector<u8>& out, juce::String& error) const
+    {
+        const auto& p = parts[(size_t) r.part];
+        std::set<unsigned> seen;
+        unsigned blk = r.file.start;
+        out.clear();
+        while (out.size() < r.file.size)
+        {
+            if (blk >= p.fat.size() || ! seen.insert (blk).second) { error = "broken block chain"; return false; }
+            const size_t o = (p.start + blk) * p.block;
+            if (! bytes.has (o, p.block)) { error = "block past the end of the image"; return false; }
+            out.insert (out.end(), bytes.p + o, bytes.p + o + p.block);
+            const unsigned next = p.fat[blk];
+            if (next == fatEnd || next == fatFree || next == fatSys) break;
+            blk = next;
+        }
+        if (out.size() < r.file.size) { error = "chain ends early"; return false; }
+        out.resize (r.file.size);
+        return true;
+    }
+
+    // Fills rate/root/loop/frames from the sample header; false = refused (the reason in error).
+    bool header (SampleInfo& s, juce::String& error) const
+    {
+        std::vector<u8> raw;
+        const auto& r = recs[(size_t) s.index];
+        if (! readFile (r, raw, error)) return false;
+        if (raw.size() < 150 || raw[0] != 3) { error = "not a sample header: data belongs to another file"; return false; }
+        const size_t hdr = (r.file.type & 0x80) ? 192 : 150;
+        const unsigned frames = le32 (&raw[26]);
+        if (hdr + 2 * (size_t) frames != raw.size()) { error = "header length disagrees with the directory: data belongs to another file"; return false; }
+        const unsigned rate = le16 (&raw[138]);
+        if (rate < 4000 || rate > 50000) { error = "unusable sample rate " + juce::String (rate) + " Hz"; return false; }
+        s.rate = rate; s.root = raw[2]; s.frames = (int) frames;
+        for (int i = 0; i < juce::jmin ((int) raw[16], 8); ++i)
+        {
+            const u8* l = &raw[38 + 12 * (size_t) i];
+            const unsigned at = le32 (l), len = le32 (l + 6), dwell = le16 (l + 10);
+            if (len > 0 && len <= at && at - len + 1 < frames && dwell == 9999)   // hold loops only
+            {
+                s.loopStart = (int) (at - len);
+                s.loopEnd = (int) juce::jmin (at, frames - 1);
+                break;
+            }
+        }
+        return true;
+    }
+
+    bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String& error) const override
+    {
+        if (s.note.isNotEmpty() && s.frames == 0) { error = s.note; return false; }
+        std::vector<u8> raw;
+        const auto& r = recs[(size_t) s.index];
+        if (! readFile (r, raw, error)) return false;
+        const size_t hdr = (r.file.type & 0x80) ? 192 : 150;
+        out.resize ((size_t) s.frames);
+        for (size_t i = 0; i < out.size(); ++i) out[i] = (juce::int16) le16 (&raw[hdr + 2 * i]);
+        return true;
+    }
+
+    std::vector<Part> parts;
+    std::vector<Rec> recs;
+};
+
+// ================================================================ Ensoniq EPS / EPS-16+ / ASR
+class Ensoniq final : public Image
+{
+public:
+    static constexpr size_t block = 512, blkHdr = 10;
+    static constexpr int instWords = 323, layerWords = 107, wsWords = 139;
+
+    struct Ws { size_t file; size_t off; int number, end, loopMode; };    // file: index into files
+    std::vector<std::vector<u8>> files;     // decoded instrument files
+    std::vector<Ws> ws;
+
+    static bool isEfe (const Bytes& b)
+    {
+        return b.n > 0x200 && b[0] == '\r' && b[1] == '\n' && b[0x31] == 0x1A && ! (b[0x4E] == '\r' && b[0x4F] == '\n');
+    }
+
+    bool parse (juce::String& error)
+    {
+        if (isEfe (bytes))
+        {
+            if (bytes[0x32] != 0x03) { error = "that .efe is not an instrument"; return false; }
+            format = "Ensoniq instrument file (.efe)";
+            files.emplace_back (bytes.p + 512, bytes.p + bytes.n);
+            addInstrument (0, {}, "");
+            return true;
+        }
+        unwrapGiebler();
+        if (format.isEmpty()) format = unwrapBin (bytes) ? "Ensoniq CD-ROM (.bin)" : "Ensoniq disk image";
+        auto sig = [&] (size_t blk, size_t o, const char* s) { return bytes[blk * block + o] == (u8) s[0] && bytes[blk * block + o + 1] == (u8) s[1]; };
+        if (! (sig (1, 38, "ID") && sig (2, 28, "OS") && sig (4, 510, "DR") && sig (5, 510, "FB")))
+        { error = "no Ensoniq ID/OS/DR/FB signatures"; return false; }
+        label = ascii (bytes, block + 31, 7);
+        std::set<unsigned> seen;
+        walk (3, "", seen);
+        return true;
+    }
+
+    void unwrapGiebler()
+    {
+        if (! (bytes.n > 0x200 && bytes[0] == '\r' && bytes[1] == '\n' && bytes[0x4E] == '\r' && bytes[0x4F] == '\n')) return;
+        const int kind = bytes[0x1FF];
+        size_t mo = 0; int n = 0;
+        if (kind == 0x03 || kind == 0x07) { mo = 0xA0; n = 1600; }
+        if (kind == 0xCB || kind == 0xCC) { mo = 0x60; n = 3200; }
+        if (mo == 0 || ! (bytes[mo - 3] == '\r' && bytes[mo - 2] == '\n' && bytes[mo - 1] == 0x1A)) return;
+        juce::MemoryBlock m ((size_t) n * block, true);
+        size_t pos = 0x200;
+        for (int i = 0; i < n; ++i)
+            if (! ((bytes[mo + (size_t) (i >> 3)] >> (7 - (i & 7))) & 1))
+            {
+                const size_t len = juce::jmin (block, bytes.n > pos ? bytes.n - pos : 0);
+                if (len > 0) std::memcpy ((u8*) m.getData() + (size_t) i * block, bytes.p + pos, len);
+                pos += block;
+            }
+        bytes.own (std::move (m));
+        format = "Ensoniq Giebler disk image";
+    }
+
+    unsigned fat (unsigned n) const { return be (bytes, (5 + n / 170) * block + (n % 170) * 3, 3); }
+
+    void walk (unsigned first, const juce::String& path, std::set<unsigned>& seen)
+    {
+        if (! seen.insert (first).second || ! bytes.has ((size_t) (first + 1) * block, block)) return;
+        for (int i = 0; i < 39; ++i)
+        {
+            const size_t e = first * block + (size_t) i * 26;
+            const int type = bytes[e + 1];
+            if (type == 0x00 || type == 0x08) continue;
+            const auto name = ascii (bytes, e + 2, 12);
+            const unsigned nblocks = be (bytes, e + 14, 2), start = be (bytes, e + 18, 4);
+            const auto child = path + "/" + name;
+            if (type == 0x02) { walk (start, child, seen); continue; }
+            if (type != 0x03) continue;
+            if (bytes[e + 22] != 0) { notes.add (child + ": part of a multi-disk instrument, skipped"); continue; }
+            std::vector<u8> data;
+            std::set<unsigned> chainSeen;
+            for (unsigned blk = start; blk > 2 && data.size() < (size_t) nblocks * block; blk = fat (blk))
+            {
+                if (! chainSeen.insert (blk).second || ! bytes.has ((size_t) blk * block, block)) break;
+                data.insert (data.end(), bytes.p + (size_t) blk * block, bytes.p + (size_t) (blk + 1) * block);
+            }
+            files.push_back (std::move (data));
+            addInstrument (files.size() - 1, child + "/", child.substring (1).replace ("/", " / "));
+        }
+    }
+
+    static int hi (const std::vector<u8>& b, size_t o, int w) { return o + blkHdr + 2 * (size_t) w < b.size() ? b[o + blkHdr + 2 * (size_t) w] : 0; }
+    static unsigned hi32 (const std::vector<u8>& b, size_t o, int w) { unsigned v = 0; for (int i = 0; i < 4; ++i) v = v << 8 | (unsigned) hi (b, o, w + i); return v; }
+    static size_t ptr (const std::vector<u8>& b, int w) { return ((size_t) hi (b, 0, w) << 8 | (size_t) hi (b, 0, w + 1)) * 16; }
+    static juce::String nm (const std::vector<u8>& b, size_t o) { juce::String s; for (int i = 0; i < 12; ++i) { auto c = hi (b, o, i); s += (c >= 32 && c < 127) ? (juce::juce_wchar) c : ' '; } return s.trimEnd(); }
+
+    void addInstrument (size_t fi, const juce::String& prefix, const juce::String& folder)
+    {
+        const auto& b = files[fi];
+        if (b.size() < blkHdr + 2 * (size_t) instWords) { notes.add (prefix + ": too short for an instrument"); return; }
+        const auto inst = nm (b, 0);
+        static const char* noteNames[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        for (int k = 1; k < 128; ++k)
+        {
+            const size_t o = ptr (b, 61 + 2 * k);
+            if (o == 0 || o + blkHdr + 2 * (size_t) wsWords > b.size()) continue;
+            if (hi (b, o, 12) != 0) continue;                         // copy: shares another wavesample's audio
+            const int period = hi (b, o, 131), end = (int) (hi32 (b, o, 119) >> 9);
+            const size_t audio = o + blkHdr + 2 * (size_t) wsWords;
+            if (period == 0 || end <= 0 || audio + 2 * (size_t) end > b.size()) { notes.add (prefix + "WS" + juce::String (k) + ": audio missing"); continue; }
+            SampleInfo s;
+            s.id = prefix + "WS" + juce::String (k).paddedLeft ('0', 3);
+            s.folder = folder.isEmpty() ? inst : folder;
+            const int lo = hi (b, o, 132), hiKey = hi (b, o, 133);
+            s.name = "WS" + juce::String (k).paddedLeft ('0', 3) + " " + noteNames[lo % 12] + juce::String (lo / 12 - 1)
+                   + "-" + noteNames[hiKey % 12] + juce::String (hiKey / 12 - 1);
+            s.rate = (double) juce::roundToInt (1.0 / (period * 1.6e-6));
+            s.root = hi (b, o, 80);
+            s.frames = end;
+            const int mode = hi (b, o, 114), ls = (int) (hi32 (b, o, 123) >> 9), le = (int) (hi32 (b, o, 127) >> 9);
+            if ((mode == 2 || mode == 3 || mode == 4) && ls >= 0 && ls < le && le <= end) { s.loopStart = ls; s.loopEnd = le - 1; }
+            if (mode == 3) s.note = "bidirectional loop (plays forward here)";
+            s.index = (int) ws.size();
+            ws.push_back ({ fi, audio, k, end, mode });
+            samples.push_back (s);
+        }
+    }
+
+    bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String&) const override
+    {
+        const auto& w = ws[(size_t) s.index];
+        const auto& b = files[w.file];
+        out.resize ((size_t) w.end);
+        for (size_t i = 0; i < out.size(); ++i) out[i] = (juce::int16) (b[w.off + 2 * i] << 8 | b[w.off + 2 * i + 1]);
+        return true;
+    }
+};
+
+// ================================================================ Roland S-750 / S-760 / S-770 / DJ-70
+class RolandS7 final : public Image
+{
+public:
+    static constexpr size_t block = 512, cluster = 9216, fatBlk = 1028, sdirBlk = 1644, sparmBlk = 4780, dataBlk = 5548;
+    struct Rec { unsigned first, count, loopMode; unsigned a[5]; };
+    std::vector<Rec> recs;
+    bool floppy = false;
+    unsigned fsBlocks = 0;
+
+    bool parse (juce::String& error)
+    {
+        unwrapBin (bytes);
+        if (! bytes.has (4, 10) || std::memcmp (bytes.p + 4, "S770 MR25A", 10) != 0) { error = "no S770 MR25A signature"; return false; }
+        const int tag = bytes[15];
+        if (tag == 'P') { error = "this is an S-7xx system (OS) disk, not a sound disk"; return false; }
+        unsigned count = 0;
+        if (tag == '2' || tag == '3')
+        {
+            floppy = true;
+            format = "Roland S-7xx floppy (layout not yet checked on real floppies)";
+            count = le16 (bytes, 0x106 + 8);
+            label = le16 (bytes, 0x106) ? ascii (bytes, 9 * block, 16) : juce::String();
+        }
+        else if (tag == 0)
+        {
+            format = "Roland S-7xx CD-ROM / hard disk";
+            count = le16 (bytes, 0x114 + 8);
+            label = ascii (bytes, 0x100, 16);
+            fsBlocks = le32 (bytes, 0x110);
+        }
+        else { error = "unknown S-7xx media tag"; return false; }
+
+        static const int rates[] = { 48000, 44100, 24000, 22050, 30000, 15000, 32000, 16000 };
+        for (unsigned i = 0; i < count; ++i)
+        {
+            size_t o, nameAt;
+            Rec r {};
+            if (floppy)
+            {
+                o = (199 + i / 10) * block + (i % 10) * 48; nameAt = o;
+                r.first = le16 (bytes, o + 0x28); r.count = le16 (bytes, o + 0x2A);
+            }
+            else
+            {
+                const size_t de = sdirBlk * block + i * 32;
+                if (bytes[de + 16] != 0x44) { error = "sample directory entry " + juce::String (i) + " has the wrong class"; return false; }
+                nameAt = de;
+                r.first = le16 (bytes, de + 28); r.count = le16 (bytes, de + 30);
+                o = sparmBlk * block + i * 48;
+            }
+            for (int k = 0; k < 5; ++k) r.a[k] = le32 (bytes, o + 0x10 + 4 * (size_t) k) >> 8;
+            r.loopMode = bytes[o + 0x24];
+            SampleInfo s;
+            s.id = juce::String (i).paddedLeft ('0', 4);
+            s.name = ascii (bytes, nameAt, 16);
+            s.folder = label.isNotEmpty() ? label : juce::String ("Samples");
+            const int code = bytes[o + 0x2C];
+            if (code >= 0 && code < 8) s.rate = rates[code];
+            else { s.rate = 44100; s.note = "unknown rate code " + juce::String (code) + ", played at 44.1 kHz"; }
+            s.root = bytes[o + 0x2D];
+            const unsigned end = juce::jmax (r.a[2], r.a[3], r.a[4]) + 1;
+            const unsigned have = r.count * (unsigned) (cluster / 2);
+            s.frames = (int) juce::jmin (end, have);
+            if (end > have) s.note = "declares more audio than its clusters hold; clamped";
+            if (r.loopMode != 2 && r.a[1] < r.a[2] && (int) r.a[2] < s.frames) { s.loopStart = (int) r.a[1]; s.loopEnd = (int) r.a[2]; }
+            s.index = (int) recs.size();
+            recs.push_back (r);
+            samples.push_back (s);
+        }
+        addStereoPairs();
+        return true;
+    }
+
+    bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String& error) const override
+    {
+        const auto& r = recs[(size_t) s.index];
+        std::vector<size_t> addrs;
+        if (floppy)
+            for (unsigned k = 0; k < r.count; ++k) addrs.push_back ((252 + (r.first + k) * 18) * block);
+        else
+        {
+            const unsigned top = (unsigned) ((fsBlocks - dataBlk) / 18 + 2);
+            std::set<unsigned> seen;
+            for (unsigned c = r.first; addrs.size() < r.count; c = le16 (bytes, fatBlk * block + 2 * (size_t) c))
+            {
+                if (c < 2 || c >= 0xFFF6 || c >= top || ! seen.insert (c).second) { error = "broken cluster chain"; return false; }
+                addrs.push_back (dataBlk * block + (c - 2) * cluster);
+            }
+        }
+        out.resize ((size_t) s.frames);
+        for (size_t i = 0; i < out.size(); ++i)
+        {
+            const size_t a = addrs[i * 2 / cluster] + (i * 2) % cluster;
+            out[i] = (juce::int16) le16 (bytes, a);
+        }
+        return true;
+    }
+};
+
+// ================================================================ Roland S-50 / S-550 / S-330 / W-30 (12-bit)
+class Roland12 final : public Image
+{
+public:
+    static constexpr size_t diskSize = 737280, offTones = 0x10E00, offWaveA = 0x12000, segBytes = 18432, segWords = 12288;
+    struct Rec { size_t offset; int start; };
+    std::vector<Rec> recs;
+
+    bool parse (juce::String& error)
+    {
+        if (bytes.n != diskSize) { error = "not a 720 KB Roland 12-bit sound disk"; return false; }
+        format = "Roland S-50 / S-550 / S-330 / W-30 sound disk (unverified on real disks)";
+        label = "Sound disk";
+        int found = 0;
+        for (int i = 0; i < 32; ++i)
+        {
+            const size_t t = offTones + (size_t) i * 128;
+            const int segs = bytes[t + 15], top = bytes[t + 14], root = bytes[t + 12], mode = bytes[t + 25];
+            if (segs == 0) continue;
+            if (top + segs > 18 || root > 127 || mode > 3) { error = "tone fields out of range: not a Roland 12-bit sound disk"; return false; }
+            ++found;
+            if (bytes[t + 10] != 0) continue;                       // sub-tone: reuses its source's wave data
+            const int start = (int) be (bytes, t + 16, 3), end = (int) be (bytes, t + 19, 3), loop = (int) be (bytes, t + 22, 3);
+            const int cap = segs * (int) segWords, base = top * (int) segWords;
+            auto fits = [cap] (int s, int e, int l) { return 0 <= s && s < e && e <= cap && s <= l && l <= e; };
+            int s0 = start, e0 = end, l0 = loop;
+            SampleInfo s;
+            if (! fits (s0, e0, l0))
+            {
+                s0 -= base; e0 -= base; l0 -= base;
+                if (! fits (s0, e0, l0)) { notes.add (ascii (bytes, t, 8) + ": points fit neither reading, skipped"); continue; }
+                s.note = "points read bank-relative";
+            }
+            s.id = "I" + juce::String (i / 8 + 1) + juce::String (i % 8 + 1);
+            s.name = s.id + " " + ascii (bytes, t, 8);
+            s.folder = juce::String ("Bank ") + (bytes[t + 13] ? "B" : "A");
+            s.rate = bytes[t + 11] ? 15000 : 30000;
+            s.root = root;
+            s.frames = e0 - s0;
+            if ((mode == 0 || mode == 1) && l0 < e0 - 1) { s.loopStart = l0 - s0; s.loopEnd = e0 - s0 - 1; }
+            if (mode == 1) s.note = "alternating loop (plays forward here)";
+            if (mode == 3) s.note = "reverse tone (plays forward here)";
+            const size_t bank = bytes[t + 13] ? offWaveA + 18 * segBytes : offWaveA;
+            s.index = (int) recs.size();
+            recs.push_back ({ bank + (size_t) top * segBytes, s0 });
+            samples.push_back (s);
+        }
+        if (found == 0) { error = "no tones with wave data"; return false; }
+        return true;
+    }
+
+    bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String&) const override
+    {
+        const auto& r = recs[(size_t) s.index];
+        out.resize ((size_t) s.frames);
+        for (size_t j = 0; j < out.size(); ++j)
+        {
+            // Two 12-bit words in three bytes: [s0 high 8][s0 low 4 | s1 low 4][s1 high 8]
+            const size_t k = (size_t) r.start + j, i = r.offset + k + k / 2;
+            int w = (k % 2 == 0) ? (bytes[i] << 4 | bytes[i + 1] >> 4) : (bytes[i + 1] << 4 | (bytes[i] & 0xF));
+            if (w & 0x800) w -= 0x1000;
+            out[j] = (juce::int16) (w * 16);
+        }
+        return true;
+    }
+};
+} // namespace
+
+// ================================================================ shared
+
+bool Bytes::openFile (const juce::File& f)
+{
+    map = std::make_unique<juce::MemoryMappedFile> (f, juce::MemoryMappedFile::readOnly);
+    if (map->getData() == nullptr && f.getSize() > 0) return false;
+    p = (const juce::uint8*) map->getData();
+    n = map->getSize();
+    return true;
+}
+
+const SampleInfo* Image::find (const juce::String& id) const
+{
+    for (auto& s : samples) if (s.id == id) return &s;
+    return nullptr;
+}
+
+bool Image::load (const SampleInfo& s, juce::AudioBuffer<float>& out, juce::String& error) const
+{
+    std::vector<juce::int16> l, r;
+    const SampleInfo* right = s.rightId.isNotEmpty() ? find (s.rightId) : nullptr;
+    const SampleInfo* left = right != nullptr ? find (s.id.upToLastOccurrenceOf ("|", false, false)) : &s;
+    if (left == nullptr || ! pcm (*left, l, error)) return false;
+    if (right != nullptr && ! pcm (*right, r, error)) return false;
+    const int n = (int) juce::jmax (l.size(), r.size());
+    out.setSize (right != nullptr ? 2 : 1, n);
+    out.clear();
+    for (int i = 0; i < (int) l.size(); ++i) out.setSample (0, i, l[(size_t) i] / 32768.0f);
+    for (int i = 0; i < (int) r.size(); ++i) out.setSample (1, i, r[(size_t) i] / 32768.0f);
+    return true;
+}
+
+void Image::addStereoPairs()
+{
+    // Nothing on the disk records a pair: it is a naming rule, so the mono entries stay too.
+    std::map<juce::String, std::pair<const SampleInfo*, const SampleInfo*>> sides;
+    for (auto& s : samples)
+    {
+        const auto n = s.name;
+        if (n.length() < 3) continue;
+        const auto sep = n[n.length() - 2], side = juce::CharacterFunctions::toUpperCase (n.getLastCharacter());
+        if ((sep != '-' && sep != '~') || (side != 'L' && side != 'R')) continue;
+        auto& slot = sides[s.folder + "\n" + n.dropLastCharacters (2)];
+        (side == 'L' ? slot.first : slot.second) = &s;
+    }
+    std::vector<SampleInfo> extra;
+    for (auto& [key, lr] : sides)
+    {
+        if (lr.first == nullptr || lr.second == nullptr || lr.first->rate != lr.second->rate) continue;
+        SampleInfo st = *lr.first;
+        st.id = lr.first->id + "|";
+        st.rightId = lr.second->id;
+        st.name = lr.first->name.dropLastCharacters (2) + " (stereo)";
+        st.frames = juce::jmax (lr.first->frames, lr.second->frames);
+        extra.push_back (st);
+    }
+    samples.insert (samples.end(), extra.begin(), extra.end());
+}
+
+std::unique_ptr<Image> open (const juce::File& file, juce::String& error)
+{
+    if (! file.existsAsFile()) { error = "file not found"; return nullptr; }
+    auto tryFormat = [&] (auto img) -> std::unique_ptr<Image>
+    {
+        if (! img->bytes.openFile (file)) { error = "could not read the file"; return nullptr; }
+        juce::String why;
+        if (img->parse (why))
+        {
+            if (img->label.isEmpty()) img->label = file.getFileNameWithoutExtension();
+            return std::move (img);
+        }
+        error += (error.isEmpty() ? "" : "; ") + why;
+        return nullptr;
+    };
+    error.clear();
+    // Strongest signatures first: an Ensoniq floppy is the same size as an Akai one.
+    if (auto i = tryFormat (std::make_unique<RolandS7>())) return i;
+    if (auto i = tryFormat (std::make_unique<Ensoniq>())) return i;
+    if (auto i = tryFormat (std::make_unique<Akai>())) return i;
+    if (auto i = tryFormat (std::make_unique<Roland12>())) return i;
+    error = "not a recognised sampler disk (" + error + ")";
+    return nullptr;
+}
+
+juce::uint64 fnv1a (const std::vector<juce::int16>& pcm)
+{
+    juce::uint64 h = 0xcbf29ce484222325ull;
+    for (auto v : pcm)
+        for (int k = 0; k < 2; ++k) { h ^= (juce::uint8) ((juce::uint16) v >> (8 * k)); h *= 0x100000001b3ull; }
+    return h;
+}
+}

@@ -38,7 +38,8 @@ juce_add_plugin(Sector9
 target_sources(Sector9 PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/Machines.cpp)
+    Source/Machines.cpp
+    Source/Disk/DiskImage.cpp)
 
 target_compile_definitions(Sector9 PUBLIC
     JUCE_WEB_BROWSER=0
@@ -57,7 +58,14 @@ clap_juce_extensions_plugin(TARGET Sector9
 # Engine tests: run the processor offline and measure its output (build/Release/Sector9Tests.exe).
 juce_add_console_app(Sector9Tests PRODUCT_NAME "Sector9Tests")
 target_sources(Sector9Tests PRIVATE Tests/EngineTests.cpp
-    Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Machines.cpp)
+    Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Machines.cpp Source/Disk/DiskImage.cpp)
 target_compile_definitions(Sector9Tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
 target_link_libraries(Sector9Tests PRIVATE juce::juce_audio_utils juce::juce_dsp
+    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+# Disk reader tests against the Python readers (fixtures from tools/make_fixtures.py).
+juce_add_console_app(Sector9DiskTests PRODUCT_NAME "Sector9DiskTests")
+target_sources(Sector9DiskTests PRIVATE Tests/DiskTests.cpp Source/Disk/DiskImage.cpp)
+target_compile_definitions(Sector9DiskTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
+target_link_libraries(Sector9DiskTests PRIVATE juce::juce_audio_basics juce::juce_core
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
