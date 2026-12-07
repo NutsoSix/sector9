@@ -122,7 +122,9 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   The rest of the record is 0xFF: the extended parameters (EQ, part output, part pan) are not on the disk.
   Each part that receives MIDI plays its patch's zones on its own MIDI channel, clipped to its key range;
   parts set not to receive are left out. Not played: part level (no documented curve) and part fades.
-  Python and C++ build the same zones, channels included, for all 171 performances on the CD.
+  Python and C++ build the same zones, channels included, for all 171 performances on the CD. Edited and
+  added zones keep their part's channel in a saved session (each is rebuilt from its disk zone); tested by
+  reopening and playing.
   Not read: floppy patches and performances (their layout is known from one template disk only).
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation

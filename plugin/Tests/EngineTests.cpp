@@ -1763,6 +1763,55 @@ int main (int argc, char** argv)
         }
     }
 
+    // 38b. A session with an edited performance reopens with every zone on its part's channel: an edited zone
+    //      (strings from E4 instead of C4) and an added one (a copy of the strings zone moved to 50-55) stay on
+    //      channel 2, the kit on channel 1. Checked on the zone list and by playing.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* perf = img != nullptr ? img->findProgram ("F:0") : nullptr;
+        int strings = -1;
+        if (perf != nullptr && p.loadProgram (*img, *perf, error))
+            for (size_t i = 0; i < p.zoneList().size(); ++i) if (p.zoneList()[i].channel == 2) strings = (int) i;
+        if (strings < 0) check (false, "performance session test: setup failed " + error);
+        else
+        {
+            auto z = p.zoneList()[(size_t) strings];
+            z.loKey = 64;
+            p.editZone (strings, z);
+            const int added = p.addZone (strings);
+            auto y = p.zoneList()[(size_t) added];
+            y.loKey = 50; y.hiKey = 55;
+            p.editZone (added, y);
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            juce::String chans;
+            bool same = q.zoneList().size() == p.zoneList().size();
+            for (size_t i = 0; same && i < q.zoneList().size(); ++i)
+            {
+                const auto &a1 = p.zoneList()[i], &b1 = q.zoneList()[i];
+                same = a1.channel == b1.channel && a1.loKey == b1.loKey && a1.hiKey == b1.hiKey;
+                chans << b1.channel;
+            }
+            auto sounds = [&] (int ch, int note)
+            {
+                const auto r = render (q, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (ch, note, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (ch) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-3f || peak (r, 0, 1, 0, 4800) > 1e-3f;
+            };
+            const bool play = sounds (1, 36) && sounds (2, 52) && ! sounds (1, 52) && ! sounds (2, 62) && sounds (2, 72) && ! sounds (1, 72);
+            check (same && play && q.programEdited(), "a session with an edited performance reopens with each zone on its channel (" + chans
+                                                          + "): added strings zone plays on channel 2 only, edited range kept");
+        }
+    }
+
     // 39. The interface, driven. LAYERS: dragging a zone's middle moves it by whole keys, dragging its right
     //     edge widens it, each drag is one undo step; DELETE, UNDO, the + step button and REVERT do what they
     //     say. MOD: a step button, FREE RUNNING, ON BAR, a source menu and a macro knob reach the engine.
