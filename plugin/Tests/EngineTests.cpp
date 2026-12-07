@@ -12,10 +12,11 @@
 #include <new>
 #include <atomic>
 #include <functional>
+#include <thread>
 
 // Allocation watch: every heap allocation or free made while `inAudio` is set on this thread is
 // counted. The audio thread must make none (an allocation can block on a lock and cause a dropout).
-namespace { std::atomic<long> audioAllocs { 0 }; thread_local bool inAudio = false; }
+namespace { std::atomic<long> audioAllocs { 0 }, renderAllocs { 0 }; thread_local bool inAudio = false; }
 void* operator new (std::size_t n)                  { if (inAudio) ++audioAllocs; if (void* p = std::malloc (n ? n : 1)) return p; throw std::bad_alloc(); }
 void* operator new[] (std::size_t n)                { return operator new (n); }
 void* operator new (std::size_t n, const std::nothrow_t&) noexcept   { if (inAudio) ++audioAllocs; return std::malloc (n ? n : 1); }
@@ -80,9 +81,11 @@ Run render (Sector9Processor& p, double rate, int total, std::vector<std::pair<i
         juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), chans, n);
         juce::MidiBuffer midi;
         for (auto& [pos, m] : events) if (pos >= start && pos < start + n) midi.addEvent (m, pos - start);
+        const long before = audioAllocs.load();
         inAudio = true;
         p.processBlock (view, midi);
         inAudio = false;
+        renderAllocs += audioAllocs.load() - before;      // over the whole run: checked at the end
         for (int b = 0; b < p.getBusCount (false); ++b)
         {
             const int off = p.getChannelIndexInProcessBlockBuffer (false, b, 0);
@@ -128,6 +131,42 @@ int machineIndex (const char* name)
     for (size_t i = 0; i < machines().size(); ++i) if (juce::String (machines()[i].name) == name) return (int) i;
     return 0;
 }
+}
+
+// A session using every kind of saved state: disk-sample pad with a loop edit, slices, parameters, a pad
+// parameter, a program with zone edits (one zone added, one deleted), a MIDI map with modes, a MOD matrix.
+// --write-session saves it (fixture paths as $FIXTURES) as a file the next versions must still load.
+void buildSession (Sector9Processor& a, const juce::File& fixtures)
+{
+    juce::String error;
+    auto* img = a.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+    if (img == nullptr) return;
+    a.loadFromDisk (0, *img, img->samples[0], error);
+    a.chopToPads (a.padSource (0), chop::grid (a.padSource (0).audio.getNumSamples(), 4), 1);    // pads 2-5
+    a.setLoop (0, 100, 2000, 1);
+    setParam (a, "machine", (float) machineIndex ("Akai S950"));
+    setParam (a, "output", -3.0f);
+    setParam (a, Sector9Processor::padParam (1, "tune").toRawUTF8(), 2.0f);
+    if (const auto* kit = img->findProgram ("P:A/LIVE/KIT"); kit != nullptr && a.loadProgram (*img, *kit, error))
+    {
+        auto z = a.zoneList()[0];
+        z.hiKey += 2;
+        a.editZone (0, z);
+        a.addZone (0);
+        a.deleteZone (1);
+    }
+    a.setMidiMap ("1:7=output/soft;1:20=machine/rel64;1:21=release");
+    auto& m = a.padMod (0);
+    m.slots[0].src = (int) Sector9Processor::srcLfo; m.slots[0].dst = (int) Sector9Processor::dstPitch; m.slots[0].amount = 0.25f;
+    m.lfoShape = 1; m.lfoHz = 3.5f; m.steps = 0x0F0F;
+}
+
+juce::String sessionXml (Sector9Processor& a, const juce::File& fixtures)
+{
+    juce::MemoryBlock st;
+    a.getStateInformation (st);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+    return xml == nullptr ? juce::String() : xml->toString().replace (fixtures.getFullPathName(), "$FIXTURES");
 }
 
 // Renders ENGINE and LIBRARY with fixture disks mounted, so the interface can be looked at.
@@ -237,6 +276,13 @@ int main (int argc, char** argv)
     std::setvbuf (stdout, nullptr, _IONBF, 0);       // a crash keeps every line printed before it
     std::setvbuf (stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI juceInit;
+    if (argc == 4 && juce::String (argv[1]) == "--write-session")
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]);
+        Sector9Processor a;
+        buildSession (a, fixtures);
+        return juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]).replaceWithText (sessionXml (a, fixtures)) ? 0 : 1;
+    }
     if (argc == 4 && juce::String (argv[1]) == "--snapshot")
         return snapshots (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]));
 
@@ -1326,6 +1372,135 @@ int main (int argc, char** argv)
         check (during == before && q.params.getRawParameterValue ("machine")->load() != before,
                "MACHINE by CC waits for the message thread, where its samples are re-rendered");
     }
+
+    // 33. Sessions from the previous version. Tests/sessions/session_v1.xml was saved by the version before
+    //     sessions had a number (commit 4335193, fixture paths as $FIXTURES). It must load to the same state
+    //     the same steps build now; a session from a newer version loads what this one knows.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        const auto file = juce::File (__FILE__).getSiblingFile ("sessions").getChildFile ("session_v1.xml");
+        auto withFixtures = [&] (juce::String text)
+        {
+            const auto dir = fixtures.getFullPathName() + juce::File::getSeparatorString();
+            return text.replace ("$FIXTURES\\", dir).replace ("$FIXTURES/", dir);
+        };
+        auto load = [] (Sector9Processor& x, const juce::String& xmlText)
+        {
+            auto xml = juce::parseXML (xmlText);
+            if (xml == nullptr) return false;
+            juce::MemoryBlock st;
+            juce::AudioProcessor::copyXmlToBinary (*xml, st);
+            x.setStateInformation (st.getData(), (int) st.getSize());
+            return true;
+        };
+        Sector9Processor old, now;
+        const bool read = file.existsAsFile() && load (old, withFixtures (file.loadFileAsString()));
+        buildSession (now, fixtures);
+        auto tree = [&] (Sector9Processor& x)                     // the saved state, without its version number
+        {
+            auto v = juce::ValueTree::fromXml (sessionXml (x, fixtures));
+            v.removeProperty ("version", nullptr);
+            return v;
+        };
+        const auto b = tree (now);
+        check (read && old.loadedSessionVersion() == 1 && old.missingCount() == 0 && tree (old).isEquivalentTo (b),
+               "a session saved by the previous version (v1, no number) loads to the same state, nothing missing");
+        check (old.padSource (0).loopStart == 100 && old.padSource (2).origin.endsWith ("#1250-2500") && old.programEdited()
+                   && old.zoneList().size() == now.zoneList().size() && old.ccFor ("machine").isNotEmpty()
+                   && old.padMod (0).steps.load() == 0x0F0F && (int) old.params.getRawParameterValue ("machine")->load() == machineIndex ("Akai S950"),
+               "v1 session: loop edit, slices, program zone edits, MIDI map, MOD and machine all came back");
+        const auto saved = sessionXml (old, fixtures);
+        check (saved.contains ("version=\"" + juce::String (Sector9Processor::sessionVersion) + "\""), "sessions are now saved with their version");
+        auto future = saved.replace ("version=\"2\"", "version=\"9\" somethingnew=\"x\"");
+        Sector9Processor next;
+        const bool loaded = load (next, withFixtures (future));
+        auto nextTree = tree (next);
+        const bool kept = nextTree.getProperty ("somethingnew").toString() == "x";      // saving again doesn't lose it
+        nextTree.removeProperty ("somethingnew", nullptr);
+        check (loaded && next.loadedSessionVersion() == 9 && next.missingCount() == 0 && kept && nextTree.isEquivalentTo (b),
+               "a session from a newer version loads what this version knows and keeps what it doesn't");
+    }
+
+    // 34. CPU: every voice busy (looped stereo samples, resonant filter, all six MOD slots, LFO and steps),
+    //     10 s at 48 kHz in 64-sample blocks. Reports the average and the 99th-percentile block against the
+    //     block's real time; checks them against loose budgets (this build, this machine: numbers, not a spec).
+    for (const char* machine : { "Clean 32F", "Akai S950", "Roland S-760" })
+    {
+        using P = Sector9Processor;
+        P p;
+        setParam (p, "machine", (float) machineIndex (machine));
+        for (int pad = 0; pad < P::numPads; ++pad)
+        {
+            auto s = sine (110.0 * (1 + pad % 5), 44100.0, 1.0, 4410, 44100 - 4410, 60, false, 2);
+            p.setPad (pad, std::move (s));
+            setParam (p, P::padParam (pad, "cutoff").toRawUTF8(), 1500.0f + 300.0f * (float) pad);
+            setParam (p, P::padParam (pad, "reso").toRawUTF8(), 0.6f);
+            auto& m = p.padMod (pad);
+            const int srcs[] = { P::srcLfo, P::srcStep, P::srcVelocity, P::srcModWheel, P::srcRandom, P::srcEnvelope };
+            const int dsts[] = { P::dstPitch, P::dstLevel, P::dstCutoff, P::dstStart, P::dstPan, P::dstCutoff };
+            for (int k = 0; k < P::modSlots; ++k) { m.slots[(size_t) k].src = srcs[k]; m.slots[(size_t) k].dst = dsts[k]; m.slots[(size_t) k].amount = 0.3f; }
+            m.lfoShape = 4; m.lfoSync = 4; m.steps = 0xAAAA;
+        }
+        setParam (p, "mode", 1.0f);                                 // KEYS on pad 1: held notes stack up
+        const double rate = 48000.0;
+        const int block = 64, blocks = (int) (10.0 * rate) / block;
+        p.prepareToPlay (rate, block);
+        juce::AudioBuffer<float> buf (p.getTotalNumOutputChannels(), block);
+        std::vector<double> ms;
+        ms.reserve ((size_t) blocks);
+        int most = 0;
+        const long allocsBefore = audioAllocs.load();
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::MidiBuffer midi;
+            if (b % 8 == 0)                                         // two new notes every 10.7 ms, never released: voices are stolen
+                for (int k = 0; k < 2; ++k) midi.addEvent (juce::MidiMessage::noteOn (1, 36 + (b / 8 * 2 + k) % 48, (juce::uint8) (40 + (b * 7) % 87)), k);
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            inAudio = true;
+            p.processBlock (buf, midi);
+            inAudio = false;
+            ms.push_back (juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1000.0);
+            most = juce::jmax (most, p.activeVoices());
+            if (b % 64 == 0) p.collectGarbage();
+        }
+        const double blockMs = 1000.0 * block / rate;
+        double sum = 0.0;
+        for (double v : ms) sum += v;
+        std::sort (ms.begin(), ms.end());
+        const double avg = 100.0 * sum / (double) ms.size() / blockMs, p99 = 100.0 * ms[ms.size() * 99 / 100] / blockMs;
+        const int poly = machines()[(size_t) machineIndex (machine)].voices;
+        check (most >= poly && avg < 25.0 && p99 < 75.0 && audioAllocs.load() == allocsBefore,
+               juce::String ("CPU, ") + machine + ": " + juce::String (most) + " voices (" + juce::String (poly) + " + fading) with filter and 6 MOD slots: average "
+                   + juce::String (avg, 1) + "% of real time, 99th-percentile block " + juce::String (p99, 1) + "% (budget 25 / 75), no allocation");
+    }
+
+    // 35. Tails end. After a note-off a voice must finish (not ring on, inaudibly, using CPU) and nothing
+    //     subnormal reaches the output, also from a resonant filter ringing down. Run on a thread whose own
+    //     floating-point mode keeps denormals, so processBlock has to turn them off itself.
+    {
+        using P = Sector9Processor;
+        P p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        p.setPad (0, sine (440.0, 44100.0, 2.0, 0, 88199));
+        setParam (p, P::padParam (0, "release").toRawUTF8(), 1.0f);
+        setParam (p, P::padParam (0, "cutoff").toRawUTF8(), 300.0f);
+        setParam (p, P::padParam (0, "reso").toRawUTF8(), 1.0f);
+        bool ended = false, subnormal = false;
+        std::thread worker ([&]
+        {
+            // default floating-point mode: denormals on (MSVC x64 keeps FTZ/DAZ off unless asked)
+            const auto r = render (p, 48000.0, 48000 * 4, { { 0, on (36) }, { 4800, off (36) } });
+            ended = p.activeVoices() == 0;
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < 48000 * 4; ++i)
+                    subnormal |= std::fpclassify (r.sample (0, c, i)) == FP_SUBNORMAL;
+        });
+        worker.join();
+        check (ended && ! subnormal, "a resonant tail ends within its release (voices back to 0) and leaves no subnormal samples");
+    }
+
+    check (renderAllocs.load() == 0, "no heap allocation or free on the audio thread in any test render: " + juce::String (renderAllocs.load()));
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;

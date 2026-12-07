@@ -1474,6 +1474,7 @@ juce::AudioProcessorEditor* Sector9Processor::createEditor() { return new Sector
 void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto state = params.copyState();
+    state.setProperty ("version", sessionVersion, nullptr);
     for (int p = 0; p < numPads; ++p)
     {
         state.setProperty ("pad" + juce::String (p), sources[(size_t) p].empty() && missing[(size_t) p].isNotEmpty()
@@ -1495,6 +1496,7 @@ void Sector9Processor::setStateInformation (const void* data, int size)
     if (xml == nullptr) return;
     auto state = juce::ValueTree::fromXml (*xml);
     if (! state.isValid()) return;
+    loadedVersion = (int) state.getProperty ("version", 1);        // nothing to convert from 1 yet: 2 only adds the number
     params.replaceState (state);
     const juce::ScopedValueSetter<bool> quiet (recording, false);
     for (int p = 0; p < numPads; ++p)

@@ -62,6 +62,10 @@ public:
     void changeProgramName (int, const juce::String&) override {}
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
+    // Sessions carry a version: 1 = saved before versions (no "version" property), 2 = now. A session from a
+    // newer version loads what this one knows and ignores the rest; loadedSessionVersion() says which it was.
+    static constexpr int sessionVersion = 2;
+    int loadedSessionVersion() const { return loadedVersion; }
 
     // Message thread only.
     int loadFolder (const juce::File& folder);
@@ -274,6 +278,7 @@ private:
     std::array<juce::String, numPads> missing, missingLoop;    // origin and loop edit of pads not found
     void applyLoopEdit (int pad, const juce::String& loop);
     int undoDepth = 0;
+    int loadedVersion = 0;                                     // of the last session restored; 0 = none
     bool recording = true;                                     // off while restoring a session or undoing
     static constexpr size_t maxUndo = 16;
     void openStep (juce::String what);

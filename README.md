@@ -222,8 +222,25 @@ python tools/make_fixtures.py out/fixtures [EFE_DIR] [--real DIR]   # synthetic 
                                                                       # only pointed at, never copied into the repo
 plugin/build/Sector9DiskTests_artefacts/Release/Sector9DiskTests.exe --dump DISK   # what the plugin reads on any disk
 plugin/build/Sector9DiskTests_artefacts/Release/Sector9DiskTests.exe out/fixtures   # C++ readers == Python readers
-plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --snapshot out/fixtures out/shots   # PNGs of both pages
+plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --snapshot out/fixtures out/shots   # PNGs of the pages
+plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --write-session out/fixtures FILE   # a full test session
 ```
+
+Engine robustness, in the engine tests:
+- No heap allocation or free on the audio thread in any test render (counted by replacing `operator new`
+  and `delete` in the test program; every render in the suite is watched, not only the busy-session test).
+- CPU benchmark: KEYS mode with held notes stolen past the machine's polyphony, looped samples, resonant
+  filter, all six MOD slots plus LFO and steps; 10 s at 48 kHz in 64-sample blocks. On the development
+  machine (Release build): Clean 32F, 32 voices, 8% of real time on average, 99th-percentile block 20%;
+  Roland S-760, 24 voices, 5% / 12%; Akai S950, 8 voices, 2% / 4%. Budget checked: 25% / 75%. These are
+  one machine's figures, not a specification, and timing varies from run to run.
+- A resonant release tail ends (voices back to 0) and leaves no subnormal samples, rendered on a thread
+  whose floating-point mode keeps denormals, so processBlock has to switch them off itself.
+- Session versions: sessions are saved with `version="2"`; sessions with no number are version 1.
+  `plugin/Tests/sessions/session_v1.xml` was saved by version 1 (commit 4335193, fixture paths written as
+  `$FIXTURES`) and must load to exactly the state the same steps build now. A session from a newer version
+  loads what this one knows and keeps the rest when saved again. Each later change to the saved state
+  should add a `session_vN.xml` written with `--write-session` before the change.
 
 Fuzzing the disk readers (damaged images must be refused or read, never crash or hang):
 
@@ -236,4 +253,5 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
 Not yet tried in a DAW. Every canvas page now has a working page; what each leaves out of its canvas is
-listed with it above. The LAYERS page cannot add samples from outside the loaded program.
+listed with it above. The LAYERS page cannot add samples from outside the loaded program. Pad names are
+not saved: a reopened slice is named by its range ("STR LONG 1250-2500"), not its number ("STR LONG S02").
