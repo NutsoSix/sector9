@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SECTOR-9 Pad Layers &amp; Round-Robin</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&amp;family=VT323&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#1b1d20}
+a{color:#7cf0c4}a:hover{color:#b8ffe4}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:1280px;height:860px;box-sizing:border-box;padding:10px;background:#1b1d20;font-family:'Chakra Petch',Tahoma,sans-serif;color:#1d2024">
+<div style="height:100%;box-sizing:border-box;background:#c4c7cb;border:1px solid #eef0f2;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:8px">
+
+<div style="display:flex;align-items:center;gap:14px;background:#2a2e33;color:#e8eaed;border-radius:3px;padding:6px 12px;border:1px solid #111">
+<div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:22px;font-weight:700;letter-spacing:3px">SECTOR-9</span><span style="font-size:11px;letter-spacing:2px;color:#a9b0b8">PAD LAYERS &amp; ROUND-ROBIN</span></div>
+<div style="flex:1"></div>
+<nav style="display:flex;gap:3px">
+<a href="Main.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">ENGINE</a>
+<a href="DAC.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">DAC</a>
+<a href="Preamp.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PREAMP</a>
+<a href="Loop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LOOP</a>
+<a href="Chop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOP</a>
+<a href="Layers.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #7cf0c4;border-radius:2px;text-decoration:none;background:#7cf0c4;color:#0d221d">LAYERS</a>
+<a href="Choke.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOKE</a>
+<a href="Print.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PRINT</a>
+<a href="Library.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LIBRARY</a>
+<a href="Stretch.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">STRETCH</a>
+<a href="ModMatrix.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">MOD</a>
+<a href="Routing.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">OUTPUTS</a>
+<a href="Prefs.dc.html" aria-label="Preferences" style="display:flex;align-items:center;padding:4px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</nav>
+</div>
+
+<!-- pads -->
+<div style="display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:4px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:6px 8px">
+<sc-for list="{{pads}}" as="p" hint-placeholder-count="16">
+<button onClick="{{p.pick}}" style="height:40px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;background:{{p.bg}};color:{{p.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">
+<span style="font-size:11px;font-weight:700">{{p.no}}</span><span style="font-family:VT323,monospace;font-size:14px;line-height:14px">{{p.l}}</span>
+</button>
+</sc-for>
+</div>
+
+<div style="display:flex;gap:8px;flex:1;min-height:0">
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px">
+
+<!-- velocity map -->
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:2px"><span>VELOCITY MAP · PAD {{padNo}} · {{padName}}</span><span style="color:#4a4f55">{{layerModeName}} · RAMPS = CROSSFADE</span></div>
+<div style="position:relative;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:8px 10px 26px;display:flex;flex-direction:column;gap:4px">
+<sc-for list="{{bands}}" as="b" hint-placeholder-count="6">
+<div style="display:flex;align-items:center;gap:8px;height:26px">
+<span style="width:28px;font-family:VT323,monospace;font-size:17px;color:{{b.lc}}">L{{b.no}}</span>
+<div style="flex:1;height:100%;position:relative">
+<div style="position:absolute;top:3px;bottom:3px;left:{{b.l}}%;width:{{b.w}}%;background:{{b.c}};border-radius:2px;opacity:{{b.op}}"></div>
+<div style="position:absolute;top:3px;bottom:3px;left:{{b.rl}}%;width:{{b.rw1}}%;background:linear-gradient(to right, transparent, {{b.c}});opacity:{{b.op}}"></div>
+<div style="position:absolute;top:3px;bottom:3px;left:{{b.fl}}%;width:{{b.rw2}}%;background:linear-gradient(to left, transparent, {{b.c}});opacity:{{b.op}}"></div>
+</div>
+<div style="width:86px;display:flex;gap:3px">
+<sc-for list="{{b.dots}}" as="d" hint-placeholder-count="4"><div style="width:9px;height:9px;border-radius:50%;background:{{d}}"></div></sc-for>
+</div>
+</div>
+</sc-for>
+<div style="position:absolute;top:4px;bottom:22px;left:calc(46px + (100% - 150px) * {{velFrac}});width:2px;background:#ff5a4a"></div>
+<div style="position:absolute;bottom:4px;left:46px;right:104px;display:flex;justify-content:space-between;font-family:VT323,monospace;font-size:15px;color:#5fa88f"><span>0</span><span>32</span><span>64</span><span>96</span><span>127</span></div>
+<div style="position:absolute;bottom:4px;right:10px;font-family:VT323,monospace;font-size:15px;color:#5fa88f">RR</div>
+</div>
+</div>
+
+<!-- layer table -->
+<div style="flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:grid;grid-template-columns:30px minmax(0,1fr) 80px 56px 40px 56px 60px 44px 50px;gap:8px;font-size:10px;font-weight:700;letter-spacing:1px;padding:0 10px">
+<span>#</span><span>SAMPLE</span><span>VEL</span><span>XFADE</span><span>RR</span><span>TUNE</span><span>GAIN</span><span>PAN</span><span>OUT</span>
+</div>
+<div style="flex:1;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:4px 0;overflow:hidden">
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="6">
+<div style="display:grid;grid-template-columns:30px minmax(0,1fr) 80px 56px 40px 56px 60px 44px 50px;gap:8px;padding:1px 10px;background:{{r.bg}};color:{{r.fg}};font-family:VT323,monospace;font-size:18px;line-height:21px">
+<span>{{r.no}}</span><span style="white-space:nowrap;overflow:hidden">{{r.name}}</span><span>{{r.vel}}</span><span>{{r.xf}}</span><span>×{{r.rr}}</span><span>{{r.tune}}</span><span>{{r.gain}}</span><span>{{r.pan}}</span><span>{{r.out}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+</div>
+
+<!-- right -->
+<div style="width:300px;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="font-size:11px;font-weight:700;letter-spacing:2px">HIT TEST</div>
+<div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px">
+<sc-for list="{{tests}}" as="t" hint-placeholder-count="5">
+<button onClick="{{t.pick}}" style="height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:{{t.bg}};color:{{t.fg}};border:2px solid #22262a;border-radius:4px;box-shadow:inset 0 -3px 0 rgba(0,0,0,0.25)">
+<span style="font-size:13px;font-weight:700">{{t.n}}</span><span style="font-family:VT323,monospace;font-size:15px">{{t.v}}</span>
+</button>
+</sc-for>
+</div>
+<div style="background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:6px 10px;font-family:VT323,monospace;font-size:18px;line-height:20px;color:#7cf0c4">
+<div style="color:#ffb25a">LAST HIT VEL {{vel}}</div>
+<div>{{hitLine}}</div>
+<div>RR {{rrLine}} · HITS {{hits}}</div>
+</div>
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+<div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
+<div style="font-size:11px;font-weight:700;letter-spacing:2px">{{g.title}}</div>
+<div style="display:grid;grid-template-columns:repeat({{g.cols}},minmax(0,1fr));gap:4px">
+<sc-for list="{{g.opts}}" as="o" hint-placeholder-count="3">
+<button onClick="{{o.pick}}" style="height:30px;font-size:10px;font-weight:700;background:{{o.bg}};color:{{o.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{o.n}}</button>
+</sc-for>
+</div>
+</div>
+</sc-for>
+<div style="flex:1"></div>
+<div style="font-size:11px;font-weight:700;letter-spacing:2px">HUMANIZE ROUND-ROBIN</div>
+<div style="display:flex;justify-content:space-between">
+<sc-for list="{{knobs}}" as="k" hint-placeholder-count="3">
+<div style="display:flex;flex-direction:column;align-items:center;gap:4px;width:88px">
+<div style="width:40px;height:40px;border-radius:50%;background:#2f3338;border:3px solid #dfe2e5;border-bottom-color:#6d7176;border-right-color:#6d7176;display:flex;justify-content:center;transform:rotate({{k.deg}}deg)"><div style="width:3px;height:14px;margin-top:3px;background:#7cf0c4;border-radius:2px"></div></div>
+<div style="font-size:10px;font-weight:700;text-align:center">{{k.n}}</div>
+<div style="font-family:VT323,monospace;font-size:15px;background:#0d221d;color:#7cf0c4;padding:0 5px;border-radius:2px">{{k.v}}</div>
+</div>
+</sc-for>
+</div>
+</div>
+</div>
+
+<div style="display:flex;gap:18px;font-family:VT323,monospace;font-size:17px;color:#2a2e33;padding:0 4px">
+<span>PAD {{padNo}} · {{layerCount}} LAYERS · {{voiceCount}} SAMPLES</span><span>RR {{rrModeName}}</span><span>CURVE {{curveName}}</span><span style="flex:1;text-align:right">AKAI-STYLE VELOCITY XFADE IMPORTED FROM S1000/S3000 PROGRAMS</span>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { pad: 4, vel: 100, hits: 7, rrMode: 2, layerMode: 1, curve: 0 }; }
+  renderVals() {
+    const s = this.state;
+    const P = [['STR SWELL',4,1],['VOX HEY',2,3],['HORN STAB',6,2],['SUB DROP',1,1],['KICK S950',6,4],['SNR BOOM',6,4],['HAT CL',4,6],['HAT OP',3,4],
+               ['PAD OTTO',4,1],['CHOIR 760',2,2],['BASS PLK',3,3],['TRANSWV',1,1],['RHODES',4,2],['VOX CHOP',2,4],['FX RISE',1,1],['RESAMP×3',1,1]];
+    const pads = P.map((p,i)=>({ no:String(i+1).padStart(2,'0'), l:p[1]+'L·'+p[2]+'RR', bg:i===s.pad?'#ff7a1a':'#d7d9dc', fg:'#1d2024', pick:()=>this.setState({pad:i}) }));
+    const [name, n, rr] = P[s.pad];
+    const xf = s.layerMode===1 ? 10 : 0;
+    const curveF = [ (v)=>v, (v)=>Math.round(127*Math.pow(v/127,0.6)), (v)=>Math.round(127*Math.pow(v/127,1.6)), ()=>100 ][s.curve];
+    const v = curveF(s.vel);
+    const layers = Array.from({length:n},(_,i)=>{ const lo = s.layerMode===2?0:Math.round(i*128/n), hi = s.layerMode===2?127:Math.round((i+1)*128/n)-1; return { lo, hi }; });
+    const activeIdx = layers.map((L,i)=> (v>=L.lo-(i>0?xf:0) && v<=L.hi+(i<n-1?xf:0)) ? i : -1).filter(i=>i>=0);
+    const rrIdx = s.hits % rr;
+    const bands = layers.map((L,i)=>{ const on = activeIdx.includes(i);
+      const lo = i>0 ? L.lo - xf : L.lo, hi = i<n-1 ? L.hi + xf : L.hi;
+      const rw = xf*2/127*100;
+      return { no:i+1, l:((lo + (i>0?xf*2:0))/127*100).toFixed(1), w:Math.max(1,((hi-lo-(i>0?xf*2:0)-(i<n-1?xf*2:0))/127*100)).toFixed(1),
+        rl:(lo/127*100).toFixed(1), fl:((hi/127*100)-rw).toFixed(1), rw1: i>0&&xf ? rw.toFixed(1) : 0, rw2: i<n-1&&xf ? rw.toFixed(1) : 0,
+        c: on?'#ff7a1a':'#7cf0c4', op: on?1:0.55, lc: on?'#ff7a1a':'#7cf0c4',
+        dots: Array.from({length:rr},(_,k)=> on && k===rrIdx ? '#ff7a1a' : '#2c6655') }; });
+    const rows = layers.map((L,i)=>{ const on = activeIdx.includes(i); return { no:'L'+(i+1), name:name.replace(/[^A-Z0-9]/g,'_')+'_V'+(i+1)+'_RR1–'+rr,
+      vel:L.lo+'–'+L.hi, xf: xf?xf+'':'—', rr, tune:(i%3===1?'+3':'0')+' ct', gain:'−'+((n-1-i)*1.5).toFixed(1)+'dB', pan:i%2?'R4':'C', out:'O'+(s.pad+1),
+      bg: on?'#7cf0c4':'transparent', fg: on?'#0d221d':'#7cf0c4' }; });
+    const T = [['PP',20],['P',45],['MF',72],['F',100],['FF',124]];
+    const tests = T.map(t=>({ n:t[0], v:'v'+t[1], bg: s.vel===t[1]?'#ff7a1a':'#3a3f45', fg: s.vel===t[1]?'#1d2024':'#e8eaed', pick:()=>this.setState({vel:t[1], hits:s.hits+1}) }));
+    const mk = (title, key, names, cols) => ({ title, cols, opts: names.map((nn,i)=>({ n:nn, bg:i===s[key]?'#2a2e33':'#d7d9dc', fg:i===s[key]?'#7cf0c4':'#1d2024', pick:()=>this.setState({[key]:i}) })) });
+    const rrNames = ['CYCLE','RANDOM','RND NO REPEAT'], lmNames = ['VEL SWITCH','VEL XFADE','STACK ALL'], cNames = ['LINEAR','SOFT','HARD','FIXED 100'];
+    const groups = [mk('LAYER MODE','layerMode',lmNames,3), mk('ROUND-ROBIN','rrMode',rrNames,3), mk('VELOCITY CURVE','curve',cNames,4)];
+    const knobs = [['TUNE DRIFT','±4 ct',-20],['LEVEL DRIFT','±1.2dB',-40],['START JITTER','0–6 ms',10]].map(k=>({ n:k[0], v:k[1], deg:k[2] }));
+    const hitLine = activeIdx.length ? ('PLAYS L'+activeIdx.map(i=>i+1).join(' + L') + (activeIdx.length>1&&s.layerMode!==2?' (BLEND)':'')) : 'NO LAYER';
+    return { pads, bands, rows, tests, groups, knobs, padNo:String(s.pad+1).padStart(2,'0'), padName:name, layerModeName:lmNames[s.layerMode],
+      velFrac:(v/127).toFixed(3), vel: s.curve===0 ? String(s.vel) : s.vel+' → '+v, hitLine, rrLine:(rrIdx+1)+'/'+rr, hits:s.hits,
+      layerCount:n, voiceCount:n*rr, rrModeName:rrNames[s.rrMode], curveName:cNames[s.curve] };
+  }
+}
+</script>
+</body>
+</html>

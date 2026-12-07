@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SECTOR-9 Preferences</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&amp;family=VT323&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#1b1d20}
+a{color:#7cf0c4}a:hover{color:#b8ffe4}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:1280px;height:860px;box-sizing:border-box;padding:10px;background:#1b1d20;font-family:'Chakra Petch',Tahoma,sans-serif;color:#1d2024">
+<div style="height:100%;box-sizing:border-box;background:#c4c7cb;border:1px solid #eef0f2;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:8px">
+
+<div style="display:flex;align-items:center;gap:14px;background:#2a2e33;color:#e8eaed;border-radius:3px;padding:6px 12px;border:1px solid #111">
+<div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:22px;font-weight:700;letter-spacing:3px">SECTOR-9</span><span style="font-size:11px;letter-spacing:2px;color:#a9b0b8">PREFERENCES</span></div>
+<div style="flex:1"></div>
+<nav style="display:flex;gap:3px">
+<a href="Main.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">ENGINE</a>
+<a href="DAC.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">DAC</a>
+<a href="Preamp.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PREAMP</a>
+<a href="Loop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LOOP</a>
+<a href="Chop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOP</a>
+<a href="Layers.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LAYERS</a>
+<a href="Choke.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOKE</a>
+<a href="Print.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PRINT</a>
+<a href="Library.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LIBRARY</a>
+<a href="Stretch.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">STRETCH</a>
+<a href="ModMatrix.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">MOD</a>
+<a href="Routing.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">OUTPUTS</a>
+<a href="Prefs.dc.html" aria-label="Preferences" style="display:flex;align-items:center;padding:4px 6px;border:1px solid #7cf0c4;border-radius:2px;text-decoration:none;background:#7cf0c4;color:#0d221d"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</nav>
+</div>
+
+<div style="flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:8px">
+
+<!-- audio -->
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:10px">
+<div style="font-size:12px;font-weight:700;letter-spacing:2px">AUDIO ENGINE</div>
+<sc-for list="{{audio}}" as="g" hint-placeholder-count="4">
+<div style="display:flex;align-items:center;gap:8px"><span style="width:120px;font-size:11px;font-weight:700">{{g.title}}</span>
+<div style="flex:1;display:grid;grid-template-columns:repeat({{g.cols}},minmax(0,1fr));gap:4px">
+<sc-for list="{{g.opts}}" as="o" hint-placeholder-count="3"><button onClick="{{o.pick}}" style="height:30px;font-size:10px;font-weight:700;background:{{o.bg}};color:{{o.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{o.n}}</button></sc-for>
+</div></div>
+</sc-for>
+<div style="flex:1"></div>
+<div style="background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:6px 10px;font-family:VT323,monospace;font-size:18px;line-height:20px;color:{{lcd}}">
+<div>CPU {{cpu}} · VOICES {{voices}}</div>
+<div>ENGINE {{rateName}} · 32F INTERNAL</div>
+</div>
+</div>
+
+<!-- disk -->
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:10px">
+<div style="font-size:12px;font-weight:700;letter-spacing:2px">DISK &amp; CACHE</div>
+<div style="font-size:11px;font-weight:700">CRATE FOLDERS</div>
+<div style="flex:1;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:6px 10px;font-family:VT323,monospace;font-size:18px;line-height:21px;color:{{lcd}};overflow:hidden">
+<sc-for list="{{crates}}" as="c" hint-placeholder-count="4"><div style="display:flex;justify-content:space-between"><span>{{c.p}}</span><span style="opacity:0.7">{{c.n}}</span></div></sc-for>
+</div>
+<div style="display:flex;gap:4px">
+<button style="flex:1;height:30px;font-size:10px;font-weight:700;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">+ ADD FOLDER</button>
+<button style="flex:1;height:30px;font-size:10px;font-weight:700;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">RESCAN ALL</button>
+</div>
+<sc-for list="{{disk}}" as="g" hint-placeholder-count="3">
+<div style="display:flex;align-items:center;gap:8px"><span style="width:120px;font-size:11px;font-weight:700">{{g.title}}</span>
+<div style="flex:1;display:grid;grid-template-columns:repeat({{g.cols}},minmax(0,1fr));gap:4px">
+<sc-for list="{{g.opts}}" as="o" hint-placeholder-count="3"><button onClick="{{o.pick}}" style="height:30px;font-size:10px;font-weight:700;background:{{o.bg}};color:{{o.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{o.n}}</button></sc-for>
+</div></div>
+</sc-for>
+</div>
+
+<!-- midi -->
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:10px">
+<div style="font-size:12px;font-weight:700;letter-spacing:2px">MIDI</div>
+<sc-for list="{{midi}}" as="g" hint-placeholder-count="3">
+<div style="display:flex;align-items:center;gap:8px"><span style="width:120px;font-size:11px;font-weight:700">{{g.title}}</span>
+<div style="flex:1;display:grid;grid-template-columns:repeat({{g.cols}},minmax(0,1fr));gap:4px">
+<sc-for list="{{g.opts}}" as="o" hint-placeholder-count="3"><button onClick="{{o.pick}}" style="height:30px;font-size:10px;font-weight:700;background:{{o.bg}};color:{{o.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{o.n}}</button></sc-for>
+</div></div>
+</sc-for>
+<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;margin-top:2px"><span>MIDI LEARN</span><span style="color:#4a4f55">PICK A ROW, THEN MOVE A CONTROL</span></div>
+<div style="flex:1;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:4px 0;overflow:hidden">
+<sc-for list="{{learn}}" as="r" hint-placeholder-count="6">
+<button onClick="{{r.pick}}" style="display:flex;width:100%;gap:10px;border:0;padding:1px 10px;text-align:left;background:{{r.bg}};color:{{r.fg}};font-family:VT323,monospace;font-size:18px;line-height:20px">
+<span style="width:70px">{{r.cc}}</span><span style="flex:1">{{r.p}}</span>
+</button>
+</sc-for>
+</div>
+</div>
+
+<!-- interface -->
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:10px">
+<div style="font-size:12px;font-weight:700;letter-spacing:2px">INTERFACE</div>
+<sc-for list="{{ui}}" as="g" hint-placeholder-count="5">
+<div style="display:flex;align-items:center;gap:8px"><span style="width:120px;font-size:11px;font-weight:700">{{g.title}}</span>
+<div style="flex:1;display:grid;grid-template-columns:repeat({{g.cols}},minmax(0,1fr));gap:4px">
+<sc-for list="{{g.opts}}" as="o" hint-placeholder-count="3"><button onClick="{{o.pick}}" style="height:30px;font-size:10px;font-weight:700;background:{{o.bg}};color:{{o.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{o.n}}</button></sc-for>
+</div></div>
+</sc-for>
+<div style="flex:1"></div>
+<div style="background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:6px 10px;font-family:VT323,monospace;font-size:18px;line-height:20px;color:{{lcd}}">
+<div>LCD PREVIEW · {{lcdName}}</div>
+<div>WINDOW {{scaleName}} · {{winSize}}</div>
+</div>
+</div>
+
+<!-- project -->
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:10px">
+<div style="font-size:12px;font-weight:700;letter-spacing:2px">PROJECT &amp; STATE</div>
+<sc-for list="{{proj}}" as="g" hint-placeholder-count="3">
+<div style="display:flex;flex-direction:column;gap:4px"><span style="font-size:11px;font-weight:700">{{g.title}}</span>
+<div style="display:grid;grid-template-columns:repeat({{g.cols}},minmax(0,1fr));gap:4px">
+<sc-for list="{{g.opts}}" as="o" hint-placeholder-count="3"><button onClick="{{o.pick}}" style="height:30px;font-size:10px;font-weight:700;background:{{o.bg}};color:{{o.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{o.n}}</button></sc-for>
+</div></div>
+</sc-for>
+<div style="flex:1"></div>
+<div style="font-size:11px;line-height:1.4;color:#2a2e33">{{saveNote}}</div>
+</div>
+
+<!-- about -->
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:10px">
+<div style="font-size:12px;font-weight:700;letter-spacing:2px">ABOUT</div>
+<div style="flex:1;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:10px 12px;font-family:VT323,monospace;font-size:19px;line-height:22px;color:{{lcd}}">
+<div style="font-size:30px;line-height:32px">SECTOR-9</div>
+<div>LEGACY DISK SAMPLER · v27.0</div>
+<div>VST3 · AU · CLAP · 64-BIT</div>
+<div style="margin-top:8px">READS ROLAND S-50/550/760</div>
+<div>AKAI S950/S1000/S3000/MPC</div>
+<div>ENSONIQ EPS/EPS-16+/ASR-10</div>
+<div style="margin-top:8px;opacity:0.7">MACHINE MODELS ARE BEHAVIOURAL.</div>
+<div style="opacity:0.7">NAMES BELONG TO THEIR OWNERS.</div>
+</div>
+<div style="display:flex;gap:4px">
+<button style="flex:1;height:30px;font-size:10px;font-weight:700;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">CHECK FOR UPDATES</button>
+<button style="flex:1;height:30px;font-size:10px;font-weight:700;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">RESET ALL PREFS</button>
+</div>
+</div>
+</div>
+
+<div style="display:flex;gap:18px;font-family:VT323,monospace;font-size:17px;color:#2a2e33;padding:0 4px">
+<span>PREFS APPLY TO EVERY INSTANCE</span><span>SKIN {{skinName}}</span><span style="flex:1;text-align:right">SAVED TO USER FOLDER · NOT TO THE PROJECT</span>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { rate:0, quality:1, offline:1, voices:1, cache:1, index:0, preload:1, padmap:0, chan:0, mpe:0, learnRow:1, skin:0, lcd:0, scale:1, knob:1, tips:0, save:0, missing:1, undo:1 }; }
+  renderVals() {
+    const s = this.state;
+    const mk = (title, key, nn, cols) => ({ title, cols: cols || nn.length, opts: nn.map((n,i)=>({ n, bg:i===s[key]?'#2a2e33':'#d7d9dc', fg:i===s[key]?'#7cf0c4':'#1d2024', pick:()=>this.setState({[key]:i}) })) });
+    const rates = ['HOST','96 kHz','192 kHz'], voiceN = ['32','64','128'];
+    const audio = [mk('ENGINE RATE','rate',rates), mk('REALTIME QUALITY','quality',['ECO','HQ','ULTRA']), mk('OFFLINE RENDER','offline',['SAME','ULTRA']), mk('VOICE LIMIT','voices',voiceN)];
+    const disk = [mk('CACHE SIZE','cache',['256 MB','1 GB','4 GB']), mk('INDEX ON START','index',['ON','OFF']), mk('PRELOAD','preload',['HEADERS','64 KB','FULL'])];
+    const midi = [mk('PAD NOTE MAP','padmap',['C1 UP','C2 UP','GM DRUMS']), mk('CHANNEL','chan',['OMNI','CH 10','PER PAD']), mk('MPE','mpe',['OFF','ON'])];
+    const L = [['CC 1','MOD WHEEL → LOOP START'],['CC 74','PAD CUTOFF (SELECTED PAD)'],['CC 71','PAD RESONANCE'],['CC 20','PREAMP INPUT DRIVE'],['CC 21','DAC BIT DEPTH'],['CC 22','DUCK DEPTH · GROUP B'],['—','UNASSIGNED']];
+    const learn = L.map((r,i)=>({ cc: i===s.learnRow ? 'LEARN…' : r[0], p:r[1], bg:i===s.learnRow?'#ff7a1a':'transparent', fg:i===s.learnRow?'#1d2024':'#7cf0c4', pick:()=>this.setState({learnRow:i}) }));
+    const lcds = [['CYAN','#7cf0c4'],['AMBER','#ffb25a'],['GREEN','#9fe870'],['ICE BLUE','#8fd3ff']];
+    const scales = ['100%','125%','150%','200%'];
+    const ui = [mk('SKIN','skin',['SILVER 1999','GUNMETAL','BEIGE 1996']), mk('LCD COLOUR','lcd',lcds.map(l=>l[0])), mk('WINDOW SCALE','scale',scales), mk('KNOB DRAG','knob',['CIRCULAR','VERTICAL','HORIZ.']), mk('TOOLTIPS','tips',['ON','OFF'])];
+    const saveOpts = ['REFERENCE IMAGES','EMBED SAMPLES','COLLECT TO FOLDER'];
+    const proj = [mk('SAVE SAMPLES AS','save',saveOpts,3), mk('MISSING DISK IMAGES','missing',['ASK','SEARCH CRATES','PLAY OFFLINE'],3), mk('UNDO DEPTH','undo',['50','200','UNLIMITED'],3)];
+    const notes = ['Small projects. Opening the session on another machine needs the same disk images in a crate folder.','Self-contained projects. Only the samples you used are stored, not whole images.','Copies used images next to the project file, so the folder can be zipped and shared.'];
+    const crates = [['D:\\SAMPLES\\AKAI_ISO','14 IMAGES'],['D:\\SAMPLES\\ENSONIQ','9 IMAGES'],['E:\\FLOPPY_RIPS\\ROLAND','11 IMAGES'],['~\\DOWNLOADS\\HFE','4 IMAGES']].map(c=>({ p:c[0], n:c[1] }));
+    const mult = [1,1.25,1.5,2][s.scale];
+    return { audio, disk, midi, ui, proj, learn, crates, lcd:lcds[s.lcd][1], lcdName:lcds[s.lcd][0], scaleName:scales[s.scale],
+      winSize: Math.round(1280*mult)+' × '+Math.round(860*mult), rateName:rates[s.rate], cpu:['4%','7%','12%'][s.quality], voices:voiceN[s.voices],
+      saveNote:notes[s.save], skinName:['SILVER 1999','GUNMETAL','BEIGE 1996'][s.skin] };
+  }
+}
+</script>
+</body>
+</html>

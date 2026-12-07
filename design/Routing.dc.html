@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SECTOR-9 16-Output Routing</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&amp;family=VT323&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#1b1d20}
+a{color:#7cf0c4}a:hover{color:#b8ffe4}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:1280px;height:860px;box-sizing:border-box;padding:10px;background:#1b1d20;font-family:'Chakra Petch',Tahoma,sans-serif;color:#1d2024">
+<div style="height:100%;box-sizing:border-box;background:#c4c7cb;border:1px solid #eef0f2;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:8px">
+
+<div style="display:flex;align-items:center;gap:14px;background:#2a2e33;color:#e8eaed;border-radius:3px;padding:6px 12px;border:1px solid #111">
+<div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:22px;font-weight:700;letter-spacing:3px">SECTOR-9</span><span style="font-size:11px;letter-spacing:2px;color:#a9b0b8">16 STEREO OUTPUT ROUTING</span></div>
+<div style="flex:1"></div>
+<nav style="display:flex;gap:3px">
+<a href="Main.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">ENGINE</a>
+<a href="DAC.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">DAC</a>
+<a href="Preamp.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PREAMP</a>
+<a href="Loop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LOOP</a>
+<a href="Chop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOP</a>
+<a href="Layers.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LAYERS</a>
+<a href="Choke.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOKE</a>
+<a href="Print.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PRINT</a>
+<a href="Library.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LIBRARY</a>
+<a href="Stretch.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">STRETCH</a>
+<a href="ModMatrix.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">MOD</a>
+<a href="Routing.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #7cf0c4;border-radius:2px;text-decoration:none;background:#7cf0c4;color:#0d221d">OUTPUTS</a>
+<a href="Prefs.dc.html" aria-label="Preferences" style="display:flex;align-items:center;padding:4px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</nav>
+</div>
+
+<div style="display:flex;gap:8px">
+<!-- matrix -->
+<div style="flex:1;display:flex;flex-direction:column;gap:4px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:2px"><span>PAD → OUTPUT MATRIX</span><span style="color:#4a4f55">CLICK A CELL TO ROUTE</span></div>
+<div style="display:grid;grid-template-columns:130px repeat(16,minmax(0,1fr));gap:3px;font-size:10px;font-weight:700;text-align:center">
+<span></span>
+<sc-for list="{{outHdr}}" as="h" hint-placeholder-count="16"><span>{{h}}</span></sc-for>
+</div>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="16">
+<div style="display:grid;grid-template-columns:130px repeat(16,minmax(0,1fr));gap:3px;align-items:center">
+<span style="font-family:VT323,monospace;font-size:17px;line-height:18px;color:#1d2024">{{r.no}} {{r.name}}</span>
+<sc-for list="{{r.cells}}" as="c" hint-placeholder-count="16">
+<button onClick="{{c.pick}}" aria-label="{{c.label}}" style="height:18px;padding:0;background:{{c.bg}};border:1px solid {{c.bd}};border-radius:2px"></button>
+</sc-for>
+</div>
+</sc-for>
+</div>
+
+<!-- settings -->
+<div style="width:280px;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="font-size:11px;font-weight:700;letter-spacing:2px">OUTPUT MODE</div>
+<sc-for list="{{modes}}" as="m" hint-placeholder-count="3">
+<button onClick="{{m.pick}}" style="height:34px;text-align:left;padding:0 10px;font-size:11px;font-weight:700;letter-spacing:1px;background:{{m.bg}};color:{{m.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{m.n}}</button>
+</sc-for>
+<div style="background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:8px 10px;font-family:VT323,monospace;font-size:18px;line-height:20px;color:#7cf0c4">
+<div style="color:#ffb25a">{{modeNote}}</div>
+<div>DAW SEES {{dawCount}} CHANNELS</div>
+<div>MAIN MIX ALSO ON OUT 1</div>
+<div>FX SENDS FOLLOW PAD</div>
+<div style="color:#5fa88f">LATENCY 0 SMP · PDC OK</div>
+</div>
+<div style="font-size:11px;font-weight:700;letter-spacing:2px;margin-top:4px">HARDWARE INSERT</div>
+<div style="background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:8px 10px;font-family:VT323,monospace;font-size:18px;line-height:20px;color:#7cf0c4">
+<div>OUT 5 → SP-12 RESAMPLE</div>
+<div>OUT 9 → TAPE / SPRING</div>
+<div style="color:#5fa88f">PING ROUND TRIP 3.1ms</div>
+</div>
+<div style="flex:1"></div>
+<button style="height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">AUTO-ROUTE BY STEM</button>
+<button style="height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">SUM ALL TO OUT 1</button>
+</div>
+</div>
+
+<!-- strips -->
+<div style="flex:1;min-height:0;display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:5px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<sc-for list="{{strips}}" as="s" hint-placeholder-count="16">
+<div style="display:flex;flex-direction:column;align-items:center;gap:4px;background:#3a3f45;border:1px solid #22262a;border-radius:3px;padding:5px 3px;color:#e8eaed">
+<span style="font-size:11px;font-weight:700">OUT {{s.no}}</span>
+<span style="font-family:VT323,monospace;font-size:15px;color:#ffb25a;white-space:nowrap">{{s.bus}}</span>
+<div style="flex:1;display:flex;gap:6px;align-items:stretch;min-height:0">
+<div style="display:flex;flex-direction:column-reverse;gap:2px;width:7px">
+<sc-for list="{{s.segs}}" as="g" hint-placeholder-count="12"><div style="flex:1;background:{{g}};border-radius:1px"></div></sc-for>
+</div>
+<div style="position:relative;width:8px;background:#15181b;border-radius:3px">
+<div style="position:absolute;left:-8px;width:24px;height:12px;bottom:{{s.fader}}%;background:#dfe2e5;border:1px solid #6d7176;border-radius:2px"></div>
+</div>
+</div>
+<span style="font-family:VT323,monospace;font-size:15px;color:#7cf0c4">{{s.db}}</span>
+<span style="font-size:9px;font-weight:700;letter-spacing:1px;padding:1px 4px;border-radius:2px;background:{{s.insBg}};color:{{s.insFg}}">{{s.ins}}</span>
+</div>
+</sc-for>
+</div>
+
+<div style="display:flex;gap:18px;font-family:VT323,monospace;font-size:17px;color:#2a2e33;padding:0 4px">
+<span>ROUTED {{routed}}/16 PADS</span><span>OUTS IN USE {{used}}</span><span>PAD 05 DUCKS PAD 04 −9dB · HATS CHOKE</span><span style="flex:1;text-align:right">VST3 MULTI-OUT · AU · CLAP</span>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { map:[0,1,2,3,4,5,6,6,7,8,9,10,11,12,13,14], mode:0 }; }
+  renderVals() {
+    const s = this.state;
+    const names = ['STR SWELL','VOX HEY','HORN STAB','SUB DROP','KICK S950','SNR BOOM','HAT CL','HAT OP','PAD OTTO','CHOIR 760','BASS PLK','TRANSWV','RHODES','VOX CHOP','FX RISE','RESAMP×3'];
+    const rows = names.map((n,p)=>({ no:String(p+1).padStart(2,'0'), name:n,
+      cells: Array.from({length:16},(_,o)=>{ const on = s.map[p]===o; return { label:'Route pad '+(p+1)+' to output '+(o+1),
+        bg: on?'#ff7a1a':((p+o)%2?'#cfd2d5':'#c3c6ca'), bd: on?'#8a3f08':'#9a9ea3',
+        pick:()=>{ const m=s.map.slice(); m[p]=o; this.setState({map:m}); } }; }) }));
+    const buses = ['STRINGS','VOX','HORNS','808 SUB','KICK','SNARE','HATS','KEYS','CHOIR','BASS','TWAVE','RHODES','CHOPS','FX','RESAMP','SPARE'];
+    const used = new Set(s.map);
+    const strips = Array.from({length:16},(_,o)=>{
+      const live = used.has(o); const lvl = live ? 5 + ((o*7)%6) : 0;
+      return { no:o+1, bus:buses[o], fader: live?55+((o*13)%25):40, db: live?('−'+((o*3)%9)+'.'+(o%10)):'−∞',
+        ins: o===4?'HW: SP-12':o===8?'HW: TAPE':'NO INSERT', insBg: (o===4||o===8)?'#ff7a1a':'#2a2e33', insFg:(o===4||o===8)?'#1d2024':'#a9b0b8',
+        segs: Array.from({length:12},(_,i)=> i<lvl ? (i>=10?'#ff5a4a':i>=8?'#ffb25a':'#43e08f') : '#1d2024') };
+    });
+    const modeList = [['16 × STEREO','Each pad gets its own stereo pair',32],['32 × MONO','Kick, snare and bass as mono feeds',32],['8 × STEREO + MAIN','Group buses for lighter sessions',18]];
+    const modes = modeList.map((m,i)=>({ n:m[0], bg:i===s.mode?'#2a2e33':'#d7d9dc', fg:i===s.mode?'#7cf0c4':'#1d2024', pick:()=>this.setState({mode:i}) }));
+    return { rows, strips, modes, outHdr:Array.from({length:16},(_,i)=>String(i+1)),
+      modeNote: modeList[s.mode][1].toUpperCase(), dawCount: modeList[s.mode][2], routed:16, used:used.size };
+  }
+}
+</script>
+</body>
+</html>

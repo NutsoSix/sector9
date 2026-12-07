@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SECTOR-9 Modulation Matrix</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&amp;family=VT323&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#1b1d20}
+a{color:#7cf0c4}a:hover{color:#b8ffe4}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:1280px;height:860px;box-sizing:border-box;padding:10px;background:#1b1d20;font-family:'Chakra Petch',Tahoma,sans-serif;color:#1d2024">
+<div style="height:100%;box-sizing:border-box;background:#c4c7cb;border:1px solid #eef0f2;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:8px">
+
+<div style="display:flex;align-items:center;gap:14px;background:#2a2e33;color:#e8eaed;border-radius:3px;padding:6px 12px;border:1px solid #111">
+<div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:22px;font-weight:700;letter-spacing:3px">SECTOR-9</span><span style="font-size:11px;letter-spacing:2px;color:#a9b0b8">PER-SLICE MODULATION</span></div>
+<div style="flex:1"></div>
+<nav style="display:flex;gap:3px">
+<a href="Main.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">ENGINE</a>
+<a href="DAC.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">DAC</a>
+<a href="Preamp.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PREAMP</a>
+<a href="Loop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LOOP</a>
+<a href="Chop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOP</a>
+<a href="Layers.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LAYERS</a>
+<a href="Choke.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOKE</a>
+<a href="Print.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PRINT</a>
+<a href="Library.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LIBRARY</a>
+<a href="Stretch.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">STRETCH</a>
+<a href="ModMatrix.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #7cf0c4;border-radius:2px;text-decoration:none;background:#7cf0c4;color:#0d221d">MOD</a>
+<a href="Routing.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">OUTPUTS</a>
+<a href="Prefs.dc.html" aria-label="Preferences" style="display:flex;align-items:center;padding:4px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</nav>
+</div>
+
+<!-- slice tabs -->
+<div style="display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:4px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:6px 8px">
+<sc-for list="{{slices}}" as="t" hint-placeholder-count="16">
+<button onClick="{{t.pick}}" style="height:34px;font-size:11px;font-weight:700;background:{{t.bg}};color:{{t.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{t.n}}</button>
+</sc-for>
+</div>
+
+<div style="display:flex;gap:8px;flex:1;min-height:0">
+<!-- matrix -->
+<div style="flex:1;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:2px"><span>MATRIX · SLICE {{sliceNo}} · {{sliceName}}</span><span style="color:#4a4f55">NON-DESTRUCTIVE · 10 SLOTS</span></div>
+<div style="display:grid;grid-template-columns:30px 150px 20px 190px minmax(0,1fr) 110px;gap:8px;font-size:10px;font-weight:700;letter-spacing:1px;padding:0 10px">
+<span>#</span><span>SOURCE</span><span></span><span>DESTINATION</span><span>AMOUNT</span><span>VIA</span>
+</div>
+<div style="flex:1;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:6px 0;display:flex;flex-direction:column;justify-content:space-around">
+<sc-for list="{{slots}}" as="m" hint-placeholder-count="10">
+<div style="display:grid;grid-template-columns:30px 150px 20px 190px minmax(0,1fr) 110px;gap:8px;align-items:center;padding:0 10px;font-family:VT323,monospace;font-size:19px;color:#7cf0c4">
+<span style="color:#5fa88f">{{m.no}}</span><span>{{m.src}}</span><span style="color:#5fa88f">→</span><span style="color:#ffb25a">{{m.dst}}</span>
+<div style="height:10px;background:#1f4a3e;border-radius:2px;position:relative"><div style="position:absolute;top:0;bottom:0;left:{{m.l}}%;width:{{m.w}}%;background:{{m.c}};border-radius:2px"></div></div>
+<span>{{m.via}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+
+<!-- env + lfo -->
+<div style="width:380px;display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="font-size:11px;font-weight:700;letter-spacing:2px">ENVELOPE · DADSR + HOLD</div>
+<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;height:170px">
+<sc-for list="{{env}}" as="e" hint-placeholder-count="6">
+<div style="display:flex;flex-direction:column;align-items:center;gap:4px">
+<div style="flex:1;position:relative;width:8px;background:#15181b;border-radius:3px">
+<div style="position:absolute;left:-10px;width:28px;height:12px;bottom:{{e.p}}%;background:#dfe2e5;border:1px solid #6d7176;border-radius:2px"></div>
+</div>
+<span style="font-size:11px;font-weight:700">{{e.n}}</span>
+<span style="font-family:VT323,monospace;font-size:16px;background:#0d221d;color:#7cf0c4;padding:0 4px;border-radius:2px">{{e.v}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:2px"><span>LFO 1</span><span style="color:#4a4f55">SYNC 1/8 · RETRIG</span></div>
+<div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px">
+<sc-for list="{{shapes}}" as="s" hint-placeholder-count="5">
+<button onClick="{{s.pick}}" style="height:34px;font-size:11px;font-weight:700;background:{{s.bg}};color:{{s.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{s.n}}</button>
+</sc-for>
+</div>
+<div style="flex:1;position:relative;background:#0d221d;border:2px solid #2b2f33;border-radius:2px">
+<svg viewBox="0 0 300 100" preserveAspectRatio="none" style="position:absolute;inset:8px;width:calc(100% - 16px);height:calc(100% - 16px)" aria-hidden="true"><polyline points="{{lfoPts}}" fill="none" stroke="#ffb25a" stroke-width="2"></polyline></svg>
+</div>
+</div>
+</div>
+</div>
+
+<!-- step seq -->
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:2px"><span>STEP SEQUENCER → LOOP START (TRANSWAVE SCAN)</span><span style="color:#4a4f55">16 STEPS · 1/16 · CLICK TO TOGGLE</span></div>
+<div style="display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:5px;height:80px">
+<sc-for list="{{steps}}" as="s" hint-placeholder-count="16">
+<button onClick="{{s.pick}}" aria-label="{{s.label}}" style="position:relative;padding:0;background:#2a2e33;border:1px solid #22262a;border-radius:3px;overflow:hidden">
+<div style="position:absolute;left:3px;right:3px;bottom:3px;height:{{s.h}}%;background:{{s.c}};border-radius:2px"></div>
+</button>
+</sc-for>
+</div>
+</div>
+
+<div style="display:flex;gap:18px;font-family:VT323,monospace;font-size:17px;color:#2a2e33;padding:0 4px">
+<span>SLICE {{sliceNo}}</span><span>LFO {{shapeName}}</span><span>STEPS ON {{stepsOn}}/16</span><span style="flex:1;text-align:right">ROLAND TVA/TVF · AKAI XFADE · ENSONIQ TRANSWAVE → MAPPED HERE ON LOAD</span>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { slice: 11, shape: 0, steps: [1,0,1,1,0,1,0,1,1,1,0,1,0,0,1,1] }; }
+  renderVals() {
+    const s = this.state;
+    const names = ['STR SWELL','VOX HEY','HORN STAB','SUB DROP','KICK S950','SNR BOOM','HAT CL','HAT OP','PAD OTTO','CHOIR 760','BASS PLK','TRANSWV','RHODES','VOX CHOP','FX RISE','RESAMP×3'];
+    const slices = names.map((n,i)=>({ n:String(i+1).padStart(2,'0'), bg:i===s.slice?'#ff7a1a':'#d7d9dc', fg:'#1d2024', pick:()=>this.setState({slice:i}) }));
+    const rows = [
+      ['MOD WHEEL','LOOP START',0,62,'—'],['ENV 1','CUTOFF',0,48,'VELOCITY'],['LFO 1','PITCH',40,10,'AFTERTOUCH'],['STEP SEQ','LOOP START',0,35,'—'],
+      ['VELOCITY','AMP',0,70,'—'],['AFTERTOUCH','RESONANCE',0,28,'—'],['LFO 1','PAN',30,40,'—'],['KEY TRACK','DAC CLOCK',0,55,'—'],
+      ['RANDOM','SAMPLE START',0,18,'—'],['ENV 1','DRIVE',0,24,'MOD WHEEL']];
+    const slots = rows.map((r,i)=>{ const sh=((s.slice*7+i*3)%15)-7; return { no:String(i+1).padStart(2,'0'), src:r[0], dst:r[1], via:r[4],
+      l:r[2], w:Math.max(5,Math.min(100-r[2], r[3]+sh)), c: r[2]>0?'#ffb25a':'#7cf0c4' }; });
+    const env = [['DLY','0ms',2],['ATK','12ms',14],['HLD','40ms',22],['DCY','210ms',46],['SUS','44%',44],['REL','380ms',58]].map(e=>({ n:e[0], v:e[1], p:e[2] }));
+    const shapeList = ['SINE','TRI','SAW','SQR','S&amp;H'];
+    const shapeNames = ['SINE','TRI','SAW','SQR','S+H'];
+    const shapes = shapeNames.map((n,i)=>({ n, bg:i===s.shape?'#2a2e33':'#d7d9dc', fg:i===s.shape?'#7cf0c4':'#1d2024', pick:()=>this.setState({shape:i}) }));
+    const pts = [];
+    for (let x=0;x<=300;x+=5){ const ph=(x/75)%1; let y;
+      if (s.shape===0) y=Math.sin(ph*2*Math.PI);
+      else if (s.shape===1) y=1-4*Math.abs(ph-0.5);
+      else if (s.shape===2) y=1-2*ph;
+      else if (s.shape===3) y=ph<0.5?1:-1;
+      else y=[0.6,-0.3,0.9,-0.8][Math.floor(x/75)%4];
+      pts.push(x+','+(50-y*42).toFixed(1)); }
+    const steps = s.steps.map((on,i)=>({ label:'Step '+(i+1)+(on?' on':' off'), h: on ? 25+((i*37+s.slice*11)%70) : 6, c: on?(i%4===0?'#ff7a1a':'#7cf0c4'):'#3f454c',
+      pick:()=>{ const st=s.steps.slice(); st[i]=st[i]?0:1; this.setState({steps:st}); } }));
+    return { slices, slots, env, shapes, steps, lfoPts:pts.join(' '), sliceNo:String(s.slice+1).padStart(2,'0'), sliceName:names[s.slice],
+      shapeName:shapeNames[s.shape], stepsOn:s.steps.filter(Boolean).length };
+  }
+}
+</script>
+</body>
+</html>

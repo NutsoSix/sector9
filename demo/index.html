@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SECTOR-9 Sound Demo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=VT323&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a working plugin window, terse hardware labels, honest about what is known
+   IDEA: the SECTOR-9 rack unit itself — silver chassis, sunken LCDs, chunky buttons
+   PICTURE: the live spectrum + zoomed waveform LCD, with the machine's Nyquist marked
+   COLOUR and TYPE: silver #c4c7cb, LCD #0d221d / cyan #7cf0c4, orange #ff7a1a; Chakra Petch + VT323
+   LAYOUT: source + scope on top, machine cards, then controls beside the spec sheet */
+:root{color-scheme:dark;--bg:#1b1d20;--ch:#c4c7cb;--pn:#b5b8bc;--ink:#1d2024;--mut:#3b4046;--lcd:#0d221d;--lc:#7cf0c4;--lc2:#5fa88f;--amb:#ffb25a;--acc:#ff7a1a;--btn:#d7d9dc;--dk:#2a2e33}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 'Chakra Petch',Tahoma,sans-serif;overflow-x:clip}
+.wrap{max-width:1240px;margin:0 auto;padding:clamp(8px,2vw,20px)}
+.case{background:var(--ch);border:1px solid #eef0f2;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:6px;padding:10px;display:grid;gap:8px}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;background:var(--dk);color:#e8eaed;border:1px solid #111;border-radius:3px;padding:8px 12px}
+.bar h1{margin:0;font-size:22px;letter-spacing:3px;line-height:1}
+.bar .sub{font-size:12px;letter-spacing:2px;color:#a9b0b8}
+.led{width:9px;height:9px;border-radius:50%;background:#3a3f45;display:inline-block;margin-right:6px;vertical-align:middle}
+.led.on{background:var(--acc);box-shadow:0 0 6px var(--acc)}
+.pn{background:var(--pn);border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:10px;display:grid;gap:8px;align-content:start}
+.lbl{font-size:12px;font-weight:700;letter-spacing:2px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.lbl span{color:#4a4f55;letter-spacing:1px}
+.lcd{background:var(--lcd);border:2px solid #2b2f33;border-radius:2px;color:var(--lc);font-family:VT323,monospace;font-size:19px;line-height:1.15}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.top{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:8px}
+.mid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,420px);gap:8px}
+button,.file{font:700 12px/1 'Chakra Petch',sans-serif;letter-spacing:1px;min-height:44px;padding:0 12px;background:var(--btn);color:var(--ink);border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px;cursor:pointer}
+button:active{border-color:#6d7176 #f5f6f7 #f5f6f7 #6d7176}
+button.on{background:var(--dk);color:var(--lc)}
+button.go{background:var(--acc);border-color:#ffc08a #8a3f08 #8a3f08 #ffc08a;font-size:15px}
+button:focus-visible,input:focus-visible,.file:focus-within{outline:3px solid var(--acc);outline-offset:2px}
+.drop{border:2px dashed #6d7176;border-radius:3px;padding:12px;text-align:center;font-size:13px;color:var(--mut)}
+.drop.over{border-color:var(--acc);background:#ffe3cc}
+.file{display:inline-flex;align-items:center;justify-content:center;position:relative}
+.file input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.fig{position:relative;min-height:230px}.fig>canvas{position:absolute;inset:0;width:100%;height:100%}
+.wv{min-height:120px}
+.cards{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.card{text-align:left;padding:8px 10px;min-height:66px;display:grid;gap:3px;align-content:center}
+.card b{font-size:13px;letter-spacing:1px}.card small{font-weight:500;font-size:12px;letter-spacing:0;opacity:.85}
+.ctl{display:grid;grid-template-columns:130px minmax(0,1fr) 92px;gap:10px;align-items:center}
+.ctl label{font-size:12px;font-weight:700;letter-spacing:1px}
+.ctl output{font-family:VT323,monospace;font-size:19px;background:var(--lcd);color:var(--lc);padding:2px 6px;border-radius:2px;text-align:right;white-space:nowrap}
+input[type=range]{width:100%;height:44px;accent-color:var(--acc);background:transparent}
+.seg{display:flex;flex-wrap:wrap;gap:4px}.seg button{min-height:38px;padding:0 10px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{padding:6px 6px;border-bottom:1px solid #9a9ea3;text-align:left;vertical-align:top}
+th{font-size:11px;letter-spacing:1px}
+.tag{display:inline-block;font-size:10px;font-weight:700;letter-spacing:1px;padding:2px 6px;border-radius:2px;white-space:nowrap}
+.t-src{background:#1e6b52;color:#fff}.t-con{background:var(--acc);color:var(--ink)}.t-asm{background:#5a6068;color:#fff}
+.note{font-size:13px;color:var(--mut);margin:0}
+.src{columns:2 280px;font-size:13px;margin:0;padding-left:20px}.src a{color:#13394d}
+.status{display:flex;flex-wrap:wrap;gap:6px 18px;font-family:VT323,monospace;font-size:18px;color:var(--dk);padding:0 4px}
+@media(max-width:980px){.top,.mid{grid-template-columns:minmax(0,1fr)}.cards{grid-template-columns:repeat(4,minmax(0,1fr))}}
+#pq{margin-left:140px}
+@media(max-width:600px){#pq{margin-left:0}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ctl{grid-template-columns:minmax(0,1fr) 84px}.ctl label{grid-column:1/-1}.src{columns:1}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap"><div class="case">
+
+<header class="bar">
+  <h1>SECTOR-9</h1><span class="sub">MACHINE MODEL SOUND DEMO</span>
+  <span style="flex:1"></span>
+  <span class="sub"><span id="ledPlay" class="led"></span>PLAY</span>
+  <span class="sub"><span id="ledB" class="led"></span>ORIGINAL</span>
+</header>
+
+<section class="top">
+  <div class="pn">
+    <div class="lbl">SOURCE <span id="srcName">DRUM LOOP</span></div>
+    <div class="row">
+      <button data-gen="drums" class="on">DRUM LOOP</button>
+      <button data-gen="chord">CHORD STAB</button>
+      <button data-gen="sweep">SINE SWEEP</button>
+    </div>
+    <div id="drop" class="drop">Drop a WAV, AIFF or MP3 here, or<br>
+      <label class="file" style="margin-top:8px">CHOOSE FILE<input id="file" type="file" accept="audio/*"></label>
+      <div style="margin-top:6px;font-size:12px">The first 30 s is used. Nothing leaves your browser.</div>
+    </div>
+    <div class="row">
+      <button id="play" class="go" style="flex:1">▶ PLAY</button>
+      <button id="loop" class="on" aria-pressed="true">LOOP</button>
+    </div>
+    <div class="row" role="group" aria-label="Hear">
+      <button id="hearA" class="on" style="flex:1">HEAR MODEL</button>
+      <button id="hearB" style="flex:1">HEAR ORIGINAL</button>
+    </div>
+    <div class="ctl" style="grid-template-columns:70px minmax(0,1fr) 70px"><label for="vol">VOLUME</label><input id="vol" type="range" min="-30" max="0" step="1" value="-8"><output id="volO">−8 dB</output></div>
+  </div>
+  <div class="pn">
+    <div class="lbl">SPECTRUM <span>RED = THE MACHINE'S NYQUIST AFTER PITCHING · ORANGE ABOVE IT = ALIASING</span></div>
+    <div class="fig lcd"><canvas id="spec" role="img" aria-label="Live spectrum of the output"></canvas></div>
+    <div class="lbl">ZOOM · 600 SAMPLES <span>DIM = ORIGINAL · BRIGHT = THROUGH THE MODEL</span></div>
+    <div class="fig wv lcd"><canvas id="wave" role="img" aria-label="Zoomed waveform before and after the model"></canvas></div>
+  </div>
+</section>
+
+<section class="pn">
+  <div class="lbl">MACHINE <span>PICK ONE · THE SPEC SHEET BELOW SAYS WHAT IS CONFIRMED</span></div>
+  <div id="cards" class="cards"></div>
+</section>
+
+<section class="mid">
+  <div class="pn">
+    <div class="lbl">SETTINGS <span id="modelName">AKAI S950</span></div>
+    <div class="ctl"><label>SAMPLE RATE</label><div id="rateBox"></div><output id="rateO"></output></div>
+    <div class="ctl"><label>BIT DEPTH</label><div class="note" id="bitsNote">Fixed by the machine</div><output id="bitsO"></output></div>
+    <div class="ctl"><label for="pitch">PITCH</label><input id="pitch" type="range" min="-24" max="12" step="1" value="0"><output id="pitchO">0 st</output></div>
+    <div class="seg" id="pq"></div>
+    <div class="ctl"><label for="drive">INPUT DRIVE</label><input id="drive" type="range" min="0" max="24" step="1" value="0"><output id="driveO">0 dB</output></div>
+    <div class="ctl"><label>CLIP</label><div class="seg" id="clipSeg"></div><output id="clipO"></output></div>
+    <div class="ctl"><label>PLAYBACK</label><div class="seg" id="intSeg"></div><output id="intO"></output></div>
+    <div class="ctl"><label for="cut">OUTPUT FILTER</label><input id="cut" type="range" min="0" max="100" step="1" value="100"><output id="cutO">OPEN</output></div>
+    <div class="ctl"><label>INPUT ANTI-ALIAS</label><div class="seg" id="aaSeg"></div><output id="aaO"></output></div>
+    <p class="note">Pitching runs the stored sample faster or slower, as the hardware did, so pitching down lowers the machine's Nyquist and pitching up pushes its images into the audible band.</p>
+  </div>
+  <div class="pn">
+    <div class="lbl">SPEC SHEET <span id="specName"></span></div>
+    <table><thead><tr><th>Spec</th><th>Value</th><th>Status</th></tr></thead><tbody id="specRows"></tbody></table>
+    <p class="note"><span class="tag t-src">CONFIRMED</span> found in a source below · <span class="tag t-con">DISPUTED</span> sources disagree · <span class="tag t-asm">ASSUMED</span> no source found; the demo picks a stand-in.</p>
+  </div>
+</section>
+
+<section class="pn">
+  <div class="lbl">SOURCES <span>READ IN FULL DECEMBER 2026 · S1000 FROM ITS OWN V2.0 MANUAL · OTHERS FROM PERIOD REVIEWS</span></div>
+  <ol class="src" id="srcList"></ol>
+</section>
+
+<div class="status"><span id="stRate"></span><span id="stRender">RENDER —</span><span id="stLen"></span><span style="flex:1;text-align:right">BEHAVIOURAL MODELS · NOT CIRCUIT CLONES</span></div>
+</div></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const SRC = [
+ ['Akai S950 review — MusicRadar','https://musicradar.com/news/akai-s950-review'],
+ ['Akai S950 digital sampler — Muzines archive','https://www.muzines.co.uk/articles/akai-s950-digital-sampler/16'],
+ ['Roland S-50 — Wikipedia','https://en.wikipedia.org/wiki/Roland_S-50'],
+ ['Roland S-550 review — Muzines archive','https://www.muzines.co.uk/articles/roland-s550/1100'],
+ ['Ensoniq EPS — Wikipedia','https://en.wikipedia.org/wiki/Ensoniq_EPS'],
+ ['Ensoniq Performance Sampler review — Muzines archive','https://www.muzines.co.uk/articles/ensoniq-performance-sampler/3471'],
+ ['EPS/ASR sample rates — ensoniqsamplers.com (user FAQ)','https://ensoniqsamplers.com/epsasr/030.html'],
+ ['Ensoniq ASR-10 specifications — Audiofanzine','https://fr.audiofanzine.com/sampleur/ensoniq/asr-10/pedago/astuces/specifications-completes-2322'],
+ ['Ensoniq ASR-10 — Vintage Synth Explorer','https://www.vintagesynth.com/ensoniq/asr-10'],
+ ['Ensoniq ES-5506 OTTO — Wikipedia','https://en.wikipedia.org/wiki/Ensoniq_ES-5506_OTTO'],
+ ['Akai S1000 — Wikipedia','https://en.wikipedia.org/wiki/Akai_S1000'],
+ ['Akai S1000 owner\'s manual v2.0 — archive.org','https://archive.org/download/synthmanual-akai-s1000-owners-manual-v2.0/akais1000ownersmanualv2.0.pdf'],
+ ['Akai S3000XL manual, timestretch — ManualsLib','https://www.manualslib.com/manual/797868/Akai-S3000xl.html?page=147'],
+ ['S-760 technical specifications — Roland support','https://support.roland.com/hc/en-us/articles/201947519-S-760-Technical-Specifications'],
+ ['Roland S-760 — soundprogramming.net','https://soundprogramming.net/samplers/roland/roland-s-760/'],
+ ['Roland S760 review — Sound On Sound, Feb 1994','https://www.soundonsound.com/reviews/roland-s760'],
+ ['Akai S950 review — Home & Studio Recording, Mar 1989 (Muzines)','https://www.muzines.co.uk/articles/akai-s950/1372'],
+ ['Ensoniq ASR-10 — Wikipedia','https://en.wikipedia.org/wiki/Ensoniq_ASR-10'],
+ ['Ensoniq EPS External Command Specification (MKB2, 1989), bundled with epstool','https://github.com/mikewolak/epstool']];
+const S='src',C='con',A='asm';
+const M = [
+ {id:'clean',name:'CLEAN 32F',sub:'Modern reference',bits:0,rates:null,rate:0,interp:'cubic',cut:100,aa:false,spec:[
+   ['Purpose','Reference for A/B: no rate or bit reduction',A,null],['Playback','4-point cubic interpolation',A,null]]},
+ {id:'s950',name:'AKAI S950',sub:'12-bit · 7.5–48 kHz',bits:12,range:[7500,48000],rate:26000,interp:'zoh',cut:62,aa:true,spec:[
+   ['Bit depth','12-bit linear, so no companding',S,[0,1,16]],['Top rate','48 kHz, 19.2 kHz bandwidth',S,[1,16]],['Lowest rate','7.5 kHz in one search summary; no review gives it',A,null],
+   ['Filter','Static low-pass, no resonance; described as voltage controlled for the S900 v2',C,[16]],['Pitching','Not described in any review (demo: zero-order hold)',A,null],['Time-stretch','Yes, 1–999%, by digital harmonising; mono and poly modes',S,[1,16]]]},
+ {id:'s550',name:'ROLAND S-50 / S-550',sub:'12-bit · 30 / 15 kHz',bits:12,rates:[30000,15000],rate:30000,interp:'linear',cut:100,aa:true,spec:[
+   ['Bit depth','12-bit samples',S,[2]],['Converter','12-bit vs 16-bit converter disputed',C,[2,3]],['Sample rate','30 kHz or 15 kHz',S,[2,3]],['Filter','Digital low-pass TVF with resonance',S,[3]],['Playback','Unknown; demo uses linear',A,null]]},
+ {id:'eps',name:'ENSONIQ EPS',sub:'13-bit · 6.25–52.1 kHz',bits:13,rates:[52083,48077,44643,39062,32895,31250,25000,20833,6250],rate:31250,interp:'linear',cut:100,aa:true,spec:[
+   ['Bit depth','13-bit, 24-bit internal processing',S,[4,5]],['Sample rate','40 fixed steps, 6.25–52.1 kHz; each is 1 ÷ (n × 1.6 µs)',S,[5,18]],['Factory disks','The 30 EPS factory instruments use 20.8–52.1 kHz',S,[18]],['Voices','20; playback 31.2 kHz at 20 voices, 52 kHz at 12',S,[4,5]],['Filter','Two digital filters in series (low and high pass)',S,[5]],['Playback','Interpolates on playback (informal source)',C,[6]]]},
+ {id:'asr',name:'ENSONIQ ASR-10',sub:'16-bit · OTTO chip',bits:16,rates:[29760,44100],rate:29760,interp:'linear',cut:100,aa:true,spec:[
+   ['Bit depth','16-bit, 64× oversampling sigma-delta',S,[8,17]],['Rate','29.7619 kHz (31 voices) or 44.1 kHz (23 voices)',S,[7,17]],['Voice chip','ES-5506 OTTO',S,[9]],['Filter','Two digital filters in series',S,[17]],['Interpolation','OTTO lists frequency interpolation; method not named (demo: linear)',C,[6,9]]]},
+ {id:'s1000',name:'AKAI S1000',sub:'16-bit · 44.1 / 22.05 kHz',bits:16,rates:[44100,22050],rate:44100,interp:'cubic',cut:100,aa:true,spec:[
+   ['Bit depth','16-bit linear',S,[10,11]],['Sample rate','44.1 kHz or 22.05 kHz',S,[11]],['Polyphony','16 voices',S,[11]],['Filter','Digital low-pass, 18 dB/oct, no resonance (demo: 12 dB/oct)',S,[11]],
+   ['Pitch shift','"Interpolation and decimation 24-bit algorithm" on a custom chip; point count not stated',S,[11]],['Interpolation','8-point not in the manual (demo: 4-point cubic)',A,null],['Time-stretch','OS 2.0: 25–2000%, CYCLIC and INTELL modes',S,[11,12]]]},
+ {id:'s760',name:'ROLAND S-760',sub:'16-bit · 16–48 kHz',bits:16,rates:[48000,44100,32000,24000,22050,16000],rate:44100,interp:'linear',cut:100,aa:true,spec:[
+   ['Bit depth','16-bit linear',S,[14,15]],['Sample rate','48, 44.1, 32, 24, 22.05, 16 kHz',S,[14,15]],['Polyphony','24 voices',S,[14,15]],['Filter','Low, band or high pass with resonance',S,[15]],['Time-stretch','25–400%',S,[15]],['Playback','Unknown; demo uses linear',A,null]]}];
+
+const st = {m:1, rate:26000, pitch:0, drive:0, clip:'soft', interp:'zoh', cut:62, aa:true, hear:'A', loop:true, vol:-8};
+let src = null, ctx = null, node = null, gain = null, an = null, bufA = null, bufB = null, outA = null, outB = null, startAt = 0, playing = false;
+
+/* ---------- test sounds (made here, no recordings) ---------- */
+function gen(kind){
+  const sr = 48000;
+  if (kind === 'sweep'){ const n = sr*4, d = new Float32Array(n); let ph = 0; for (let i=0;i<n;i++){ const f = 100*Math.pow(160, i/n); ph += 2*Math.PI*f/sr; d[i] = 0.5*Math.sin(ph)*Math.min(1,i/400,(n-i)/400); } return {sr, ch:[d,d], name:'SINE SWEEP 100 Hz–16 kHz'}; }
+  if (kind === 'chord'){ const n = Math.round(sr*2.6), L = new Float32Array(n), R = new Float32Array(n); const notes = [130.81,155.56,196.0,233.08,293.66];
+    const blep = (t,dt) => t<dt ? (t/=dt, t+t-t*t-1) : t>1-dt ? (t=(t-1)/dt, t*t+t+t+1) : 0;
+    notes.forEach((f,k) => { let p = k*0.13; const dt = f/sr; for (let i=0;i<n;i++){ p += dt; if (p>=1) p -= 1; const s = (2*p-1 - blep(p,dt)) * 0.09 * Math.exp(-i/(sr*0.9)) * Math.min(1,i/200); (k%2?L:R)[i] += s; (k%2?R:L)[i] += s*0.6; } });
+    let y1=0,y2=0; for (let i=0;i<n;i++){ const fc = 600 + 5200*Math.exp(-i/(sr*0.35)); const a = Math.exp(-2*Math.PI*fc/sr); y1 = L[i]*(1-a)+y1*a; y2 = R[i]*(1-a)+y2*a; L[i]=y1*1.6; R[i]=y2*1.6; }
+    return {sr, ch:[L,R], name:'CHORD STAB Cm9'}; }
+  const bpm = 92, step = 60/bpm/4, n = Math.round(sr*step*32), d = new Float32Array(n); let seed = 7; const rnd = () => (seed = (seed*16807)%2147483647)/2147483647*2-1;
+  const K = [0,7,10,16,23,26], Sn = [4,12,20,28], H = Array.from({length:32},(_,i)=>i).filter(i=>i%2===0||i===13||i===31);
+  const add = (t0, fn, len) => { const s0 = Math.round(t0*sr); for (let i=0;i<len*sr && s0+i<n;i++) d[s0+i] += fn(i/sr); };
+  K.forEach(s => { let ph=0; add(s*step, t => { ph += 2*Math.PI*(45+90*Math.exp(-t*30))/sr; return 0.9*Math.sin(ph)*Math.exp(-t*7); }, 0.45); });
+  Sn.forEach(s => { let lp=0; add(s*step, t => { const w=rnd(); lp += (w-lp)*0.55; return (0.55*(w-lp)*Math.exp(-t*16) + 0.35*Math.sin(2*Math.PI*185*t)*Math.exp(-t*22)); }, 0.3); });
+  H.forEach(s => { let pr=0; add(s*step, t => { const w=rnd(), h=w-pr; pr=w; return 0.18*h*Math.exp(-t*(s%4===2?18:55)); }, 0.2); });
+  return {sr, ch:[d,d], name:'DRUM LOOP 92 BPM (SYNTHESISED)'};
+}
+
+/* ---------- DSP ---------- */
+function lp(x, sr, fc, q){ if (fc >= sr*0.49) return x; const w=2*Math.PI*fc/sr, c=Math.cos(w), al=Math.sin(w)/(2*q), a0=1+al;
+  const b0=(1-c)/2/a0, b1=(1-c)/a0, b2=b0, a1=-2*c/a0, a2=(1-al)/a0; let x1=0,x2=0,y1=0,y2=0; const y=new Float32Array(x.length);
+  for (let i=0;i<x.length;i++){ const v=b0*x[i]+b1*x1+b2*x2-a1*y1-a2*y2; x2=x1; x1=x[i]; y2=y1; y1=v; y[i]=v; } return y; }
+const cutHz = v => v>=100 ? 0 : Math.round(300*Math.pow(20000/300, v/100));
+function run(x, sr, p){
+  let y = x;
+  if (p.drive > 0){ const g = Math.pow(10,p.drive/20); y = new Float32Array(x.length); for (let i=0;i<x.length;i++){ const u=x[i]*g; y[i] = p.clip==='soft' ? Math.tanh(u) : Math.max(-1,Math.min(1,u)); } }
+  const mr = p.rate || sr;
+  if (mr < sr*0.98){ if (p.aa){ y = lp(lp(y,sr,mr*0.45,0.54),sr,mr*0.45,1.31); } const r = sr/mr, n = Math.floor((y.length-1)/r), m = new Float32Array(n);
+    for (let k=0;k<n;k++){ const pos=k*r, i=pos|0, f=pos-i; m[k] = y[i]+(y[i+1]-y[i])*f; } y = m; }
+  if (p.bits){ const q = Math.pow(2,p.bits-1); const m = new Float32Array(y.length); for (let i=0;i<y.length;i++) m[i] = Math.max(-q,Math.min(q-1,Math.round(y[i]*q)))/q; y = m; }
+  const stp = (mr/sr)*Math.pow(2,p.pitch/12), n = Math.max(1,Math.floor((y.length-2)/stp)), o = new Float32Array(n);
+  for (let k=0;k<n;k++){ const pos=k*stp, i=pos|0, t=pos-i;
+    if (p.interp==='zoh') o[k]=y[i];
+    else if (p.interp==='linear') o[k]=y[i]+(y[i+1]-y[i])*t;
+    else { const x0=y[i>0?i-1:0], x1=y[i], x2=y[i+1], x3=y[i+2<y.length?i+2:i+1]; const c1=.5*(x2-x0), c2=x0-2.5*x1+2*x2-.5*x3, c3=.5*(x3-x0)+1.5*(x1-x2); o[k]=((c3*t+c2)*t+c1)*t+x1; } }
+  const fc = cutHz(p.cut); return fc ? lp(o,sr,fc,0.71) : o;
+}
+function norm(chs){ let pk=0; chs.forEach(c=>{ for (let i=0;i<c.length;i++){ const a=Math.abs(c[i]); if(a>pk) pk=a; } }); if (pk>0.98) chs.forEach(c=>{ for (let i=0;i<c.length;i++) c[i]*=0.98/pk; }); return chs; }
+
+let rT = null;
+function render(){ clearTimeout(rT); rT = setTimeout(doRender, 60); }
+function doRender(){
+  if (!src) return; const t0 = performance.now(), m = M[st.m];
+  const pA = {rate: m.id==='clean'?0:st.rate, bits:m.bits, pitch:st.pitch, drive:st.drive, clip:st.clip, interp:st.interp, cut:st.cut, aa:st.aa};
+  const pB = {rate:0, bits:0, pitch:st.pitch, drive:0, clip:'soft', interp:'cubic', cut:100, aa:false};
+  outA = norm(src.ch.map(c=>run(c,src.sr,pA))); outB = norm(src.ch.map(c=>run(c,src.sr,pB)));
+  $('stRender').textContent = 'RENDER ' + Math.round(performance.now()-t0) + ' ms';
+  $('stLen').textContent = (outA[0].length/src.sr).toFixed(2) + ' s';
+  if (ctx){ bufA = mk(outA); bufB = mk(outB); if (playing) restart(); }
+  drawWave();
+}
+function mk(chs){ const b = ctx.createBuffer(chs.length, chs[0].length, src.sr); chs.forEach((c,i)=>b.copyToChannel(c,i)); return b; }
+
+/* ---------- audio ---------- */
+function ensure(){ if (ctx) return; ctx = new (window.AudioContext||window.webkitAudioContext)(); gain = ctx.createGain(); an = ctx.createAnalyser(); an.fftSize = 4096; an.smoothingTimeConstant = 0.7; gain.connect(an); an.connect(ctx.destination); setVol(); if (outA){ bufA = mk(outA); bufB = mk(outB); } }
+function setVol(){ if (gain) gain.gain.value = Math.pow(10, st.vol/20); }
+function cur(){ return st.hear==='A' ? bufA : bufB; }
+function start(off){ if (node){ node.onended=null; try{node.stop();}catch(e){} } const b = cur(); if (!b) return; node = ctx.createBufferSource(); node.buffer = b; node.loop = st.loop; node.connect(gain);
+  const o = Math.min(off||0, b.duration-0.01); node.start(0, Math.max(0,o)); startAt = ctx.currentTime - o; playing = true;
+  node.onended = () => { playing = false; ui(); }; ui(); loopDraw(); }
+function restart(){ const b = node && node.buffer; const pos = b ? ((ctx.currentTime-startAt) % b.duration)/b.duration : 0; const nb = cur(); start(nb ? pos*nb.duration : 0); }
+function stop(){ if (node){ node.onended=null; try{node.stop();}catch(e){} } playing = false; ui(); }
+
+/* ---------- drawing ---------- */
+function fit(cv){ const r = cv.getBoundingClientRect(), d = devicePixelRatio||1; cv.width = Math.max(1,r.width*d); cv.height = Math.max(1,r.height*d); const g = cv.getContext('2d'); g.setTransform(d,0,0,d,0,0); return [g, r.width, r.height]; }
+let raf = 0;
+function loopDraw(){ cancelAnimationFrame(raf); const f = () => { drawSpec(); if (playing) raf = requestAnimationFrame(f); }; f(); }
+function drawSpec(){
+  const [g,W,H] = fit($('spec')); g.clearRect(0,0,W,H);
+  const lo = Math.log(20), hi = Math.log(20000), X = f => 10 + (Math.log(f)-lo)/(hi-lo)*(W-20);
+  g.font = '15px VT323, monospace'; g.fillStyle = '#5fa88f'; g.strokeStyle = '#1f4a3e';
+  [50,100,500,1000,5000,10000].forEach(f => { const x = X(f); g.beginPath(); g.moveTo(x,8); g.lineTo(x,H-20); g.stroke(); g.fillText(f>=1000?(f/1000)+'k':String(f), x+3, H-6); });
+  const m = M[st.m]; const nyq = (m.id==='clean'||st.hear==='B') ? 0 : (st.rate/2)*Math.pow(2,st.pitch/12);
+  if (an && ctx){ const n = an.frequencyBinCount, d = new Float32Array(n); an.getFloatFrequencyData(d); const bw = ctx.sampleRate/2/n, bars = Math.max(48, Math.floor(W/7));
+    for (let b=0;b<bars;b++){ const f0 = Math.exp(lo+(hi-lo)*b/bars), f1 = Math.exp(lo+(hi-lo)*(b+1)/bars); let mx=-140; for (let k=Math.floor(f0/bw);k<=Math.ceil(f1/bw)&&k<n;k++) if (d[k]>mx) mx=d[k];
+      const h = Math.max(0,(mx+100)/100)*(H-34); const x = X(f0), w = Math.max(1, X(f1)-x-1);
+      g.fillStyle = nyq && f0 > nyq ? '#ff7a1a' : '#7cf0c4'; g.fillRect(x, H-22-h, w, h); } }
+  else { g.fillStyle = '#5fa88f'; g.fillText('PRESS PLAY TO SEE THE SPECTRUM', 14, 26); }
+  if (nyq && nyq < 20000){ const x = X(nyq); g.fillStyle = '#ff5a4a'; g.fillRect(x-1,8,2,H-30); g.fillText('NYQUIST ' + (nyq/1000).toFixed(1) + 'k', Math.min(x+5, W-110), 22); }
+}
+function drawWave(){
+  const [g,W,H] = fit($('wave')); g.clearRect(0,0,W,H); if (!outA) return;
+  const sr = src.sr, a = outA[0], b = outB[0], s0 = Math.floor(a.length*0.3), N = 600, Y = v => H/2 - v*(H/2-8);
+  g.strokeStyle = '#1f4a3e'; g.beginPath(); g.moveTo(0,H/2); g.lineTo(W,H/2); g.stroke();
+  [[b,'#2c6655',1.5],[a,'#7cf0c4',2]].forEach(([c,col,lw]) => { g.strokeStyle = col; g.lineWidth = lw; g.beginPath();
+    for (let i=0;i<N && s0+i<c.length;i++){ const x = i/N*W, y = Y(c[s0+i]); if (i===0) g.moveTo(x,y); else { g.lineTo(x, Y(c[s0+i-1])); g.lineTo(x,y); } } g.stroke(); });
+  g.lineWidth = 1;
+}
+const ro = new ResizeObserver(() => { drawSpec(); drawWave(); }); ro.observe($('spec')); ro.observe($('wave'));
+
+/* ---------- UI ---------- */
+const fmtR = r => r ? (r>=10000 ? (r/1000).toFixed(r%1000?2:0).replace(/\.?0+$/,'') : (r/1000).toFixed(2).replace(/\.?0+$/,'')) + ' kHz' : 'HOST';
+function seg(el, opts, val, on){ el.innerHTML = opts.map(o => `<button type="button" data-v="${o[0]}" class="${String(o[0])===String(val)?'on':''}" aria-pressed="${String(o[0])===String(val)}">${o[1]}</button>`).join(''); el.onclick = e => { const b = e.target.closest('button'); if (b) on(b.dataset.v); }; }
+function pick(i){ const m = M[i]; st.m = i; st.interp = m.interp; st.cut = m.cut; st.aa = m.aa; st.rate = m.rate; $('cut').value = st.cut; ui(); render(); }
+function ui(){
+  const m = M[st.m];
+  $('cards').innerHTML = M.map((x,i) => `<button type="button" class="card ${i===st.m?'on':''}" data-i="${i}" aria-pressed="${i===st.m}"><b>${x.name}</b><small>${x.sub}</small></button>`).join('');
+  $('modelName').textContent = m.name; $('specName').textContent = m.name;
+  const rb = $('rateBox');
+  if (!m.rates && !m.range){ rb.innerHTML = '<div class="note">Runs at the host rate</div>'; }
+  else if (m.rates){ seg(rb, m.rates.map(r=>[r,fmtR(r)]), st.rate, v => { st.rate = +v; ui(); render(); }); rb.className = 'seg'; }
+  else { rb.className = ''; rb.innerHTML = `<input id="rateR" type="range" aria-label="Sample rate" min="0" max="1000" value="${Math.round(Math.log(st.rate/m.range[0])/Math.log(m.range[1]/m.range[0])*1000)}">`;
+    $('rateR').oninput = e => { st.rate = Math.round(m.range[0]*Math.pow(m.range[1]/m.range[0], e.target.value/1000)/10)*10; $('rateO').textContent = fmtR(st.rate); $('stRate').textContent = m.name + ' @ ' + fmtR(st.rate); render(); }; }
+  $('rateO').textContent = fmtR(m.id==='clean'?0:st.rate);
+  $('bitsO').textContent = m.bits ? m.bits + '-BIT' : '32F'; $('bitsNote').textContent = m.bits ? 'Fixed by the machine, no dither' : 'Floating point, no reduction';
+  $('pitchO').textContent = (st.pitch>0?'+':'') + st.pitch + ' st'; $('pitch').value = st.pitch;
+  seg($('pq'), [[-12,'−12'],[-7,'−7'],[-5,'−5'],[0,'0'],[5,'+5'],[7,'+7'],[12,'+12']], st.pitch, v => { st.pitch = +v; ui(); render(); });
+  $('driveO').textContent = (st.drive?'+':'') + st.drive + ' dB';
+  seg($('clipSeg'), [['soft','SOFT'],['hard','HARD']], st.clip, v => { st.clip = v; ui(); render(); }); $('clipO').textContent = st.clip.toUpperCase();
+  seg($('intSeg'), [['zoh','HOLD'],['linear','LINEAR'],['cubic','CUBIC']], st.interp, v => { st.interp = v; ui(); render(); });
+  $('intO').textContent = {zoh:'ZERO-ORDER',linear:'2-POINT',cubic:'4-POINT'}[st.interp];
+  const fc = cutHz(st.cut); $('cutO').textContent = fc ? (fc>=1000?(fc/1000).toFixed(1)+' kHz':fc+' Hz') : 'OPEN';
+  seg($('aaSeg'), [['1','ON'],['0','OFF']], st.aa?'1':'0', v => { st.aa = v==='1'; ui(); render(); }); $('aaO').textContent = st.aa ? 'FILTERED' : 'RAW';
+  $('specRows').innerHTML = m.spec.map(r => `<tr><td>${r[0]}</td><td>${r[1]}${r[3]?' <span style="white-space:nowrap">'+r[3].map(k=>`<a href="${SRC[k][1]}" style="color:#13394d">[${k+1}]</a>`).join(' ')+'</span>':''}</td><td><span class="tag ${r[2]==='src'?'t-src':r[2]==='con'?'t-con':'t-asm'}">${r[2]==='src'?'CONFIRMED':r[2]==='con'?'DISPUTED':'ASSUMED'}</span></td></tr>`).join('');
+  $('stRate').textContent = m.name + ' @ ' + fmtR(m.id==='clean'?0:st.rate);
+  $('play').textContent = playing ? '■ STOP' : '▶ PLAY';
+  $('ledPlay').className = 'led' + (playing?' on':''); $('ledB').className = 'led' + (st.hear==='B'?' on':'');
+  $('hearA').className = st.hear==='A'?'on':''; $('hearB').className = st.hear==='B'?'on':'';
+  $('loop').className = st.loop?'on':''; $('loop').setAttribute('aria-pressed', st.loop);
+  if (!playing) drawSpec();
+}
+$('srcList').innerHTML = SRC.map(s => `<li><a href="${s[1]}">${s[0]}</a></li>`).join('');
+$('cards').addEventListener('click', e => { const b = e.target.closest('.card'); if (b) pick(+b.dataset.i); });
+$('pitch').oninput = e => { st.pitch = +e.target.value; $('pitchO').textContent = (st.pitch>0?'+':'') + st.pitch + ' st'; render(); };
+$('pitch').onchange = () => ui();
+$('drive').oninput = e => { st.drive = +e.target.value; $('driveO').textContent = (st.drive?'+':'') + st.drive + ' dB'; render(); };
+$('cut').oninput = e => { st.cut = +e.target.value; const fc = cutHz(st.cut); $('cutO').textContent = fc ? (fc>=1000?(fc/1000).toFixed(1)+' kHz':fc+' Hz') : 'OPEN'; render(); };
+$('vol').oninput = e => { st.vol = +e.target.value; $('volO').textContent = (st.vol<0?'−':'') + Math.abs(st.vol) + ' dB'; setVol(); };
+$('play').onclick = async () => { ensure(); try { await ctx.resume(); } catch(e){} if (playing) stop(); else { if (!bufA && outA){ bufA = mk(outA); bufB = mk(outB); } start(0); } };
+$('loop').onclick = () => { st.loop = !st.loop; if (node) node.loop = st.loop; ui(); };
+$('hearA').onclick = () => { st.hear = 'A'; if (playing) restart(); ui(); };
+$('hearB').onclick = () => { st.hear = 'B'; if (playing) restart(); ui(); };
+document.querySelectorAll('[data-gen]').forEach(b => b.onclick = () => { document.querySelectorAll('[data-gen]').forEach(x=>x.className = x===b?'on':''); load(gen(b.dataset.gen)); });
+function load(s){ src = s; $('srcName').textContent = s.name; bufA = bufB = null; doRender(); }
+async function loadFile(f){ if (!f) return; ensure(); try { const ab = await f.arrayBuffer(); const b = await ctx.decodeAudioData(ab); const n = Math.min(b.length, b.sampleRate*30), ch = [];
+  for (let i=0;i<Math.min(2,b.numberOfChannels);i++) ch.push(b.getChannelData(i).slice(0,n)); if (ch.length===1) ch.push(ch[0]);
+  document.querySelectorAll('[data-gen]').forEach(x=>x.className=''); stop(); load({sr:b.sampleRate, ch, name: f.name.toUpperCase().slice(0,40)}); }
+  catch(e){ $('srcName').textContent = 'COULD NOT READ THAT FILE'; } }
+$('file').onchange = e => loadFile(e.target.files[0]);
+const dz = $('drop');
+['dragenter','dragover'].forEach(t => dz.addEventListener(t, e => { e.preventDefault(); dz.classList.add('over'); }));
+['dragleave','drop'].forEach(t => dz.addEventListener(t, e => { e.preventDefault(); dz.classList.remove('over'); }));
+dz.addEventListener('drop', e => loadFile(e.dataTransfer.files[0]));
+load(gen('drums')); ui();
+}
+</script>
+</body>
+</html>

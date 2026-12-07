@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SECTOR-9 Disk &amp; Patch Library</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&amp;family=VT323&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#1b1d20}
+a{color:#7cf0c4}a:hover{color:#b8ffe4}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:1280px;height:860px;box-sizing:border-box;padding:10px;background:#1b1d20;font-family:'Chakra Petch',Tahoma,sans-serif;color:#1d2024">
+<div style="height:100%;box-sizing:border-box;background:#c4c7cb;border:1px solid #eef0f2;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:8px">
+
+<div style="display:flex;align-items:center;gap:14px;background:#2a2e33;color:#e8eaed;border-radius:3px;padding:6px 12px;border:1px solid #111">
+<div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:22px;font-weight:700;letter-spacing:3px">SECTOR-9</span><span style="font-size:11px;letter-spacing:2px;color:#a9b0b8">DISK &amp; PATCH LIBRARY</span></div>
+<div style="flex:1"></div>
+<nav style="display:flex;gap:3px">
+<a href="Main.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">ENGINE</a>
+<a href="DAC.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">DAC</a>
+<a href="Preamp.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PREAMP</a>
+<a href="Loop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LOOP</a>
+<a href="Chop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOP</a>
+<a href="Layers.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LAYERS</a>
+<a href="Choke.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOKE</a>
+<a href="Print.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PRINT</a>
+<a href="Library.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #7cf0c4;border-radius:2px;text-decoration:none;background:#7cf0c4;color:#0d221d">LIBRARY</a>
+<a href="Stretch.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">STRETCH</a>
+<a href="ModMatrix.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">MOD</a>
+<a href="Routing.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">OUTPUTS</a>
+<a href="Prefs.dc.html" aria-label="Preferences" style="display:flex;align-items:center;padding:4px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</nav>
+</div>
+
+<!-- filter bar -->
+<div style="display:flex;align-items:center;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:6px 8px">
+<label for="q" style="font-size:11px;font-weight:700;letter-spacing:2px">SEARCH</label>
+<input id="q" value="strings" style="width:200px;height:28px;box-sizing:border-box;background:#0d221d;color:#7cf0c4;border:2px solid #2b2f33;border-radius:2px;font-family:VT323,monospace;font-size:19px;padding:0 8px">
+<span style="width:10px"></span>
+<sc-for list="{{chips}}" as="c" hint-placeholder-count="7">
+<button onClick="{{c.pick}}" style="height:30px;padding:0 10px;font-size:11px;font-weight:700;letter-spacing:1px;background:{{c.bg}};color:{{c.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{c.n}}</button>
+</sc-for>
+<div style="flex:1"></div>
+<span style="font-family:VT323,monospace;font-size:18px;color:#2a2e33">INDEXED 38 IMAGES · 11 204 PATCHES · 0.8s</span>
+</div>
+
+<div style="display:flex;gap:8px;flex:1;min-height:0">
+
+<!-- crates -->
+<div style="width:250px;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="font-size:11px;font-weight:700;letter-spacing:2px">CRATES</div>
+<div style="flex:1;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:8px 10px;font-family:VT323,monospace;font-size:19px;line-height:21px;color:#7cf0c4;white-space:pre;overflow:hidden">
+<div style="color:#ffb25a">▾ ENSONIQ  EPS/ASR</div>
+<div>  ▸ ASR10_STRINGS.EFE</div>
+<div>  ▸ EPS_CHOIRS.IMG</div>
+<div>  ▸ ASR_TRANSWAVE.HFE</div>
+<div style="color:#ffb25a">▾ AKAI  S1000/3000</div>
+<div>  ▸ S1000_BREAKS.ISO</div>
+<div>  ▸ S3000_ORCH.ISO</div>
+<div>  ▸ S950_DRUMS.IMG</div>
+<div>  ▸ MPC60_KITS.IMG</div>
+<div style="color:#ffb25a">▾ ROLAND  S-SERIES</div>
+<div>  ▸ S760_VOX.BIN</div>
+<div>  ▸ S550_STR.IMG</div>
+<div>  ▸ S50_PIANO.HFE</div>
+<div style="color:#5fa88f;margin-top:8px">  + DROP IMAGES HERE</div>
+</div>
+</div>
+
+<!-- table -->
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px;gap:6px">
+<div style="display:grid;grid-template-columns:130px 150px 62px 50px 30px 36px 36px 46px 24px;gap:6px;font-size:10px;font-weight:700;letter-spacing:1px;padding:0 8px">
+<span>PATCH</span><span>IMAGE</span><span>FAMILY</span><span>RATE</span><span>BITS</span><span>LOOP</span><span>KEY</span><span>BPM</span><span>LYR</span>
+</div>
+<div style="flex:1;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:4px 0;overflow:hidden">
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="20">
+<button onClick="{{r.pick}}" style="display:grid;grid-template-columns:130px 150px 62px 50px 30px 36px 36px 46px 24px;gap:6px;width:100%;text-align:left;padding:2px 8px;border:0;background:{{r.bg}};color:{{r.fg}};font-family:VT323,monospace;font-size:18px;line-height:20px">
+<span>{{r.name}}</span><span>{{r.img}}</span><span>{{r.fam}}</span><span>{{r.rate}}</span><span>{{r.bits}}</span><span>{{r.loop}}</span><span>{{r.key}}</span><span>{{r.bpm}}</span><span>{{r.lyr}}</span>
+</button>
+</sc-for>
+</div>
+</div>
+
+<!-- preview -->
+<div style="width:300px;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="font-size:11px;font-weight:700;letter-spacing:2px">PREVIEW</div>
+<div style="height:120px;position:relative;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;overflow:hidden">
+<div style="position:absolute;inset:10px;display:flex;align-items:center;gap:2px">
+<sc-for list="{{bars}}" as="b" hint-placeholder-count="48">
+<div style="flex:1;height:{{b}}%;background:#7cf0c4;border-radius:1px"></div>
+</sc-for>
+</div>
+</div>
+<div style="background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:8px 10px;font-family:VT323,monospace;font-size:19px;line-height:21px;color:#7cf0c4">
+<div style="color:#ffb25a">{{sel.name}}</div>
+<div>{{sel.img}}</div>
+<div>{{sel.rate}} · {{sel.bits}}-BIT · LOOP {{sel.loop}}</div>
+<div>KEY {{sel.key}} · {{sel.bpm}} BPM · {{sel.lyr}} LAYERS</div>
+<div style="color:#5fa88f">ENV → TVA/TVF MAPPED · XFADE VEL</div>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<button style="height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">▶ AUDITION · SYNC TO HOST 92 BPM</button>
+<button style="height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">AUDITION IN KEY · Cm</button>
+<button style="height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#ff7a1a;color:#1d2024;border:1px solid #ffc08a;border-right-color:#8a3f08;border-bottom-color:#8a3f08;border-radius:2px">LOAD TO PAD 03</button>
+<button style="height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">LOAD WHOLE BANK → 16 PADS</button>
+</div>
+<div style="font-size:11px;line-height:1.4;color:#2a2e33">Read straight from the disk sectors. Nothing is extracted to your drive until you load it.</div>
+</div>
+</div>
+
+<div style="display:flex;gap:18px;font-family:VT323,monospace;font-size:17px;color:#2a2e33;padding:0 4px">
+<span>MOUNTED 3 · CACHE 212MB</span><span>FILTER {{filterName}}</span><span>{{count}} RESULTS</span><span style="flex:1;text-align:right">.ISO .BIN .IMG .EFE .HFE · S-50/550/760 · S950/1000/3000/MPC · EPS/ASR-10</span>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { sel: 2, chip: 0 }; }
+  renderVals() {
+    const s = this.state;
+    const all = [
+      ['STRINGS ENS1','ASR10_STRINGS.EFE','ENSONIQ','44.1k','16','FWD','C3','—','4'],
+      ['TW SWEEP','ASR_TRANSWAVE.HFE','ENSONIQ','29.8k','16','TWV','—','—','1'],
+      ['CELLO LEGATO','ASR10_STRINGS.EFE','ENSONIQ','44.1k','16','P-P','G2','—','3'],
+      ['VIOLINS MARC','S3000_ORCH.ISO','AKAI','44.1k','16','REL','A3','—','4'],
+      ['STR SECTION','S550_STR.IMG','ROLAND','30k','12','FWD','C3','—','2'],
+      ['FUNKY DRUMMER','S1000_BREAKS.ISO','AKAI','44.1k','16','—','—','101.4','1'],
+      ['ASH BREAK 2','S1000_BREAKS.ISO','AKAI','44.1k','16','—','—','96.0','1'],
+      ['KIT 909 HOT','S950_DRUMS.IMG','AKAI','40k','12','—','—','—','8'],
+      ['MPC60 SNARES','MPC60_KITS.IMG','AKAI','40k','12','—','—','—','6'],
+      ['CHOIR AAH','EPS_CHOIRS.IMG','ENSONIQ','39k','13','FWD','F3','—','2'],
+      ['FEMALE VOX OOH','S760_VOX.BIN','ROLAND','44.1k','16','FWD','E♭4','—','3'],
+      ['VOX CHOP HEY','S760_VOX.BIN','ROLAND','44.1k','16','—','F4','92.0','1'],
+      ['GRAND PIANO','S50_PIANO.HFE','ROLAND','30k','12','REL','C4','—','4'],
+      ['E.PIANO MK1','S550_STR.IMG','ROLAND','30k','12','FWD','D♭3','—','2'],
+      ['ORCH HIT','S3000_ORCH.ISO','AKAI','44.1k','16','—','C','—','1'],
+      ['PIZZ ENSEMBLE','ASR10_STRINGS.EFE','ENSONIQ','29.8k','16','—','C4','—','2'],
+      ['TW VOCAL FORM','ASR_TRANSWAVE.HFE','ENSONIQ','29.8k','16','TWV','—','—','1'],
+      ['BASS UPRIGHT','S3000_ORCH.ISO','AKAI','44.1k','16','FWD','E1','—','3'],
+      ['SWING BREAK','MPC60_KITS.IMG','AKAI','40k','12','—','—','88.5','1'],
+      ['VIOLA SUSTAIN','ASR10_STRINGS.EFE','ENSONIQ','44.1k','16','REL','A3','—','3']];
+    const chipNames = ['ALL','ROLAND','AKAI','ENSONIQ','LOOPED','IN KEY Cm','HAS BPM'];
+    const f = chipNames[s.chip];
+    const keep = (r) => f==='ALL' ? true : f==='LOOPED' ? r[5]!=='—' : f==='HAS BPM' ? r[7]!=='—' : f==='IN KEY Cm' ? ['C3','C4','C','E♭4','F3','F4','G2','A♭'].includes(r[6]) : r[2]===f;
+    const list = all.map((r,i)=>({r,i})).filter(x=>keep(x.r));
+    const rows = list.map(({r,i})=>({ name:r[0], img:r[1], fam:r[2], rate:r[3], bits:r[4], loop:r[5], key:r[6], bpm:r[7], lyr:r[8],
+      bg: i===s.sel?'#7cf0c4':'transparent', fg: i===s.sel?'#0d221d':'#7cf0c4', pick:()=>this.setState({sel:i}) }));
+    const c = all[s.sel];
+    const sel = { name:c[0], img:c[1]+' ['+c[2]+']', rate:c[3], bits:c[4], loop:c[5], key:c[6], bpm:c[7], lyr:c[8] };
+    const chips = chipNames.map((n,i)=>({ n, bg:i===s.chip?'#2a2e33':'#d7d9dc', fg:i===s.chip?'#7cf0c4':'#1d2024', pick:()=>this.setState({chip:i}) }));
+    const bars = Array.from({length:48},(_,i)=>Math.max(6,Math.round(95*Math.exp(-i/(30+s.sel))*(0.5+0.5*Math.abs(Math.sin(i*1.3+s.sel))))));
+    return { rows, sel, chips, bars, filterName:f, count:rows.length };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SECTOR-9 Chop &amp; Slice</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&amp;family=VT323&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#1b1d20}
+a{color:#7cf0c4}a:hover{color:#b8ffe4}
+button{font-family:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width:1280px;height:860px;box-sizing:border-box;padding:10px;background:#1b1d20;font-family:'Chakra Petch',Tahoma,sans-serif;color:#1d2024">
+<div style="height:100%;box-sizing:border-box;background:#c4c7cb;border:1px solid #eef0f2;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:8px">
+
+<div style="display:flex;align-items:center;gap:14px;background:#2a2e33;color:#e8eaed;border-radius:3px;padding:6px 12px;border:1px solid #111">
+<div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:22px;font-weight:700;letter-spacing:3px">SECTOR-9</span><span style="font-size:11px;letter-spacing:2px;color:#a9b0b8">CHOP &amp; SLICE</span></div>
+<div style="flex:1"></div>
+<nav style="display:flex;gap:3px">
+<a href="Main.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">ENGINE</a>
+<a href="DAC.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">DAC</a>
+<a href="Preamp.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PREAMP</a>
+<a href="Loop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LOOP</a>
+<a href="Chop.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #7cf0c4;border-radius:2px;text-decoration:none;background:#7cf0c4;color:#0d221d">CHOP</a>
+<a href="Layers.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LAYERS</a>
+<a href="Choke.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">CHOKE</a>
+<a href="Print.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">PRINT</a>
+<a href="Library.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">LIBRARY</a>
+<a href="Stretch.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">STRETCH</a>
+<a href="ModMatrix.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">MOD</a>
+<a href="Routing.dc.html" style="font-size:10px;font-weight:700;letter-spacing:1px;padding:5px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da">OUTPUTS</a>
+<a href="Prefs.dc.html" aria-label="Preferences" style="display:flex;align-items:center;padding:4px 6px;border:1px solid #4b525a;border-radius:2px;text-decoration:none;color:#cfd4da"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</nav>
+</div>
+
+<!-- waveform + chord lane -->
+<div style="display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:flex;align-items:center;gap:6px">
+<span style="font-size:11px;font-weight:700;letter-spacing:2px;margin-right:6px">SLICE BY</span>
+<sc-for list="{{modes}}" as="m" hint-placeholder-count="5">
+<button onClick="{{m.pick}}" style="height:30px;padding:0 12px;font-size:11px;font-weight:700;letter-spacing:1px;background:{{m.bg}};color:{{m.fg}};border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">{{m.n}}</button>
+</sc-for>
+<div style="flex:1"></div>
+<span style="font-family:VT323,monospace;font-size:18px;color:#2a2e33">SOUL_LOOP_07.WAV · 4 BARS · 92.0 BPM · KEY Cm · {{count}} SLICES</span>
+</div>
+<div style="display:flex;gap:2px;height:26px">
+<sc-for list="{{chords}}" as="c" hint-placeholder-count="4">
+<div style="flex:{{c.w}};display:flex;align-items:center;padding:0 8px;background:#2a2e33;color:#ffb25a;border-radius:2px;font-family:VT323,monospace;font-size:19px">{{c.n}}<span style="color:#5fa88f;margin-left:8px;font-size:16px">{{c.notes}}</span></div>
+</sc-for>
+</div>
+<div style="height:150px;position:relative;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;overflow:hidden">
+<div style="position:absolute;top:0;bottom:0;left:{{selL}}%;width:{{selW}}%;background:rgba(255,122,26,0.18)"></div>
+<div style="position:absolute;inset:8px 0;display:flex;align-items:center;gap:1px;padding:0 2px">
+<sc-for list="{{wave}}" as="b" hint-placeholder-count="160"><div style="flex:1;height:{{b.h}}%;background:{{b.c}};border-radius:1px"></div></sc-for>
+</div>
+<sc-for list="{{marks}}" as="k" hint-placeholder-count="16">
+<button onClick="{{k.pick}}" aria-label="{{k.label}}" style="position:absolute;top:0;bottom:0;left:{{k.l}}%;width:{{k.w}}%;padding:0;background:transparent;border:0;border-left:2px solid {{k.c}}">
+<span style="position:absolute;top:3px;left:4px;font-family:VT323,monospace;font-size:15px;color:{{k.c}}">{{k.no}}</span>
+</button>
+</sc-for>
+</div>
+</div>
+
+<div style="display:flex;gap:8px;flex:1;min-height:0">
+
+<!-- per-slice stems -->
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:2px"><span>STEM PER SLICE</span><span style="color:#4a4f55">SAME TIMESTAMP · DIFFERENT STEM ON EACH PAD</span></div>
+<sc-for list="{{stemRows}}" as="r" hint-placeholder-count="5">
+<div style="display:flex;gap:3px;align-items:center">
+<span style="width:44px;font-size:11px;font-weight:700">{{r.n}}</span>
+<div style="flex:1;display:grid;grid-template-columns:repeat({{count}},minmax(0,1fr));gap:3px">
+<sc-for list="{{r.cells}}" as="c" hint-placeholder-count="16">
+<button onClick="{{c.pick}}" aria-label="{{c.label}}" style="height:26px;padding:0;background:{{c.bg}};border:1px solid {{c.bd}};border-radius:2px"></button>
+</sc-for>
+</div>
+</div>
+</sc-for>
+<div style="display:flex;gap:3px;align-items:center">
+<span style="width:44px;font-size:11px;font-weight:700">PAD</span>
+<div style="flex:1;display:grid;grid-template-columns:repeat({{count}},minmax(0,1fr));gap:3px;font-family:VT323,monospace;font-size:16px;text-align:center;color:#2a2e33">
+<sc-for list="{{marks}}" as="k" hint-placeholder-count="16"><span>{{k.no}}</span></sc-for>
+</div>
+</div>
+<div style="flex:1"></div>
+<div style="display:flex;gap:6px">
+<button style="flex:1;height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#ff7a1a;color:#1d2024;border:1px solid #ffc08a;border-right-color:#8a3f08;border-bottom-color:#8a3f08;border-radius:2px">SEND SLICES TO PADS 1–{{count}}</button>
+<button style="flex:1;height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">TAG PADS WITH CHORDS</button>
+</div>
+</div>
+
+<!-- transient / tonal split -->
+<div style="width:440px;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:2px"><span>TRANSIENT / TONAL SPLIT · SLICE {{selNo}}</span>
+<button onClick="{{toggleSplit}}" style="height:22px;padding:0 8px;font-size:10px;font-weight:700;background:{{splitBg}};color:{{splitFg}};border:1px solid #22262a;border-radius:2px">{{splitLbl}}</button></div>
+<sc-for list="{{splitLanes}}" as="l" hint-placeholder-count="2">
+<div style="display:flex;gap:6px;align-items:stretch">
+<div style="flex:1;height:56px;position:relative;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;overflow:hidden">
+<div style="position:absolute;inset:6px;display:flex;align-items:center;gap:1px">
+<sc-for list="{{l.bars}}" as="b" hint-placeholder-count="60"><div style="flex:1;height:{{b}}%;background:{{l.c}};border-radius:1px"></div></sc-for>
+</div>
+<span style="position:absolute;top:2px;left:6px;font-family:VT323,monospace;font-size:15px;color:{{l.c}}">{{l.n}}</span>
+</div>
+<div style="width:120px;background:#2a2e33;border-radius:2px;padding:4px 8px;font-family:VT323,monospace;font-size:16px;line-height:17px;color:#7cf0c4">
+<div style="color:#ffb25a">{{l.out}}</div><div>{{l.fx}}</div><div>{{l.pitch}}</div>
+</div>
+</div>
+</sc-for>
+<div style="display:flex;align-items:center;justify-content:space-around;flex:1">
+<sc-for list="{{knobs}}" as="k" hint-placeholder-count="4">
+<div style="display:flex;flex-direction:column;align-items:center;gap:4px;width:96px">
+<div style="width:44px;height:44px;border-radius:50%;background:#2f3338;border:3px solid #dfe2e5;border-bottom-color:#6d7176;border-right-color:#6d7176;box-shadow:0 2px 4px rgba(0,0,0,0.35);display:flex;justify-content:center;transform:rotate({{k.deg}}deg)"><div style="width:3px;height:16px;margin-top:3px;background:#7cf0c4;border-radius:2px"></div></div>
+<div style="font-size:10px;font-weight:700;letter-spacing:1px;text-align:center">{{k.n}}</div>
+<div style="font-family:VT323,monospace;font-size:16px;background:#0d221d;color:#7cf0c4;padding:0 6px;border-radius:2px">{{k.v}}</div>
+</div>
+</sc-for>
+</div>
+</div>
+
+<!-- groove -->
+<div style="width:300px;display:flex;flex-direction:column;gap:6px;background:#b5b8bc;border:1px solid #7c8086;border-right-color:#e9ebed;border-bottom-color:#e9ebed;border-radius:3px;padding:8px">
+<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:2px"><span>GROOVE · MICRO-TIMING</span><span style="color:#4a4f55">ms vs GRID</span></div>
+<div style="flex:1;position:relative;background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:8px;display:flex;gap:3px">
+<div style="position:absolute;left:8px;right:8px;top:50%;height:1px;background:#2c6655"></div>
+<sc-for list="{{groove}}" as="g" hint-placeholder-count="16">
+<div style="flex:1;position:relative"><div style="position:absolute;left:0;right:0;top:{{g.top}}%;height:{{g.h}}%;background:{{g.c}};border-radius:1px"></div></div>
+</sc-for>
+<span style="position:absolute;top:4px;left:8px;font-family:VT323,monospace;font-size:15px;color:#5fa88f">LATE</span>
+<span style="position:absolute;bottom:4px;left:8px;font-family:VT323,monospace;font-size:15px;color:#5fa88f">EARLY</span>
+</div>
+<div style="background:#0d221d;border:2px solid #2b2f33;border-radius:2px;padding:6px 10px;font-family:VT323,monospace;font-size:17px;line-height:19px;color:#7cf0c4">
+<div>SWING 57% · 16THS</div>
+<div>AVG PUSH +6.2ms · SPREAD ±11ms</div>
+<div style="color:#5fa88f">VELOCITY FROM PEAKS · ON</div>
+</div>
+<button style="height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#ff7a1a;color:#1d2024;border:1px solid #ffc08a;border-right-color:#8a3f08;border-bottom-color:#8a3f08;border-radius:2px">DRAG GROOVE ⇢ DAW MIDI</button>
+<button style="height:34px;font-size:11px;font-weight:700;letter-spacing:1px;background:#d7d9dc;border:1px solid #f5f6f7;border-right-color:#6d7176;border-bottom-color:#6d7176;border-radius:2px">SAVE AS GROOVE TEMPLATE</button>
+</div>
+</div>
+
+<div style="display:flex;gap:18px;font-family:VT323,monospace;font-size:17px;color:#2a2e33;padding:0 4px">
+<span>MODE {{modeName}}</span><span>SLICE {{selNo}} · {{selChord}}</span><span>STEM {{selStem}}</span><span style="flex:1;text-align:right">CHOPS ARE MARKERS ONLY · SOURCE FILE UNTOUCHED</span>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { mode: 0, sel: 4, split: true, stems: {} }; }
+  renderVals() {
+    const s = this.state;
+    const modeList = ['TRANSIENT','BEAT GRID','CHORD CHANGE','NOTE ONSET','MANUAL'];
+    const modes = modeList.map((n,i)=>({ n, bg:i===s.mode?'#2a2e33':'#d7d9dc', fg:i===s.mode?'#7cf0c4':'#1d2024', pick:()=>this.setState({mode:i, sel:0}) }));
+    const trans = [0,5.8,12.1,18.9,25,31.2,37.4,43.9,50,55.6,62.3,68.8,75,81.1,87.6,93.9];
+    const sets = [trans, Array.from({length:16},(_,i)=>i*6.25), [0,25,50,75], [0,9.5,18.9,31.2,43.9,50,59,68.8,75,87.6], [0,12.1,25,50,62.3,75]];
+    const pos = sets[s.mode];
+    const n = pos.length;
+    const sel = Math.min(s.sel, n-1);
+    const chordAt = (p) => p<25?'Cm9':p<50?'F13':p<75?'B♭maj7':'E♭maj9';
+    const marks = pos.map((p,i)=>({ no:String(i+1).padStart(2,'0'), l:p, w:((i<n-1?pos[i+1]:100)-p).toFixed(2), label:'Select slice '+(i+1),
+      c: i===sel?'#ff7a1a':'#ffb25a', pick:()=>this.setState({sel:i}) }));
+    const wave = Array.from({length:160},(_,i)=>{ const p=i/160*100; let env=0.12; trans.forEach(t=>{ const d=p-t; if(d>=0) env=Math.max(env, Math.exp(-d/2.2)); });
+      return { h: Math.max(5, Math.round(90*env*(0.55+0.45*Math.abs(Math.sin(i*1.9))))), c: '#7cf0c4' }; });
+    const chords = [['Cm9','C E♭ G B♭ D'],['F13','F A E♭ D'],['B♭maj7','B♭ D F A'],['E♭maj9','E♭ G B♭ D F']].map(c=>({ n:c[0], notes:c[1], w:1 }));
+    const stemNames = ['MIX','VOX','MEL','BASS','DRM'];
+    const defStem = (i) => stemNames[[0,1,0,3,4,4,2,1,0,3,2,1,0,4,3,0][i%16]];
+    const stemOf = (i) => s.stems[s.mode+':'+i] || defStem(i);
+    const stemRows = stemNames.map(st=>({ n:st, cells: pos.map((_,i)=>{ const on = stemOf(i)===st; return { label:'Slice '+(i+1)+' stem '+st,
+      bg: on?(i===sel?'#ff7a1a':'#2a2e33'):'#cfd2d5', bd: on?'#22262a':'#9a9ea3',
+      pick:()=>this.setState({ sel:i, stems:Object.assign({}, s.stems, {[s.mode+':'+i]:st}) }) }; }) }));
+    const tb = Array.from({length:60},(_,i)=>Math.max(4, Math.round(95*Math.exp(-i/4))));
+    const hb = Array.from({length:60},(_,i)=>Math.max(4, Math.round((i<4?i*12:45*Math.exp(-i/50))*(0.6+0.4*Math.abs(Math.sin(i*0.8))))));
+    const splitLanes = s.split ? [
+      { n:'TRANSIENT', c:'#ffb25a', bars:tb, out:'→ OUT 5 DRY', fx:'NO FX', pitch:'PITCH LOCKED' },
+      { n:'TONAL', c:'#7cf0c4', bars:hb, out:'→ OUT 9', fx:'+ PLATE 2.4s', pitch:'PITCH −3 ST' }] : [
+      { n:'FULL SLICE', c:'#7cf0c4', bars:tb.map((v,i)=>Math.max(v,hb[i])), out:'→ OUT 5', fx:'NO FX', pitch:'PITCH −3 ST' }];
+    const knobs = [['SPLIT TIME','18 ms',-30],['SPLIT SENS','64%',20],['TONAL PITCH','−3 ST',-50],['BALANCE','T 50 / H 50',0]].map(k=>({ n:k[0], v:k[1], deg:k[2] }));
+    const offs = [0,8,-3,12,2,9,-5,14,1,7,-2,11,3,10,-4,13];
+    const groove = offs.map((o,i)=>{ const h=Math.abs(o)*2.8; return { top: o>=0 ? 50-h : 50, h: Math.max(1,h), c: i%2 ? '#ffb25a' : '#7cf0c4' }; });
+    const p0 = pos[sel], p1 = sel<n-1?pos[sel+1]:100;
+    return { modes, count:n, chords, wave, marks, stemRows, splitLanes, knobs, groove,
+      selL:p0, selW:(p1-p0).toFixed(2), selNo:String(sel+1).padStart(2,'0'), selChord:chordAt(p0), selStem:stemOf(sel), modeName:modeList[s.mode],
+      toggleSplit:()=>this.setState({split:!s.split}), splitLbl: s.split?'SPLIT ON':'SPLIT OFF', splitBg: s.split?'#2a2e33':'#d7d9dc', splitFg: s.split?'#7cf0c4':'#1d2024' };
+  }
+}
+</script>
+</body>
+</html>

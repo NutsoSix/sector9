@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+out/
+*.wav
+*.img
+*.iso
+*.bin
+*.efe
+*.ede
+*.eda
+*.hfe
+build/
