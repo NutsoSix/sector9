@@ -272,6 +272,12 @@ Engine robustness, in the engine tests:
   one machine's figures, not a specification, and timing varies from run to run.
 - A resonant release tail ends (voices back to 0) and leaves no subnormal samples, rendered on a thread
   whose floating-point mode keeps denormals, so processBlock has to switch them off itself.
+- Interface driven by mouse (no window needed): on LAYERS a drag on a zone's middle moves it by whole keys and a
+  drag on its right edge widens it, each as one undo step; DELETE, UNDO, LO KEY + and REVERT TO DISK are
+  clicked. On MOD a step button, FREE RUNNING, ON BAR, a slot's source menu and the MACRO 1 knob are used,
+  and the engine's state is checked after each. A control only counts if it is the topmost component at its
+  centre, where a real click would land. Not driven: the + ZONE popup menu (it needs a real window); its two
+  actions are tested directly.
 - Session versions: sessions are saved with `version="4"`; sessions with no number are version 1.
   Version 2 added the number; version 3 the four macro parameters and the FREE RUNNING / ON BAR fields in
   the MOD text (a version 2 MOD text reads as per hit); version 4 pad names (a pad from an older session

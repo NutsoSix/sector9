@@ -126,6 +126,62 @@ float peak (const Run& r, int bus, int ch, int from, int to)
 
 auto on (int note) { return juce::MidiMessage::noteOn (1, note, 1.0f); }
 auto off (int note) { return juce::MidiMessage::noteOff (1, note); }
+// Interface driving. Controls are found by their text among the components visible on the page, and a
+// control only counts as clickable if it is the topmost component at its centre (what a real click would
+// hit). Buttons are pressed the way JUCE's click does it (toggle first, then onClick); drags go to the
+// component under the point as mouse events, in its own coordinates.
+bool shownIn (const juce::Component* c, const juce::Component* top)
+{
+    for (; c != nullptr && c != top; c = c->getParentComponent()) if (! c->isVisible()) return false;
+    return c == top;
+}
+template <typename T>
+void collect (juce::Component* top, juce::Component* c, std::vector<T*>& out)
+{
+    for (auto* k : c->getChildren())
+    {
+        if (auto* x = dynamic_cast<T*> (k); x != nullptr && shownIn (k, top)) out.push_back (x);
+        collect (top, k, out);
+    }
+}
+juce::TextButton* buttonNamed (juce::Component* top, const juce::String& text, int nth = 0)
+{
+    std::vector<juce::TextButton*> all;
+    collect (top, top, all);
+    for (auto* b : all) if (b->getButtonText() == text && nth-- == 0) return b;
+    return nullptr;
+}
+bool hittable (juce::Component* top, juce::Component* c)
+{
+    if (c == nullptr) return false;
+    const auto centre = top->getLocalArea (c, c->getLocalBounds()).getCentre();
+    auto* hit = top->getComponentAt (centre);
+    return hit == c || c->isParentOf (hit);
+}
+bool press (juce::Component* top, juce::Button* b)
+{
+    if (b == nullptr || ! hittable (top, b) || ! b->isEnabled()) return false;
+    if (b->getClickingTogglesState()) b->setToggleState (! b->getToggleState(), juce::dontSendNotification);
+    if (b->onClick) b->onClick();
+    return true;
+}
+void drag (juce::Component* top, juce::Point<int> from, juce::Point<int> to)
+{
+    auto* target = top->getComponentAt (from);
+    if (target == nullptr) return;
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    const auto down = target->getLocalPoint (top, from).toFloat();
+    auto event = [&] (juce::Point<int> at, bool dragged)
+    {
+        return juce::MouseEvent (src, target->getLocalPoint (top, at).toFloat(), juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, target, target, now, down, now, 1, dragged);
+    };
+    target->mouseDown (event (from, false));
+    for (int s = 1; s <= 4; ++s) target->mouseDrag (event (from + (to - from) * s / 4, true));
+    target->mouseUp (event (to, true));
+}
+
 int machineIndex (const char* name)
 {
     for (size_t i = 0; i < machines().size(); ++i) if (juce::String (machines()[i].name) == name) return (int) i;
@@ -1704,6 +1760,74 @@ int main (int argc, char** argv)
             const bool kit1 = sounds (1, 36), str2 = sounds (2, 72), str1 = sounds (1, 72), low2 = sounds (2, 50), kit3 = sounds (3, 36), kit2 = sounds (2, 36);
             check (perf->name == "CMB:Split" && kit1 && str2 && ! str1 && ! low2 && ! kit3 && ! kit2,
                    "S-7xx performance: channel 1 plays the kit, channel 2 the strings from C4 up only, channel 3 (no MIDI) nothing");
+        }
+    }
+
+    // 39. The interface, driven. LAYERS: dragging a zone's middle moves it by whole keys, dragging its right
+    //     edge widens it, each drag is one undo step; DELETE, UNDO, the + step button and REVERT do what they
+    //     say. MOD: a step button, FREE RUNNING, ON BAR, a source menu and a macro knob reach the engine.
+    //     Not driven: the + ZONE menu (a popup menu needs a real window); its two actions are tested in 27b.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:A/LIVE/KIT") : nullptr;
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+        if (kit == nullptr || e == nullptr || ! p.loadProgram (*img, *kit, error)) check (false, "interface test: setup failed " + error);
+        else
+        {
+            e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+            e->setVisible (true);                                   // as a host window shows it
+            e->showPage (6);
+            const auto z0 = p.zoneList()[0];
+            const auto box = e->layersZoneBox (0);
+            const int keyW = box.getWidth() / (z0.hiKey - z0.loKey + 1);
+            drag (e, box.getCentre(), box.getCentre() + juce::Point<int> (keyW * 3, 0));      // three keys right
+            const auto moved = p.zoneList()[0];
+            const bool move = keyW > 4 && moved.loKey == z0.loKey + 3 && moved.hiKey == z0.hiKey + 3 && moved.loVel == z0.loVel
+                              && p.undoName() == "move zone 1";
+            const auto b2 = e->layersZoneBox (0);
+            drag (e, { b2.getRight() - 1, b2.getCentreY() }, { b2.getRight() - 1 + keyW * 2, b2.getCentreY() });   // right edge, two keys
+            const auto wide = p.zoneList()[0];
+            const bool edge = wide.loKey == moved.loKey && wide.hiKey == moved.hiKey + 2 && p.undoName() == "resize zone 1";
+            const bool undone = p.undo() && p.zoneList()[0].hiKey == moved.hiKey && p.undo() && p.zoneList()[0].loKey == z0.loKey;
+            check (move && edge && undone, "LAYERS by mouse: a drag moves zone 1 three keys (" + juce::String (moved.loKey) + "-" + juce::String (moved.hiKey)
+                                               + "), its right edge widens it, each drag undoes in one step");
+            const size_t n = p.zoneList().size();
+            const bool del = press (e, buttonNamed (e, "DELETE")) && p.zoneList().size() == n - 1;
+            const bool und = press (e, buttonNamed (e, "UNDO")) && p.zoneList().size() == n;
+            const int lo = p.zoneList()[0].loKey;
+            const bool plus = press (e, buttonNamed (e, "+")) && p.zoneList()[0].loKey == lo + 1;    // the first +: LO KEY
+            const bool rev = press (e, buttonNamed (e, "REVERT TO DISK")) && ! p.programEdited();
+            check (del && und && plus && rev, "LAYERS buttons by click: DELETE, UNDO, LO KEY +, REVERT TO DISK (each the topmost control at its centre)");
+
+            e->showPage (10);
+            auto& m = p.padMod (e->state().pad);
+            const bool step = press (e, buttonNamed (e, "3")) && ((m.steps.load() >> 2) & 1) == 1;
+            const bool fr = press (e, buttonNamed (e, "FREE RUNNING")) && m.lfoFree.load() == 1;
+            const bool bar = press (e, buttonNamed (e, "ON BAR")) && m.stepBar.load() == 1;
+            std::vector<juce::ComboBox*> boxes;
+            collect (e, e, boxes);
+            bool src = false;
+            if (! boxes.empty() && hittable (e, boxes[0]))
+            {
+                boxes[0]->setSelectedId (Sector9Processor::srcMacro1 + 1, juce::sendNotificationSync);
+                src = m.slots[0].src.load() == Sector9Processor::srcMacro1;
+            }
+            std::vector<juce::Slider*> sliders;
+            collect (e, e, sliders);
+            juce::Slider* macro = nullptr;
+            for (auto* s : sliders) if (s->getSliderStyle() == juce::Slider::RotaryVerticalDrag && macro == nullptr) macro = s;
+            bool knob = false;
+            if (macro != nullptr && hittable (e, macro))
+            {
+                macro->setValue (0.5, juce::sendNotificationSync);
+                knob = std::abs (p.params.getRawParameterValue ("macro1")->load() - 0.5f) < 1e-3f;
+            }
+            check (step && fr && bar && src && knob, "MOD by click: step 3 on, FREE RUNNING, ON BAR, slot 1 source MACRO 1, the MACRO 1 knob at 50 %");
         }
     }
 

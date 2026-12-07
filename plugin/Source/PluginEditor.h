@@ -41,6 +41,7 @@ public:
     static constexpr int designW = 1280, designH = 860;
     void showPage (int page);                    // 0 = ENGINE, 1 = LIBRARY
     Shared& state() { return shared; }           // for tests and screenshots
+    juce::Rectangle<int> layersZoneBox (int zone);   // for tests: where LAYERS draws a zone, in editor coordinates
 
 private:
     void timerCallback() override;

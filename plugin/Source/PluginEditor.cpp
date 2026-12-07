@@ -3095,3 +3095,11 @@ void Sector9Editor::filesDropped (const juce::StringArray& files, int, int)
 }
 
 void Sector9Editor::showPage (int page) { root->show (page); }
+
+juce::Rectangle<int> Sector9Editor::layersZoneBox (int zone)
+{
+    auto& page = root->layers;
+    const auto& zs = proc.zoneList();
+    if (zone < 0 || zone >= (int) zs.size()) return {};
+    return getLocalArea (&page, page.box (zs[(size_t) zone]).toNearestInt());
+}
