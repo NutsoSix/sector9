@@ -20,6 +20,25 @@ namespace
         l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mode", 1 }, "Play mode",
                                                              juce::StringArray { "Pads", "Keys" }, 0));
         l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "keyspad", 1 }, "Keys pad", 1, Sector9Processor::numPads, 1));
+
+        // Per pad: tune, level, pan and output act live (automatable mid-note); choke at note-on.
+        juce::StringArray outs { "Auto" }, chokes { "None" };
+        for (int o = 1; o <= Sector9Processor::numPads; ++o) outs.add ("Out " + juce::String (o));
+        for (int c = 1; c <= Sector9Processor::chokeGroups; ++c) chokes.add ("Group " + juce::String (c));
+        for (int p = 0; p < Sector9Processor::numPads; ++p)
+        {
+            const auto n = juce::String (p + 1), pre = "Pad " + n + " ";
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "tune"), 1 }, pre + "tune",
+                                                                juce::NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
+                                                                juce::AudioParameterFloatAttributes().withLabel ("st")));
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "level"), 1 }, pre + "level",
+                                                                juce::NormalisableRange<float> (-48.0f, 6.0f, 0.1f, 2.0f), 0.0f,
+                                                                juce::AudioParameterFloatAttributes().withLabel ("dB")));
+            l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { Sector9Processor::padParam (p, "pan"), 1 }, pre + "pan",
+                                                                juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f));
+            l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { Sector9Processor::padParam (p, "out"), 1 }, pre + "output", outs, 0));
+            l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { Sector9Processor::padParam (p, "choke"), 1 }, pre + "choke group", chokes, 0));
+        }
         return l;
     }
 
@@ -43,11 +62,17 @@ Sector9Processor::Sector9Processor()
     formats.registerBasicFormats();
     params.addParameterListener ("machine", this);
     params.addParameterListener ("drive", this);
+    for (int p = 0; p < numPads; ++p)
+        padParams[(size_t) p] = { params.getRawParameterValue (padParam (p, "tune")), params.getRawParameterValue (padParam (p, "level")),
+                                  params.getRawParameterValue (padParam (p, "pan")), params.getRawParameterValue (padParam (p, "out")),
+                                  params.getRawParameterValue (padParam (p, "choke")) };
     startTimer (250);
 }
 
 Sector9Processor::~Sector9Processor()
 {
+    *alive = false;
+    loader.removeAllJobs (true, 10000);
     stopTimer();
     params.removeParameterListener ("machine", this);
     params.removeParameterListener ("drive", this);
@@ -114,6 +139,14 @@ void Sector9Processor::startNote (int pad, int note, float velocity, double pitc
     if (pad < numPads) { lastTriggeredPad = pad; ++padHits[(size_t) pad]; }
 }
 
+int Sector9Processor::padBus (int pad) const
+{
+    if (pad >= numPads) return 0;                    // library audition
+    const int choice = (int) padParams[(size_t) pad].out->load();
+    const int bus = choice == 0 ? pad : choice - 1;  // Auto: the pad's own output
+    return bus > 0 && bus < getBusCount (false) && getBus (false, bus)->isEnabled() ? bus : 0;
+}
+
 void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from, int to, Interp interp, float outGain)
 {
     const float fadeStep = (float) (1.0 / (fadeSeconds * hostRate));
@@ -121,14 +154,31 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
     {
         if (v.sample == nullptr) continue;
         const auto& ps = *v.sample;
-        const bool busOk = v.pad < getBusCount (false) && getBus (false, v.pad)->isEnabled();
-        auto out = getBusBuffer (buffer, false, busOk ? v.pad : 0);
+        auto out = getBusBuffer (buffer, false, padBus (v.pad));
+        float gl = 1.0f, gr = 1.0f;
+        double step = v.step;
+        if (v.pad < numPads)
+        {
+            const auto& pp = padParams[(size_t) v.pad];
+            const float level = juce::Decibels::decibelsToGain (pp.level->load(), -48.0f), pan = pp.pan->load();
+            gl = level * juce::jmin (1.0f, 1.0f - pan);     // balance law: centre leaves both sides at full level
+            gr = level * juce::jmin (1.0f, 1.0f + pan);
+            step *= std::exp2 (pp.tune->load() / 12.0);
+        }
         const int n = ps.length(), chans = ps.data.getNumChannels();
-        const bool looped = ps.looped();
+        // "Loop until release" stops looping at note-off and plays on to the end.
+        const bool looped = ps.looped() && ! (ps.loopType == 2 && v.releasing);
+        const bool alternate = looped && ps.loopType == 1;
         const int ls = looped ? ps.loopStart : -1, le = looped ? ps.loopEnd : -1;
         for (int i = from; i < to; ++i)
         {
-            if (looped && v.pos > le + 1.0)
+            if (alternate)
+            {
+                // v.pos is the unfolded phase; keep it bounded (one ping-pong period = 2 x length).
+                const double period = 2.0 * (le - ls);
+                if (v.pos > le + period) v.pos -= period;
+            }
+            else if (looped && v.pos > le + 1.0)
                 v.pos -= (double) (le + 1 - ls);
             if (! looped && v.pos >= n - 1.0) { v.sample = nullptr; break; }
             if (v.releasing && (v.env *= v.envMul) < 0.0001f) { v.sample = nullptr; break; }
@@ -136,16 +186,19 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             const float g = v.gain * v.env * v.fade * outGain;
             for (int c = 0; c < 2; ++c)
             {
-                double s = interpolate (ps.data.getReadPointer (juce::jmin (c, chans - 1)), n, v.pos, interp, ls, le);
+                const auto* d = ps.data.getReadPointer (juce::jmin (c, chans - 1));
+                double s = alternate ? interpolate (d, n, foldAlternate (v.pos, ls, le), interp, ls, le,
+                                                    v.pos > le ? Seam::mirrorBoth : Seam::mirrorEnd)
+                                     : interpolate (d, n, v.pos, interp, ls, le);
                 if (v.filtered && filterOn)
                 {
                     auto* z = v.z[c];
                     const double y = fb0 * s + fb1 * z[0] + fb2 * z[1] - fa1 * z[2] - fa2 * z[3];
                     z[1] = z[0]; z[0] = s; z[3] = z[2]; z[2] = y; s = y;
                 }
-                out.addSample (c, i, (float) s * g);
+                out.addSample (c, i, (float) s * g * (c == 0 ? gl : gr));
             }
-            v.pos += v.step;
+            v.pos += step;
         }
     }
 }
@@ -197,8 +250,11 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             else if (note >= firstNote && note < firstNote + numPads)
             {
                 const int p = note - firstNote;
-                for (auto& v : voices)              // retrigger chokes the pad's previous hit
-                    if (v.sample != nullptr && v.pad == p) v.fading = true;
+                const int group = (int) padParams[(size_t) p].choke->load();
+                for (auto& v : voices)              // retrigger chokes the pad's previous hit, and its choke group
+                    if (v.sample != nullptr && (v.pad == p || (group > 0 && v.pad < numPads
+                                                                && (int) padParams[(size_t) v.pad].choke->load() == group)))
+                        v.fading = true;
                 startNote (p, note, msg.getFloatVelocity(), 1.0, spec.voices);
             }
         }
@@ -245,6 +301,7 @@ bool Sector9Processor::loadPad (int pad, const juce::File& file)
     {
         s.loopStart = (int) smplValue (md, "Loop0Start", -1.0f);
         s.loopEnd   = (int) smplValue (md, "Loop0End", -1.0f);
+        s.loopType  = (int) smplValue (md, "Loop0Type", 0.0f) == 1 ? 1 : 0;    // smpl: 0 forward, 1 alternating
     }
     setPad (pad, std::move (s));
     return true;
@@ -282,6 +339,7 @@ void Sector9Processor::rerender (int pad)
                                                                machines()[(size_t) machine],
                                                                params.getRawParameterValue ("drive")->load()));
     }
+    if (fresh != nullptr) fresh->loopType = s.loopType;
     pads[(size_t) pad].store (fresh.get());
     std::swap (owned[(size_t) pad], fresh);
     // The old sample may still be under a fading voice: keep it until the audio thread has moved on.
@@ -315,6 +373,40 @@ disk::Image* Sector9Processor::mount (const juce::File& image, juce::String& err
     return disks.back().image.get();
 }
 
+void Sector9Processor::mountAsync (const juce::StringArray& paths, std::function<void (int, juce::StringArray)> done)
+{
+    ++pendingMounts;
+    loader.addJob ([this, paths, done = std::move (done), token = alive]
+    {
+        struct Result { juce::File file; std::unique_ptr<disk::Image> image; juce::String error; };
+        auto results = std::make_shared<std::vector<Result>>();
+        for (auto& p : paths)
+        {
+            if (! *token) return;
+            const juce::File f (p);
+            juce::String error;
+            auto img = disk::open (f, error);
+            results->push_back ({ f, std::move (img), error });
+        }
+        juce::MessageManager::callAsync ([this, results, done, token]
+        {
+            if (! *token) return;
+            --pendingMounts;
+            int mounted = 0;
+            juce::StringArray failed;
+            for (auto& r : *results)
+            {
+                if (r.image == nullptr) { failed.add (r.file.getFileName() + ": " + r.error); continue; }
+                ++mounted;
+                const bool already = std::any_of (disks.begin(), disks.end(), [&] (const Mounted& m) { return m.file == r.file; });
+                if (! already) disks.push_back ({ r.file, std::move (r.image) });
+            }
+            if (onLibraryChanged) onLibraryChanged();
+            if (done) done (mounted, failed);
+        });
+    });
+}
+
 void Sector9Processor::unmount (const juce::File& image)
 {
     // Pads keep their audio (it was copied when loaded); only the listing goes.
@@ -332,6 +424,8 @@ namespace
         out.root = s.root;
         out.loopStart = s.loopStart;
         out.loopEnd = s.loopEnd;
+        out.loopType = s.loopType;
+        if (s.reverse) out.audio.reverse (0, out.audio.getNumSamples());   // reverse one-shot
         return true;
     }
 }

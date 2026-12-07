@@ -33,7 +33,14 @@ namespace
     }
 }
 
-float interpolate (const float* d, int n, double pos, Interp mode, int loopStart, int loopEnd)
+double foldAlternate (double phase, int loopStart, int loopEnd) noexcept
+{
+    if (phase <= loopEnd) return phase;
+    const double len = loopEnd - loopStart, w = std::fmod (phase - loopEnd, 2.0 * len);
+    return w <= len ? loopEnd - w : loopStart + (w - len);
+}
+
+float interpolate (const float* d, int n, double pos, Interp mode, int loopStart, int loopEnd, Seam seam)
 {
     const int i = (int) pos;
     if (i < 0 || i >= n) return 0.0f;
@@ -42,7 +49,12 @@ float interpolate (const float* d, int n, double pos, Interp mode, int loopStart
     const int loopLen = loopEnd - loopStart + 1;
     auto at = [&] (int k)
     {
-        if (looped && k > loopEnd) k = loopStart + (k - loopEnd - 1) % loopLen;
+        if (looped && seam != Seam::forward)
+        {
+            if (k > loopEnd) k = 2 * loopEnd - k;
+            if (seam == Seam::mirrorBoth && k < loopStart) k = 2 * loopStart - k;
+        }
+        else if (looped && k > loopEnd) k = loopStart + (k - loopEnd - 1) % loopLen;
         return d[juce::jlimit (0, n - 1, k)];
     };
     switch (mode)

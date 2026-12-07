@@ -17,6 +17,8 @@ struct SampleInfo
     juce::String note;        // anything the reader wants the user to know
     double rate = 44100.0;
     int root = 60, loopStart = -1, loopEnd = -1;   // loop end inclusive; -1 = no loop
+    int loopType = 0;         // 0 forward, 1 alternate (ping-pong), 2 loop until release, then on to the end
+    bool reverse = false;     // one-shot played backwards
     int frames = 0;
     juce::String rightId;     // set on joined stereo entries: the right channel's id
     int index = -1;           // reader-private
@@ -61,6 +63,7 @@ protected:
 
 // Detects the format. On failure returns null and says why.
 std::unique_ptr<Image> open (const juce::File& file, juce::String& error);
+std::unique_ptr<Image> open (const juce::MemoryBlock& data, const juce::String& name, juce::String& error);   // tests, fuzzing
 
 juce::uint64 fnv1a (const std::vector<juce::int16>& pcm);   // checksum used by the tests
 }

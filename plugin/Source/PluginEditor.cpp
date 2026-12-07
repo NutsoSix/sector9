@@ -99,14 +99,21 @@ struct Knob : juce::Component
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
     std::function<juce::String (double)> format;
 
-    Knob (juce::AudioProcessorValueTreeState& s, const char* id, juce::String label, juce::Colour pointer, std::function<juce::String (double)> f)
+    Knob (juce::AudioProcessorValueTreeState& s, const juce::String& id, juce::String label, juce::Colour pointer, std::function<juce::String (double)> f)
         : name (std::move (label)), format (std::move (f))
     {
         slider.setColour (juce::Slider::thumbColourId, pointer);
         slider.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
         addAndMakeVisible (slider);
-        att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
+        bind (s, id);
         slider.onValueChange = [this] { repaint(); };
+    }
+    void bind (juce::AudioProcessorValueTreeState& s, const juce::String& id)     // per-pad knobs follow the selection
+    {
+        att.reset();
+        att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
+        if (auto* p = s.getParameter (id)) slider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
+        repaint();
     }
     void resized() override { slider.setBounds (getLocalBounds().removeFromTop (62)); }
     void paint (juce::Graphics& g) override
@@ -146,16 +153,13 @@ bool dropOnPad (Shared& sh, int pad, const juce::var& desc)
 
 void mountFiles (Shared& sh, const juce::StringArray& files)
 {
-    int mounted = 0;
-    juce::StringArray failed;
-    for (auto& f : files)
+    sh.say ("reading " + juce::String (files.size()) + " image(s)...");
+    sh.proc.mountAsync (files, [&sh, editorAlive = sh.alive] (int mounted, juce::StringArray failed)
     {
-        juce::String error;
-        if (sh.proc.mount (juce::File (f), error) != nullptr) ++mounted;
-        else failed.add (juce::File (f).getFileName() + ": " + error);
-    }
-    sh.say (failed.isEmpty() ? juce::String (mounted) + " image(s) mounted" : failed.joinIntoString ("  "));
-    sh.notify();
+        if (! *editorAlive) return;
+        sh.say (failed.isEmpty() ? juce::String (mounted) + " image(s) mounted" : failed.joinIntoString ("  "));
+        sh.notify();
+    });
 }
 
 void chooseImages (Shared& sh, std::unique_ptr<juce::FileChooser>& chooser)
@@ -477,8 +481,11 @@ struct Pad : juce::Component, juce::DragAndDropTarget, juce::FileDragAndDropTarg
         {
             g.setFont (Fonts::screen (16.0f));
             g.drawText (khz (src.rate) + (src.loopStart >= 0 ? " LP" : ""), foot, juce::Justification::left);
-            const bool own = index > 0 && index < sh.proc.getBusCount (false) && sh.proc.getBus (false, index)->isEnabled();
-            if (own) g.drawText ("OUT " + juce::String (index + 1), foot, juce::Justification::right);   // else: Out 1
+            const int bus = sh.proc.padBus (index);
+            const int choke = (int) sh.proc.params.getRawParameterValue (Sector9Processor::padParam (index, "choke"))->load();
+            juce::String tag = choke > 0 ? "C" + juce::String (choke) : juce::String();
+            if (bus > 0) tag << (tag.isEmpty() ? "" : " ") << "OUT " << (bus + 1);                       // else: Out 1
+            g.drawText (tag, foot, juce::Justification::right);
         }
     }
     void tick()
@@ -530,9 +537,30 @@ struct PadGrid : Panel
 struct PadInfo : Panel
 {
     Shared& sh;
+    int bound = -1;
+    Knob tune, level, pan;
+    juce::ComboBox out, choke;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> outAtt, chokeAtt;
     juce::TextButton folderB { "LOAD FOLDER -> 16 PADS" }, clearAllB { "CLEAR ALL PADS" };
-    explicit PadInfo (Shared& s) : Panel ("PAD INFO"), sh (s)
+
+    explicit PadInfo (Shared& s)
+        : Panel ("PAD INFO"), sh (s),
+          tune (s.proc.params, Sector9Processor::padParam (0, "tune"), "TUNE", col::amber,
+                [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, std::abs (v - std::round (v)) < 0.005 ? 0 : 2) + " ST"; }),
+          level (s.proc.params, Sector9Processor::padParam (0, "level"), "LEVEL", col::cyan,
+                 [] (double v) { return v <= -47.95 ? juce::String ("-INF") : juce::String (v, 1) + " DB"; }),
+          pan (s.proc.params, Sector9Processor::padParam (0, "pan"), "PAN", col::cyan,
+               [] (double v) { const int p = juce::roundToInt (v * 100); return p == 0 ? juce::String ("C") : (p < 0 ? "L" : "R") + juce::String (std::abs (p)); })
     {
+        for (auto* k : { &tune, &level, &pan }) addAndMakeVisible (k);
+        out.addItem ("OUT AUTO", 1);
+        for (int o = 1; o <= Sector9Processor::numPads; ++o) out.addItem ("OUT " + juce::String (o), o + 1);
+        choke.addItem ("NO CHOKE", 1);
+        for (int c = 1; c <= Sector9Processor::chokeGroups; ++c) choke.addItem ("CHOKE " + juce::String (c), c + 1);
+        out.setTooltip ("Output: Auto = the pad's own output when the host enables it, else Out 1");
+        choke.setTooltip ("Pads in the same choke group cut each other off, like open and closed hi-hats");
+        addAndMakeVisible (out);
+        addAndMakeVisible (choke);
         addAndMakeVisible (folderB);
         addAndMakeVisible (clearAllB);
         folderB.getProperties().set ("hot", true);
@@ -543,36 +571,53 @@ struct PadInfo : Panel
             else sh.say ("select a disk sample first: its folder is what loads");
         };
         clearAllB.onClick = [this] { for (int p = 0; p < Sector9Processor::numPads; ++p) sh.proc.clearPad (p); sh.notify(); };
+        follow();
     }
+    void follow()            // attach the controls to the selected pad's parameters
+    {
+        if (bound == sh.pad) return;
+        bound = sh.pad;
+        auto& ps = sh.proc.params;
+        tune.bind (ps, Sector9Processor::padParam (bound, "tune"));
+        level.bind (ps, Sector9Processor::padParam (bound, "level"));
+        pan.bind (ps, Sector9Processor::padParam (bound, "pan"));
+        outAtt.reset(); chokeAtt.reset();
+        outAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (ps, Sector9Processor::padParam (bound, "out"), out);
+        chokeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (ps, Sector9Processor::padParam (bound, "choke"), choke);
+        repaint();
+    }
+    juce::Rectangle<int> screenArea() const { return content().removeFromTop (64); }
     void paint (juce::Graphics& g) override
     {
         Panel::paint (g);
         aside = "PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2);
-        auto r = content().withTrimmedBottom (40);
+        auto r = screenArea();
         lcdBox (g, r.toFloat());
-        r = r.reduced (10, 6);
+        r = r.reduced (10, 4);
         const auto& src = sh.proc.padSource (sh.pad);
-        const int m = (int) sh.proc.params.getRawParameterValue ("machine")->load();
         auto line = [&] (const juce::String& s, juce::Colour c) { lcdText (g, s, r.removeFromTop (19), c, 18.0f); };
-        if (src.empty()) line ("EMPTY", col::dim);
-        else
-        {
-            line (src.name.toUpperCase(), col::amber);
-            line (khz (src.rate) + (src.audio.getNumChannels() > 1 ? " STEREO" : " MONO") + "  ROOT " + noteName (src.root), col::cyan);
-            line (src.loopStart >= 0 ? "LOOP " + juce::String (src.loopStart) + "-" + juce::String (src.loopEnd) : juce::String ("ONE-SHOT"), col::cyan);
-            line (src.origin.contains ("|") ? "FROM " + juce::File (src.origin.upToFirstOccurrenceOf ("|", false, false)).getFileName().toUpperCase()
-                                            : juce::String ("FROM WAV FILE"), col::dim);
-        }
-        r.removeFromTop (4);
-        g.setColour (col::dim);
-        g.setFont (Fonts::screen (16.0f));
-        g.drawFittedText (juce::String ("DAC: ") + machines()[(size_t) m].status, r, juce::Justification::topLeft, 3);
+        if (src.empty()) { line ("EMPTY", col::dim); return; }
+        static const char* loopNames[] = { "LOOP", "ALT LOOP", "LOOP+REL" };
+        line (src.name.toUpperCase(), col::amber);
+        line (khz (src.rate) + (src.audio.getNumChannels() > 1 ? " ST" : " MONO") + "  ROOT " + noteName (src.root)
+                + (src.loopStart >= 0 ? juce::String ("  ") + loopNames[juce::jlimit (0, 2, src.loopType)] : juce::String ("  ONE-SHOT")), col::cyan);
+        line (src.origin.contains ("|") ? "FROM " + juce::File (src.origin.upToFirstOccurrenceOf ("|", false, false)).getFileName().toUpperCase()
+                                        : juce::String ("FROM WAV FILE"), col::dim);
     }
     void resized() override
     {
-        auto b = content().removeFromBottom (34);
+        auto r = content();
+        r.removeFromTop (68);
+        auto b = r.removeFromBottom (34);
         clearAllB.setBounds (b.removeFromRight (110)); b.removeFromRight (6);
         folderB.setBounds (b);
+        r.removeFromBottom (6);
+        auto combos = r.removeFromBottom (24);
+        out.setBounds (combos.removeFromLeft (combos.getWidth() / 2 - 3)); combos.removeFromLeft (6);
+        choke.setBounds (combos);
+        const int w = r.getWidth() / 3;
+        for (auto* k : { &tune, &level, &pan })
+            k->setBounds (r.removeFromLeft (w).withSizeKeepingCentre (juce::jmin (w, 96), 104));
     }
 };
 
@@ -594,8 +639,8 @@ struct EnginePage : juce::Component
         dac.setBounds (row2.removeFromLeft (330)); row2.removeFromLeft (8); controls.setBounds (row2);
         info.setBounds (r.removeFromRight (330)); r.removeFromRight (8); pads.setBounds (r);
     }
-    void refresh() { browser.refresh(); wave.refresh(); info.repaint(); for (auto* p : pads.pads) p->repaint(); }
-    void tick() { dac.update(); controls.update(); for (auto* p : pads.pads) p->tick(); }
+    void refresh() { browser.refresh(); wave.refresh(); info.follow(); info.repaint(); for (auto* p : pads.pads) p->repaint(); }
+    void tick() { dac.update(); controls.update(); info.follow(); for (auto* p : pads.pads) p->tick(); }
 };
 
 // ================================================================ LIBRARY page
@@ -947,7 +992,8 @@ struct Sector9Editor::Root : juce::Component
             g.setFont (Fonts::text (11.0f));
             g.drawText (label, x + 13, bar.getY(), 40, bar.getHeight(), juce::Justification::centredLeft);
         };
-        led (bar.getRight() - 110, "DISK", col::orange, ! sh.proc.mounted().empty());
+        led (bar.getRight() - 110, "DISK", col::orange, sh.proc.mounting() ? (juce::Time::getMillisecondCounter() / 150) % 2 == 0   // blink while reading
+                                                                          : ! sh.proc.mounted().empty());
         led (bar.getRight() - 56, "MIDI", col::green, midiLed > 0.0f);
 
         // status bar
@@ -1016,6 +1062,7 @@ Sector9Editor::Sector9Editor (Sector9Processor& p) : AudioProcessorEditor (p), p
 
 Sector9Editor::~Sector9Editor()
 {
+    *shared.alive = false;
     proc.onLibraryChanged = nullptr;
     setLookAndFeel (nullptr);
 }

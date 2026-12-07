@@ -74,3 +74,17 @@ target_sources(Sector9DiskTests PRIVATE Tests/DiskTests.cpp Source/Disk/DiskImag
 target_compile_definitions(Sector9DiskTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
 target_link_libraries(Sector9DiskTests PRIVATE juce::juce_audio_basics juce::juce_core
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+# Fuzzer for the disk readers. Build the Debug config: checked iterators catch out-of-range reads.
+juce_add_console_app(Sector9Fuzz PRODUCT_NAME "Sector9Fuzz")
+target_sources(Sector9Fuzz PRIVATE Tests/Fuzz.cpp Source/Disk/DiskImage.cpp)
+target_compile_definitions(Sector9Fuzz PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
+target_link_libraries(Sector9Fuzz PRIVATE juce::juce_audio_basics juce::juce_core
+    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+# -DSECTOR9_ASAN=ON: build the fuzzer (Release config) with AddressSanitizer, so raw-pointer reads
+# outside the image are caught too, not only checked-iterator ones.
+option(SECTOR9_ASAN "Build Sector9Fuzz with AddressSanitizer" OFF)
+if(SECTOR9_ASAN AND MSVC)
+    target_compile_options(Sector9Fuzz PRIVATE /fsanitize=address /Zi)
+    target_link_options(Sector9Fuzz PRIVATE /INCREMENTAL:NO /DEBUG)
+endif()

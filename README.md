@@ -57,6 +57,12 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   with audition, load to pad, load a whole folder onto pads 1-16.
 - 16 pads on MIDI 36-51, 16 stereo outputs (Out 1 plus one per pad when the host enables it).
   Keys mode plays one pad across the keyboard. Voice limit follows the selected machine.
+- Per pad (PAD INFO panel, all automatable): tune +/-24 st, level, pan, output (Auto = the pad's own
+  output when enabled, else Out 1), choke group 1-8 (pads in a group cut each other, 5 ms fade).
+- Loops: forward, alternate (ping-pong: Ensoniq bidirectional, Roland "alt", WAV smpl type 1) and
+  Ensoniq loop-until-release; reverse samples (Ensoniq, Roland 12-bit) play backwards. Akai loops with a
+  finite repeat count and unidentified Roland S-7xx loop modes play as forward loops (noted per sample).
+- Disk images mount on a background thread; the DISK light blinks while one is read.
 - Sessions remember pads loaded from a disk as "image path | sample id" and reload them from the image.
 - Fonts: Chakra Petch and VT323, SIL Open Font License 1.1 (`Resources/fonts`).
 
@@ -75,6 +81,16 @@ python tools/make_fixtures.py out/fixtures                            # syntheti
 plugin/build/Sector9DiskTests_artefacts/Release/Sector9DiskTests.exe out/fixtures   # C++ readers == Python readers
 plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --snapshot out/fixtures out/shots   # PNGs of both pages
 ```
+
+Fuzzing the disk readers (damaged images must be refused or read, never crash or hang):
+
+```
+cmake -S plugin -B plugin/build -DSECTOR9_ASAN=ON        # AddressSanitizer for Sector9Fuzz only
+cmake --build plugin/build --config Release --target Sector9Fuzz
+# needs clang_rt.asan_dynamic-x86_64.dll on PATH (MSVC bin/Hostx64/x64)
+plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11   # cases, seed
+```
+A crash saves the input as out/fixtures/fuzz-crash.bin.
 
 Not yet tried in a DAW. The canvas's other pages (DAC detail, preamp, chop, layers, choke, print,
 stretch, mod, outputs, prefs) have no engine behind them yet and are not in the plugin.

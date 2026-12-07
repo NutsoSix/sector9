@@ -298,6 +298,130 @@ int main (int argc, char** argv)
         wavFile.deleteFile();
     }
 
+    // 10. Alternate (ping-pong) loop: a ramp plays up to the loop end, back down to the start, up again.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        Sector9Processor::Source s;
+        const int n = 4000, ls = 1000, le = 1999;
+        const float slope = 0.1f / n;
+        s.audio.setSize (1, n);
+        for (int i = 0; i < n; ++i) s.audio.setSample (0, i, slope * (float) i);
+        s.rate = 44100.0; s.loopStart = ls; s.loopEnd = le; s.loopType = 1; s.name = "ramp";
+        p.setPad (0, std::move (s));
+        auto r = render (p, 44100.0, 9000, { { 0, on (36) } });
+        const double g = r.sample (0, 0, 500) / (slope * 500.0);
+        double worst = 0.0;
+        for (int i = 10; i < 9000; ++i)
+            worst = std::max (worst, std::abs (r.sample (0, 0, i) / g - slope * foldAlternate (i, ls, le)) / slope);
+        const bool turns = r.sample (0, 0, 2500) < r.sample (0, 0, 1990) && r.sample (0, 0, 3500) > r.sample (0, 0, 3100);
+        check (turns && worst < 1.5, "alternate loop plays forward, back, forward (largest error " + juce::String (worst, 2) + " sample steps)");
+    }
+
+    // 10b. Same loop played a semitone up (Keys mode): the voice reads between samples, also at the turns.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        Sector9Processor::Source s;
+        const int n = 4000, ls = 1000, le = 1999;
+        const float slope = 0.1f / n;
+        s.audio.setSize (1, n);
+        for (int i = 0; i < n; ++i) s.audio.setSample (0, i, slope * (float) i);
+        s.rate = 44100.0; s.root = 60; s.loopStart = ls; s.loopEnd = le; s.loopType = 1; s.name = "ramp";
+        p.setPad (0, std::move (s));
+        auto r = render (p, 44100.0, 9000, { { 0, on (61) } });
+        const double ratio = std::pow (2.0, 1.0 / 12.0), g = r.sample (0, 0, 500) / (slope * 500.0 * ratio);
+        double worst = 0.0;
+        for (int i = 10; i < 8000; ++i)
+            worst = std::max (worst, std::abs (r.sample (0, 0, i) / g - slope * foldAlternate (i * ratio, ls, le)) / slope);
+        check (worst < 1.5, "alternate loop a semitone up stays on the folded ramp (largest error " + juce::String (worst, 2) + " sample steps)");
+    }
+
+    // 11. Loop until release: holds the loop while the key is down, then plays on past the loop end.
+    for (int type : { 0, 2 })
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "release", 4.0f);
+        auto s = sine (441.0, 44100.0, 0.5, 2025, 3024, 60, true);        // silence after the loop
+        s.loopType = type;
+        p.setPad (0, std::move (s));
+        auto r = render (p, 44100.0, 20000, { { 0, on (36) }, { 10000, off (36) } });
+        const float held = peak (r, 0, 0, 8000, 10000), after = peak (r, 0, 0, 12000, 20000);
+        check (type == 2 ? (held > 0.1f && after < 1.0e-4f) : (held > 0.1f && after > 0.1f),
+               type == 2 ? "loop-until-release plays out past the loop end at note-off" : "forward loop keeps looping through the release");
+    }
+
+    // 12. Per-pad tune, level and pan.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        p.setPad (0, sine (441.0, 44100.0, 1.0));
+        auto r = render (p, 44100.0, 20000, { { 0, on (36) } });
+        const float ref = peak (r, 0, 0, 1000, 20000);
+        setParam (p, Sector9Processor::padParam (0, "tune").toRawUTF8(), 12.0f);
+        r = render (p, 44100.0, 20000, { { 0, on (36) } });
+        const double f = frequency (r, 1000, 20000, 44100.0);
+        check (std::abs (f - 882.0) < 2.0, "pad tune +12 st plays an octave up: " + juce::String (f, 1) + " Hz");
+        setParam (p, Sector9Processor::padParam (0, "tune").toRawUTF8(), 0.0f);
+        setParam (p, Sector9Processor::padParam (0, "level").toRawUTF8(), -6.0f);
+        r = render (p, 44100.0, 20000, { { 0, on (36) } });
+        const float lv = peak (r, 0, 0, 1000, 20000) / ref;
+        check (std::abs (lv - 0.501f) < 0.01f, "pad level -6 dB halves the output: x" + juce::String (lv, 3));
+        setParam (p, Sector9Processor::padParam (0, "level").toRawUTF8(), 0.0f);
+        setParam (p, Sector9Processor::padParam (0, "pan").toRawUTF8(), -1.0f);
+        r = render (p, 44100.0, 20000, { { 0, on (36) } });
+        check (std::abs (peak (r, 0, 0, 1000, 20000) - ref) < 0.001f && peak (r, 0, 1, 0, 20000) == 0.0f,
+               "pad pan hard left: left at full level, right silent");
+        setParam (p, Sector9Processor::padParam (0, "pan").toRawUTF8(), 0.0f);
+        // live: tune changed while the note sounds
+        r = render (p, 44100.0, 30000, { { 0, on (36) } }, 256, [&] (int start)
+        {
+            if (start == 256 * 60)              // as host automation: the parameter only, no re-render
+            {
+                auto* prm = p.params.getParameter (Sector9Processor::padParam (0, "tune"));
+                prm->setValueNotifyingHost (prm->convertTo0to1 (12.0f));
+            }
+        });
+        const double before = frequency (r, 1000, 15000, 44100.0), after = frequency (r, 16000, 30000, 44100.0);
+        check (std::abs (before - 441.0) < 2.0 && std::abs (after - 882.0) < 3.0,
+               "tune moves a sounding note (automation): " + juce::String (before, 1) + " -> " + juce::String (after, 1) + " Hz");
+    }
+
+    // 13. Output choice: pad 1 sent to Out 3; falls back to Out 1 when Out 3 is off.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        p.setPad (0, sine (441.0, 44100.0, 0.5));
+        setParam (p, Sector9Processor::padParam (0, "out").toRawUTF8(), 3.0f);       // choice 3 = "Out 3"
+        auto r = render (p, 44100.0, 8000, { { 0, on (36) } });
+        check (peak (r, 0, 0, 0, 8000) > 0.2f, "pad set to a disabled Out 3 falls back to Out 1");
+        auto layout = p.getBusesLayout();
+        layout.outputBuses.getReference (2) = juce::AudioChannelSet::stereo();
+        p.setBusesLayout (layout);
+        r = render (p, 44100.0, 8000, { { 0, on (36) } });
+        check (peak (r, 2, 0, 0, 8000) > 0.2f && peak (r, 0, 0, 0, 8000) == 0.0f, "pad 1 set to Out 3 plays on Out 3 only");
+    }
+
+    // 14. Choke groups: an open hat (pad 1) is cut by a closed hat (pad 2) in the same group, not by pad 3.
+    for (bool sameGroup : { true, false })
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        auto layout = p.getBusesLayout();
+        layout.outputBuses.getReference (1) = juce::AudioChannelSet::stereo();
+        p.setBusesLayout (layout);
+        p.setPad (0, sine (441.0, 44100.0, 1.0));                              // Out 1
+        p.setPad (1, sine (441.0, 44100.0, 1.0));                              // Out 2 (Auto)
+        setParam (p, Sector9Processor::padParam (0, "choke").toRawUTF8(), 1.0f);
+        setParam (p, Sector9Processor::padParam (1, "choke").toRawUTF8(), sameGroup ? 1.0f : 2.0f);
+        auto r = render (p, 44100.0, 20000, { { 0, on (36) }, { 5000, on (37) } });
+        const float left = peak (r, 0, 0, 6000, 20000);
+        check (sameGroup ? (left == 0.0f && peak (r, 1, 0, 6000, 20000) > 0.2f) : left > 0.2f,
+               sameGroup ? "same choke group: pad 2 cuts pad 1 (within the 5 ms fade)" : "different choke groups: pad 1 keeps playing");
+    }
+
     std::printf ("\n%d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

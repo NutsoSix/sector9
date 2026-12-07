@@ -98,6 +98,11 @@ public:
         setColour (juce::PopupMenu::highlightedTextColourId, col::amber);
         setColour (juce::TooltipWindow::backgroundColourId, col::lcd);
         setColour (juce::TooltipWindow::textColourId, col::cyan);
+        setColour (juce::ComboBox::backgroundColourId, col::lcd);
+        setColour (juce::ComboBox::textColourId, col::cyan);
+        setColour (juce::ComboBox::outlineColourId, col::lcdBorder);
+        setColour (juce::ComboBox::arrowColourId, col::cyan);
+        setColour (juce::ComboBox::focusedOutlineColourId, col::cyan);
     }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool down) override

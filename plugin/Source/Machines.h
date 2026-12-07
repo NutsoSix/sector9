@@ -28,6 +28,7 @@ struct PadSample
     double rate = 44100.0;
     int rootNote = 60;
     int loopStart = -1, loopEnd = -1;   // inclusive end; -1 = one-shot
+    int loopType = 0;                   // 0 forward, 1 alternate (ping-pong), 2 loop until release, then play out
 
     bool looped() const noexcept { return loopStart >= 0 && loopEnd > loopStart; }
     int length() const noexcept { return data.getNumSamples(); }
@@ -40,4 +41,10 @@ PadSample renderForMachine (const juce::AudioBuffer<float>& source, double sourc
 
 // Read one channel at a fractional position. Inside a loop, points past the loop end wrap to
 // the loop start, so the interpolator never reads across the seam into audio that isn't played.
-float interpolate (const float* d, int n, double pos, Interp mode, int loopStart = -1, int loopEnd = -1);
+// Alternate loops mirror instead: reads past the end come back down (mirrorEnd), and once the voice
+// has turned at the end, reads before the start mirror up too (mirrorBoth).
+enum class Seam { forward, mirrorEnd, mirrorBoth };
+float interpolate (const float* d, int n, double pos, Interp mode, int loopStart = -1, int loopEnd = -1, Seam seam = Seam::forward);
+
+// Where an alternate-loop voice reads, from its unfolded phase (which only ever increases).
+double foldAlternate (double phase, int loopStart, int loopEnd) noexcept;

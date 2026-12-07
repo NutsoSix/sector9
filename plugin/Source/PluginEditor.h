@@ -29,6 +29,7 @@ public:
         juce::String sampleId;
         std::function<void()> changed;            // selection or library changed: refresh views
         std::function<void (const juce::String&)> say;   // status-line message
+        std::shared_ptr<bool> alive = std::make_shared<bool> (true);   // false once the editor closes
         const disk::SampleInfo* sample() const { return image != nullptr ? image->find (sampleId) : nullptr; }
         void notify() { if (changed) changed(); }
         juce::File imageFile (const disk::Image*) const;

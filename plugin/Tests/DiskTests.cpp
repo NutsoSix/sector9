@@ -68,6 +68,14 @@ int main (int argc, char** argv)
                juce::String (file) + ": stereo entry " + name);
     }
 
+    // Loop types reach the engine: the Roland 12-bit "ALT LOOP" tone is an alternate loop.
+    {
+        juce::String error;
+        auto img = disk::open (dir.getChildFile ("roland12.out"), error);
+        const auto* alt = img != nullptr ? img->find ("I13") : nullptr;
+        check (alt != nullptr && alt->loopType == 1 && alt->loopStart >= 0, "roland12.out: ALT LOOP tone reads as an alternate loop");
+    }
+
     juce::String error;
     check (disk::open (dir.getChildFile ("manifest.json"), error) == nullptr && error.isNotEmpty(), "a non-disk file is refused with a reason");
 

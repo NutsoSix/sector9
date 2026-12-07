@@ -1,5 +1,7 @@
 #include "DiskImage.h"
 #include <algorithm>
+#include <cstdint>
+#include <functional>
 #include <cstring>
 #include <map>
 #include <set>
@@ -196,13 +198,15 @@ public:
         return ! parts.empty();
     }
 
-    bool readFile (const Rec& r, std::vector<u8>& out, juce::String& error) const
+    // Follows the file's block chain; `limit` stops early (headers need only the first block).
+    bool readFile (const Rec& r, std::vector<u8>& out, juce::String& error, size_t limit = SIZE_MAX) const
     {
         const auto& p = parts[(size_t) r.part];
         std::set<unsigned> seen;
         unsigned blk = r.file.start;
+        const size_t want = juce::jmin ((size_t) r.file.size, limit);
         out.clear();
-        while (out.size() < r.file.size)
+        while (out.size() < want)
         {
             if (blk >= p.fat.size() || ! seen.insert (blk).second) { error = "broken block chain"; return false; }
             const size_t o = (p.start + blk) * p.block;
@@ -212,8 +216,8 @@ public:
             if (next == fatEnd || next == fatFree || next == fatSys) break;
             blk = next;
         }
-        if (out.size() < r.file.size) { error = "chain ends early"; return false; }
-        out.resize (r.file.size);
+        if (out.size() < want) { error = "chain ends early"; return false; }
+        out.resize (want);
         return true;
     }
 
@@ -222,11 +226,11 @@ public:
     {
         std::vector<u8> raw;
         const auto& r = recs[(size_t) s.index];
-        if (! readFile (r, raw, error)) return false;
+        if (! readFile (r, raw, error, 192)) return false;
         if (raw.size() < 150 || raw[0] != 3) { error = "not a sample header: data belongs to another file"; return false; }
         const size_t hdr = (r.file.type & 0x80) ? 192 : 150;
         const unsigned frames = le32 (&raw[26]);
-        if (hdr + 2 * (size_t) frames != raw.size()) { error = "header length disagrees with the directory: data belongs to another file"; return false; }
+        if (hdr + 2 * (size_t) frames != r.file.size) { error = "header length disagrees with the directory: data belongs to another file"; return false; }
         const unsigned rate = le16 (&raw[138]);
         if (rate < 4000 || rate > 50000) { error = "unusable sample rate " + juce::String (rate) + " Hz"; return false; }
         s.rate = rate; s.root = raw[2]; s.frames = (int) frames;
@@ -251,6 +255,7 @@ public:
         const auto& r = recs[(size_t) s.index];
         if (! readFile (r, raw, error)) return false;
         const size_t hdr = (r.file.type & 0x80) ? 192 : 150;
+        if (raw.size() < hdr + 2 * (size_t) s.frames) { error = "file shorter than its header says"; return false; }
         out.resize ((size_t) s.frames);
         for (size_t i = 0; i < out.size(); ++i) out[i] = (juce::int16) le16 (&raw[hdr + 2 * i]);
         return true;
@@ -267,9 +272,24 @@ public:
     static constexpr size_t block = 512, blkHdr = 10;
     static constexpr int instWords = 323, layerWords = 107, wsWords = 139;
 
-    struct Ws { size_t file; size_t off; int number, end, loopMode; };    // file: index into files
-    std::vector<std::vector<u8>> files;     // decoded instrument files
+    struct Ws { size_t file; size_t off; int number, end; };    // file: index into files
+    struct FileRef { unsigned start = 0, blocks = 0; bool efe = false; };
+    std::vector<FileRef> files;             // where each instrument lives; read again on demand
     std::vector<Ws> ws;
+    static constexpr int maxDepth = 16;     // directories nest a few levels; a loop of links must not recurse forever
+
+    std::vector<u8> read (const FileRef& f) const
+    {
+        if (f.efe) return { bytes.p + 512, bytes.p + bytes.n };
+        std::vector<u8> data;
+        std::set<unsigned> seen;
+        for (unsigned blk = f.start; blk > 2 && data.size() < (size_t) f.blocks * block; blk = fat (blk))
+        {
+            if (! seen.insert (blk).second || ! bytes.has ((size_t) blk * block, block)) break;
+            data.insert (data.end(), bytes.p + (size_t) blk * block, bytes.p + (size_t) (blk + 1) * block);
+        }
+        return data;
+    }
 
     static bool isEfe (const Bytes& b)
     {
@@ -282,8 +302,8 @@ public:
         {
             if (bytes[0x32] != 0x03) { error = "that .efe is not an instrument"; return false; }
             format = "Ensoniq instrument file (.efe)";
-            files.emplace_back (bytes.p + 512, bytes.p + bytes.n);
-            addInstrument (0, {}, "");
+            files.push_back ({ 0, 0, true });
+            addInstrument (0, read (files[0]), {}, "");
             return true;
         }
         unwrapGiebler();
@@ -293,7 +313,7 @@ public:
         { error = "no Ensoniq ID/OS/DR/FB signatures"; return false; }
         label = ascii (bytes, block + 31, 7);
         std::set<unsigned> seen;
-        walk (3, "", seen);
+        walk (3, "", seen, 0);
         return true;
     }
 
@@ -320,8 +340,9 @@ public:
 
     unsigned fat (unsigned n) const { return be (bytes, (5 + n / 170) * block + (n % 170) * 3, 3); }
 
-    void walk (unsigned first, const juce::String& path, std::set<unsigned>& seen)
+    void walk (unsigned first, const juce::String& path, std::set<unsigned>& seen, int depth)
     {
+        if (depth > maxDepth) { notes.add (path + ": directories nested too deep, not read"); return; }
         if (! seen.insert (first).second || ! bytes.has ((size_t) (first + 1) * block, block)) return;
         for (int i = 0; i < 39; ++i)
         {
@@ -331,18 +352,11 @@ public:
             const auto name = ascii (bytes, e + 2, 12);
             const unsigned nblocks = be (bytes, e + 14, 2), start = be (bytes, e + 18, 4);
             const auto child = path + "/" + name;
-            if (type == 0x02) { walk (start, child, seen); continue; }
+            if (type == 0x02) { walk (start, child, seen, depth + 1); continue; }
             if (type != 0x03) continue;
             if (bytes[e + 22] != 0) { notes.add (child + ": part of a multi-disk instrument, skipped"); continue; }
-            std::vector<u8> data;
-            std::set<unsigned> chainSeen;
-            for (unsigned blk = start; blk > 2 && data.size() < (size_t) nblocks * block; blk = fat (blk))
-            {
-                if (! chainSeen.insert (blk).second || ! bytes.has ((size_t) blk * block, block)) break;
-                data.insert (data.end(), bytes.p + (size_t) blk * block, bytes.p + (size_t) (blk + 1) * block);
-            }
-            files.push_back (std::move (data));
-            addInstrument (files.size() - 1, child + "/", child.substring (1).replace ("/", " / "));
+            files.push_back ({ start, nblocks, false });
+            addInstrument (files.size() - 1, read (files.back()), child + "/", child.substring (1).replace ("/", " / "));
         }
     }
 
@@ -351,9 +365,8 @@ public:
     static size_t ptr (const std::vector<u8>& b, int w) { return ((size_t) hi (b, 0, w) << 8 | (size_t) hi (b, 0, w + 1)) * 16; }
     static juce::String nm (const std::vector<u8>& b, size_t o) { juce::String s; for (int i = 0; i < 12; ++i) { auto c = hi (b, o, i); s += (c >= 32 && c < 127) ? (juce::juce_wchar) c : ' '; } return s.trimEnd(); }
 
-    void addInstrument (size_t fi, const juce::String& prefix, const juce::String& folder)
+    void addInstrument (size_t fi, const std::vector<u8>& b, const juce::String& prefix, const juce::String& folder)
     {
-        const auto& b = files[fi];
         if (b.size() < blkHdr + 2 * (size_t) instWords) { notes.add (prefix + ": too short for an instrument"); return; }
         const auto inst = nm (b, 0);
         static const char* noteNames[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
@@ -376,9 +389,10 @@ public:
             s.frames = end;
             const int mode = hi (b, o, 114), ls = (int) (hi32 (b, o, 123) >> 9), le = (int) (hi32 (b, o, 127) >> 9);
             if ((mode == 2 || mode == 3 || mode == 4) && ls >= 0 && ls < le && le <= end) { s.loopStart = ls; s.loopEnd = le - 1; }
-            if (mode == 3) s.note = "bidirectional loop (plays forward here)";
+            s.loopType = mode == 3 ? 1 : mode == 4 ? 2 : 0;      // 3 bidirectional, 4 loop and release
+            s.reverse = mode == 1;                                // backward, no loop
             s.index = (int) ws.size();
-            ws.push_back ({ fi, audio, k, end, mode });
+            ws.push_back ({ fi, audio, k, end });
             samples.push_back (s);
         }
     }
@@ -386,7 +400,8 @@ public:
     bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String&) const override
     {
         const auto& w = ws[(size_t) s.index];
-        const auto& b = files[w.file];
+        const auto b = read (files[w.file]);
+        if (b.size() < w.off + 2 * (size_t) w.end) return false;
         out.resize ((size_t) w.end);
         for (size_t i = 0; i < out.size(); ++i) out[i] = (juce::int16) (b[w.off + 2 * i] << 8 | b[w.off + 2 * i + 1]);
         return true;
@@ -426,6 +441,10 @@ public:
         }
         else { error = "unknown S-7xx media tag"; return false; }
 
+        // The directory areas hold at most this many entries (floppy: blocks 199-251, 10 per block;
+        // hard disk: sample directory blocks 1644-4779, 32 bytes each). More means a damaged header.
+        const unsigned room = floppy ? (252 - 199) * 10 : (unsigned) ((sparmBlk - sdirBlk) * block / 32);
+        if (count > room) { notes.add ("header claims " + juce::String (count) + " samples; read the first " + juce::String (room)); count = room; }
         static const int rates[] = { 48000, 44100, 24000, 22050, 30000, 15000, 32000, 16000 };
         for (unsigned i = 0; i < count; ++i)
         {
@@ -454,11 +473,22 @@ public:
             if (code >= 0 && code < 8) s.rate = rates[code];
             else { s.rate = 44100; s.note = "unknown rate code " + juce::String (code) + ", played at 44.1 kHz"; }
             s.root = bytes[o + 0x2D];
+            if ((size_t) r.count * cluster > bytes.n)
+            {
+                r.count = (unsigned) (bytes.n / cluster);
+                notes.add (juce::String (i) + ": claims more clusters than the image holds");
+            }
+            if (floppy && (252 + ((size_t) r.first + r.count) * 18) * block > bytes.n)    // floppy audio is contiguous
+            {
+                notes.add (s.name + ": audio lies past the end of the image, skipped");
+                continue;
+            }
             const unsigned end = juce::jmax (r.a[2], r.a[3], r.a[4]) + 1;
             const unsigned have = r.count * (unsigned) (cluster / 2);
             s.frames = (int) juce::jmin (end, have);
             if (end > have) s.note = "declares more audio than its clusters hold; clamped";
             if (r.loopMode != 2 && r.a[1] < r.a[2] && (int) r.a[2] < s.frames) { s.loopStart = (int) r.a[1]; s.loopEnd = (int) r.a[2]; }
+            if (r.loopMode != 0 && r.loopMode != 2) s.note = "loop mode " + juce::String (r.loopMode) + " not yet identified; played as a forward loop";
             s.index = (int) recs.size();
             recs.push_back (r);
             samples.push_back (s);
@@ -533,8 +563,8 @@ public:
             s.root = root;
             s.frames = e0 - s0;
             if ((mode == 0 || mode == 1) && l0 < e0 - 1) { s.loopStart = l0 - s0; s.loopEnd = e0 - s0 - 1; }
-            if (mode == 1) s.note = "alternating loop (plays forward here)";
-            if (mode == 3) s.note = "reverse tone (plays forward here)";
+            s.loopType = mode == 1 ? 1 : 0;        // 1 = alternate
+            s.reverse = mode == 3;
             const size_t bank = bytes[t + 13] ? offWaveA + 18 * segBytes : offWaveA;
             s.index = (int) recs.size();
             recs.push_back ({ bank + (size_t) top * segBytes, s0 });
@@ -620,29 +650,43 @@ void Image::addStereoPairs()
     samples.insert (samples.end(), extra.begin(), extra.end());
 }
 
+namespace
+{
+    // Tries each format on a fresh copy of the bytes (readers may unwrap them in place).
+    std::unique_ptr<Image> detect (std::function<bool (Bytes&)> load, const juce::String& name, juce::String& error)
+    {
+        auto attempt = [&] (auto img) -> std::unique_ptr<Image>
+        {
+            if (! load (img->bytes)) { error = "could not read the file"; return nullptr; }
+            juce::String why;
+            if (img->parse (why))
+            {
+                if (img->label.isEmpty()) img->label = name;
+                return std::move (img);
+            }
+            error += (error.isEmpty() ? "" : "; ") + why;
+            return nullptr;
+        };
+        error.clear();
+        // Strongest signatures first: an Ensoniq floppy is the same size as an Akai one.
+        if (auto i = attempt (std::make_unique<RolandS7>())) return i;
+        if (auto i = attempt (std::make_unique<Ensoniq>())) return i;
+        if (auto i = attempt (std::make_unique<Akai>())) return i;
+        if (auto i = attempt (std::make_unique<Roland12>())) return i;
+        error = "not a recognised sampler disk (" + error + ")";
+        return nullptr;
+    }
+}
+
 std::unique_ptr<Image> open (const juce::File& file, juce::String& error)
 {
     if (! file.existsAsFile()) { error = "file not found"; return nullptr; }
-    auto tryFormat = [&] (auto img) -> std::unique_ptr<Image>
-    {
-        if (! img->bytes.openFile (file)) { error = "could not read the file"; return nullptr; }
-        juce::String why;
-        if (img->parse (why))
-        {
-            if (img->label.isEmpty()) img->label = file.getFileNameWithoutExtension();
-            return std::move (img);
-        }
-        error += (error.isEmpty() ? "" : "; ") + why;
-        return nullptr;
-    };
-    error.clear();
-    // Strongest signatures first: an Ensoniq floppy is the same size as an Akai one.
-    if (auto i = tryFormat (std::make_unique<RolandS7>())) return i;
-    if (auto i = tryFormat (std::make_unique<Ensoniq>())) return i;
-    if (auto i = tryFormat (std::make_unique<Akai>())) return i;
-    if (auto i = tryFormat (std::make_unique<Roland12>())) return i;
-    error = "not a recognised sampler disk (" + error + ")";
-    return nullptr;
+    return detect ([&] (Bytes& b) { return b.openFile (file); }, file.getFileNameWithoutExtension(), error);
+}
+
+std::unique_ptr<Image> open (const juce::MemoryBlock& data, const juce::String& name, juce::String& error)
+{
+    return detect ([&] (Bytes& b) { b.own (juce::MemoryBlock (data)); return true; }, name, error);
 }
 
 juce::uint64 fnv1a (const std::vector<juce::int16>& pcm)

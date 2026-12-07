@@ -17,6 +17,9 @@ class Sector9Processor final : public juce::AudioProcessor,
 {
 public:
     static constexpr int numPads = 16;
+    static constexpr int chokeGroups = 8;
+    static juce::String padParam (int pad, const char* what) { return "pad" + juce::String (pad + 1) + what; }   // "pad3tune"
+    int padBus (int pad) const;                     // the output bus a pad plays on now (0 = Out 1)
     static constexpr int firstNote = 36;          // C1: pads on MIDI notes 36-51 in Pads mode
     static constexpr int maxVoices = 32;
     static constexpr double fadeSeconds = 0.005;  // choke, steal and machine-switch fade
@@ -29,6 +32,7 @@ public:
         juce::AudioBuffer<float> audio;
         double rate = 44100.0;
         int root = 60, loopStart = -1, loopEnd = -1;
+        int loopType = 0;               // as PadSample::loopType
         bool empty() const { return audio.getNumSamples() == 0; }
     };
 
@@ -70,6 +74,10 @@ public:
     struct Mounted { juce::File file; std::unique_ptr<disk::Image> image; };
     const std::vector<Mounted>& mounted() const { return disks; }
     disk::Image* mount (const juce::File& image, juce::String& error);
+    // Reads the images on a background thread so the interface never freezes on a large disk;
+    // `done` runs on the message thread with the failures ("name: reason"), unless the plugin has gone.
+    void mountAsync (const juce::StringArray& paths, std::function<void (int mounted, juce::StringArray failed)> done);
+    bool mounting() const { return pendingMounts > 0; }
     void unmount (const juce::File& image);
     bool loadFromDisk (int pad, const disk::Image&, const disk::SampleInfo&, juce::String& error);
     int loadFolderFromDisk (const disk::Image&, const juce::String& folder, int firstPad);
@@ -94,7 +102,7 @@ private:
     {
         const PadSample* sample = nullptr;   // null = free
         int pad = 0, note = 0;
-        double pos = 0.0, step = 1.0;
+        double pos = 0.0, step = 1.0;        // step before the pad's tune
         float gain = 0.0f, env = 1.0f, envMul = 1.0f, fade = 1.0f;
         bool releasing = false, fading = false, filtered = false;   // filter on/off is fixed at note start
         juce::uint64 age = 0;
@@ -123,12 +131,19 @@ private:
     std::atomic<juce::int64> blocksDone { 0 }, samplesDone { 0 };
     std::atomic<int> activeVoiceCount { 0 };
 
+    struct PadParams { std::atomic<float>* tune; std::atomic<float>* level; std::atomic<float>* pan; std::atomic<float>* out; std::atomic<float>* choke; };
+    std::array<PadParams, numPads> padParams {};
+
     std::array<Voice, maxVoices> voices;
     juce::uint64 voiceAge = 0;
     double hostRate = 44100.0;
     int maxBlock = 512, filterMachine = -1;
     double fb0 = 1, fb1 = 0, fb2 = 0, fa1 = 0, fa2 = 0;
     bool filterOn = false;
+
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
+    int pendingMounts = 0;
+    juce::ThreadPool loader { juce::ThreadPoolOptions{}.withThreadName ("SECTOR-9 disk").withNumberOfThreads (1) };   // destroyed first
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Sector9Processor)
 };
