@@ -33,7 +33,10 @@ def akai_manifest(path):
                 if f.ext not in ('S', 'S3'): continue
                 try: s = ar.parse_sample(img.read_file(p, f), f.type, f.name)
                 except ValueError: continue
-                out.append(entry(f'{p.letter}/{v.name}/{f.name}', s.rate, s.root, s.held[0][:2] if s.held else None, s.pcm))
+                # The plugin plays a hold loop if there is one, else the first timed loop (then plays on).
+                timed = [l for l in s.loops if 0 < l[3] < 9999]
+                loop = s.held[0][:2] if s.held else (timed[0][:2] if timed else None)
+                out.append(entry(f'{p.letter}/{v.name}/{f.name}', s.rate, s.root, loop, s.pcm))
     return out
 
 
@@ -114,11 +117,12 @@ def build(out, efe_dir=None):
     over, _ = ta.sample_file('STR LONG', 44100, 5000, loop=(5003, 2000))
     left, _ = ta.sample_file('CHOIR-L', 22050, 6000, loop=(5000, 3000), s3000=True)
     right, _ = ta.sample_file('CHOIR-R', 22050, 6000, loop=(5000, 3000), s3000=True, root=62)
+    bell, _ = ta.sample_file('BELL', 44100, 7000, loop=(6000, 2500), dwell=250)     # timed loop: 250 ms
     p = os.path.join(out, 'akai_floppy.img')
     ta.build_floppy(p, [('KICK S950', ord('s'), kick), ('PAD-C3', ord('s'), pad)])
     man['akai_floppy.img'] = akai_manifest(p)
     p = os.path.join(out, 'akai_hd.iso')
-    ta.build_hd(p, [(40, [('LIVE', 1, [('STR LONG', ord('s'), over), ('AMEN 1', ord('s'), kick)]),
+    ta.build_hd(p, [(40, [('LIVE', 1, [('STR LONG', ord('s'), over), ('AMEN 1', ord('s'), kick), ('BELL', ord('s'), bell)]),
                           ('GONE', 0, [('PAD-C3', ord('s'), pad)])]),
                     (30, [('VOX', 3, [('CHOIR-L', ord('s') | 0x80, left), ('CHOIR-R', ord('s') | 0x80, right)])])])
     man['akai_hd.iso'] = akai_manifest(p)

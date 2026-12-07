@@ -28,7 +28,9 @@ struct PadSample
     double rate = 44100.0;
     int rootNote = 60;
     int loopStart = -1, loopEnd = -1;   // inclusive end; -1 = one-shot
-    int loopType = 0;                   // 0 forward, 1 alternate (ping-pong), 2 loop until release, then play out
+    int loopType = 0;                   // 0 forward, 1 alternate (ping-pong), 2 loop until release, then play out,
+                                        // 3 timed: loop for dwellMs after first reaching the loop, then play out
+    int dwellMs = 0;
 
     bool looped() const noexcept { return loopStart >= 0 && loopEnd > loopStart; }
     int length() const noexcept { return data.getNumSamples(); }

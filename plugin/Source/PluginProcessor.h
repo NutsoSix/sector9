@@ -32,7 +32,8 @@ public:
         juce::AudioBuffer<float> audio;
         double rate = 44100.0;
         int root = 60, loopStart = -1, loopEnd = -1;
-        int loopType = 0;               // as PadSample::loopType
+        int loopType = 0, dwellMs = 0;  // as PadSample
+        juce::String loopEdit;          // user loop points "start,end,type" or "none"; saved with the session
         bool empty() const { return audio.getNumSamples() == 0; }
     };
 
@@ -63,6 +64,24 @@ public:
     bool loadPad (int pad, const juce::File& file);
     void setPad (int pad, Source source);
     void clearPad (int pad);
+
+    // Slicing: copies [start, end) of a source as a one-shot. Its origin records the range on the
+    // original ("...#start-end"), so a saved session cuts the same slice again; the source is untouched.
+    static Source slice (const Source& from, int start, int end, int number);
+    int chopToPads (const Source& from, const std::vector<int>& marks, int firstPad = 0);   // returns pads filled
+    void setLoop (int pad, int start, int end, int type);      // start < 0 removes the loop
+    void auditionSource (Source);                              // plays anything through the audition slot
+
+    // Undo for pad changes (loads, clears, chops, loop edits). Several pads changed by one action
+    // are one step: wrap them in an UndoGroup.
+    struct UndoGroup
+    {
+        UndoGroup (Sector9Processor& p, juce::String what) : proc (p) { if (proc.undoDepth++ == 0) proc.openStep (std::move (what)); }
+        ~UndoGroup() { --proc.undoDepth; }
+        Sector9Processor& proc;
+    };
+    bool undo();                                               // false when there is nothing to undo
+    juce::String undoName() const { return undoSteps.empty() ? juce::String() : undoSteps.back().what; }
     const Source& padSource (int pad) const { return sources[(size_t) pad]; }
     juce::String padDescription (int pad) const;
     void applyParameterChangesNow();              // re-render now instead of on the next message loop
@@ -104,7 +123,8 @@ private:
         int pad = 0, note = 0;
         double pos = 0.0, step = 1.0;        // step before the pad's tune
         float gain = 0.0f, env = 1.0f, envMul = 1.0f, fade = 1.0f;
-        bool releasing = false, fading = false, filtered = false;   // filter on/off is fixed at note start
+        double loopedFor = 0.0;              // samples spent inside a timed loop
+        bool releasing = false, fading = false, filtered = false, loopDone = false;   // filter on/off is fixed at note start
         juce::uint64 age = 0;
         double z[2][4] {};                   // output filter state per channel
     };
@@ -120,6 +140,14 @@ private:
     void renderVoices (juce::AudioBuffer<float>&, int from, int to, Interp interp, float outGain);
 
     bool restoreFromDisk (int pad, const juce::String& origin);
+    bool restorePad (int pad, const juce::String& origin);     // file, disk sample, or a slice of either
+
+    struct UndoStep { juce::String what; std::vector<std::pair<int, Source>> pads; };
+    std::vector<UndoStep> undoSteps;
+    int undoDepth = 0;
+    bool recording = true;                                     // off while restoring a session or undoing
+    static constexpr size_t maxUndo = 16;
+    void openStep (juce::String what);
 
     juce::AudioFormatManager formats;
     std::vector<Mounted> disks;

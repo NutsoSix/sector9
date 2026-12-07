@@ -60,8 +60,14 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
 - Per pad (PAD INFO panel, all automatable): tune +/-24 st, level, pan, output (Auto = the pad's own
   output when enabled, else Out 1), choke group 1-8 (pads in a group cut each other, 5 ms fade).
 - Loops: forward, alternate (ping-pong: Ensoniq bidirectional, Roland "alt", WAV smpl type 1) and
-  Ensoniq loop-until-release; reverse samples (Ensoniq, Roland 12-bit) play backwards. Akai loops with a
-  finite repeat count and unidentified Roland S-7xx loop modes play as forward loops (noted per sample).
+  Ensoniq loop-until-release; Akai timed loops (repeat for their time, then play on); reverse samples
+  (Ensoniq, Roland 12-bit) play backwards. Unidentified Roland S-7xx loop modes play as forward loops.
+- Loop view: drag the loop's edges, or drag across a one-shot to loop it; LOOP button cycles the type.
+- CHOP page (design/Chop.dc.html): slice the selected pad by transient (low/med/high sensitivity),
+  beat grid (4/8/16) or by hand (drag, double-click to add, alt-click to remove); audition slices;
+  send them to pads 1-N. Slices are ranges on the original, so sessions cut them again on load.
+  Not built from the canvas: chord-change / note-onset slicing, stems, transient-tonal split, groove.
+- Undo (button or Ctrl+Z) for loads, clears, chops and loop edits, 16 steps.
 - Disk images mount on a background thread; the DISK light blinks while one is read.
 - Sessions remember pads loaded from a disk as "image path | sample id" and reload them from the image.
 - Fonts: Chakra Petch and VT323, SIL Open Font License 1.1 (`Resources/fonts`).
@@ -92,5 +98,5 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 ```
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
-Not yet tried in a DAW. The canvas's other pages (DAC detail, preamp, chop, layers, choke, print,
+Not yet tried in a DAW. The canvas's other pages (DAC detail, preamp, layers, choke, print,
 stretch, mod, outputs, prefs) have no engine behind them yet and are not in the plugin.

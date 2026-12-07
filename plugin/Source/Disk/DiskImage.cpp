@@ -234,17 +234,20 @@ public:
         const unsigned rate = le16 (&raw[138]);
         if (rate < 4000 || rate > 50000) { error = "unusable sample rate " + juce::String (rate) + " Hz"; return false; }
         s.rate = rate; s.root = raw[2]; s.frames = (int) frames;
-        for (int i = 0; i < juce::jmin ((int) raw[16], 8); ++i)
-        {
-            const u8* l = &raw[38 + 12 * (size_t) i];
-            const unsigned at = le32 (l), len = le32 (l + 6), dwell = le16 (l + 10);
-            if (len > 0 && len <= at && at - len + 1 < frames && dwell == 9999)   // hold loops only
+        // A hold loop (dwell 9999) if there is one; else the first timed loop (dwell in ms), which the
+        // engine repeats for that long and then plays on.
+        for (int pass = 0; pass < 2 && s.loopStart < 0; ++pass)
+            for (int i = 0; i < juce::jmin ((int) raw[16], 8); ++i)
             {
+                const u8* l = &raw[38 + 12 * (size_t) i];
+                const unsigned at = le32 (l), len = le32 (l + 6), dwell = le16 (l + 10);
+                if (! (len > 0 && len <= at && at - len + 1 < frames)) continue;
+                if (pass == 0 ? dwell != 9999 : (dwell == 0 || dwell >= 9999)) continue;
                 s.loopStart = (int) (at - len);
                 s.loopEnd = (int) juce::jmin (at, frames - 1);
+                if (pass == 1) { s.loopType = 3; s.dwellMs = (int) dwell; }
                 break;
             }
-        }
         return true;
     }
 

@@ -4,6 +4,7 @@
 #include <juce_events/juce_events.h>
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
+#include "../Source/Chop.h"
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -129,12 +130,25 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
     st.image = p.mounted()[2].image.get();
     st.sampleId = st.image->samples[0].id;
     st.notify();
-    outDir.createDirectory();
-    for (int page : { 0, 1 })
+    // a two-second drum loop on pad 9 for the CHOP page
     {
+        Sector9Processor::Source br;
+        br.audio.setSize (1, 88200); br.audio.clear();
+        juce::Random rnd (5);
+        for (int k = 0; k < 8; ++k)
+            for (int i = 0; i < 9000 && k * 11025 + i < 88200; ++i)
+                br.audio.addSample (0, k * 11025 + i, (float) ((k % 2 ? 0.35 : 0.8) * std::exp (-i / (k % 2 ? 900.0 : 2500.0))
+                                                            * (k % 2 ? rnd.nextFloat() - 0.5f : std::sin (pi2 * 55.0 * i / 44100.0))));
+        br.rate = 44100.0; br.name = "BREAK 92"; br.origin = "break.wav";
+        p.setPad (8, std::move (br));
+    }
+    outDir.createDirectory();
+    for (int page : { 0, 1, 2 })
+    {
+        if (page == 2) { st.pad = 8; st.notify(); }
         e->showPage (page);
         auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
-        juce::FileOutputStream os (outDir.getChildFile (page == 0 ? "engine.png" : "library.png"));
+        juce::FileOutputStream os (outDir.getChildFile (page == 0 ? "engine.png" : page == 1 ? "library.png" : "chop.png"));
         os.setPosition (0); os.truncate();
         juce::PNGImageFormat().writeImageToStream (img, os);
     }
@@ -420,6 +434,75 @@ int main (int argc, char** argv)
         const float left = peak (r, 0, 0, 6000, 20000);
         check (sameGroup ? (left == 0.0f && peak (r, 1, 0, 6000, 20000) > 0.2f) : left > 0.2f,
                sameGroup ? "same choke group: pad 2 cuts pad 1 (within the 5 ms fade)" : "different choke groups: pad 1 keeps playing");
+    }
+
+    // 15. Akai timed loop: repeats for its time, then plays on to the end.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        auto s = sine (441.0, 44100.0, 0.5, 2025, 3024, 60, true);      // silence after the loop
+        s.loopType = 3; s.dwellMs = 200;
+        p.setPad (0, std::move (s));
+        auto r = render (p, 44100.0, 30000, { { 0, on (36) } });
+        // enters the loop at ~2025, loops ~200 ms (8820 samples), finishes the pass, then silence
+        check (peak (r, 0, 0, 9000, 10500) > 0.1f && peak (r, 0, 0, 13000, 30000) < 1.0e-4f,
+               "timed loop repeats for its 200 ms, then plays on past the loop end");
+    }
+
+    // 16. Transient slicing finds drum hits within 3 ms; beat grid slices evenly.
+    {
+        const double rate = 44100.0;
+        juce::AudioBuffer<float> b (1, (int) (2.0 * rate));
+        juce::Random rnd (3);
+        const std::vector<int> truth { 0, 11025, 22050, 30870, 44100, 55125, 66150, 77175 };
+        for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.0005f * (rnd.nextFloat() - 0.5f));   // noise floor
+        for (size_t k = 0; k < truth.size(); ++k)
+            for (int i = 0; i < 6000 && truth[k] + i < b.getNumSamples(); ++i)
+                b.addSample (0, truth[k] + i, (float) ((k % 2 ? 0.3 : 0.8) * std::exp (-i / 1500.0) * std::sin (pi2 * (60 + 40 * (k % 3)) * i / rate)
+                                                        + (k % 2 ? 0.2 : 0.0) * std::exp (-i / 300.0) * (rnd.nextFloat() - 0.5f)));
+        const auto m = chop::transients (b, rate, 0.5f);
+        double worst = 0; bool all = m.size() == truth.size();
+        for (size_t k = 0; all && k < truth.size(); ++k) worst = std::max (worst, std::abs (m[k] - truth[k]) / rate * 1000.0);
+        check (all && worst < 3.0, "transient slicing: " + juce::String ((int) m.size()) + " of 8 hits, worst " + juce::String (worst, 2) + " ms off");
+        const auto g = chop::grid (88200, 4);
+        check (g == std::vector<int> { 0, 22050, 44100, 66150 }, "beat grid: 4 equal slices");
+    }
+
+    // 17. Chop to pads, session restores the slices from the original file, undo puts pads back.
+    {
+        auto wavFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9_test_break.wav");
+        {
+            auto src = sine (441.0, 44100.0, 1.0);
+            juce::WavAudioFormat wav;
+            wavFile.deleteFile();
+            auto* os = wavFile.createOutputStream().release();
+            JUCE_BEGIN_IGNORE_DEPRECATION_WARNINGS
+            std::unique_ptr<juce::AudioFormatWriter> w (os != nullptr ? wav.createWriterFor (os, 44100.0, 1, 24, {}, 0) : nullptr);
+            JUCE_END_IGNORE_DEPRECATION_WARNINGS
+            if (w != nullptr) w->writeFromAudioSampleBuffer (src.audio, 0, src.audio.getNumSamples());
+        }
+        juce::MemoryBlock state;
+        {
+            Sector9Processor a;
+            a.loadPad (0, wavFile);
+            a.setPad (5, sine (441.0, 44100.0, 0.1));
+            const int filled = a.chopToPads (a.padSource (0), chop::grid (44100, 4), 3);
+            check (filled == 4 && a.padSource (4).audio.getNumSamples() == 11025 && a.padSource (4).origin.endsWith ("#11025-22050")
+                     && a.padSource (4).name.endsWith (" S02"),
+                   "4 slices on pads 4-7, each a quarter, origin records the range: " + a.padSource (4).origin.fromLastOccurrenceOf ("#", true, false));
+            a.setLoop (4, 100, 5000, 1);
+            a.getStateInformation (state);
+            check (a.undo() && a.padSource (4).loopStart < 0, "undo removes the loop edit");
+            check (a.undo() && a.padSource (5).audio.getNumSamples() == 4410 && a.padSource (3).empty(),
+                   "undo of the chop puts the pads back as one step");
+        }
+        Sector9Processor b;
+        b.setStateInformation (state.getData(), (int) state.getSize());
+        const auto& s = b.padSource (4);
+        check (s.audio.getNumSamples() == 11025 && std::abs (s.audio.getSample (0, 5000) - b.padSource (0).audio.getSample (0, 16025)) < 1.0e-4f
+                 && s.loopStart == 100 && s.loopEnd == 5000 && s.loopType == 1,
+               "session restores a slice from the original file, with its edited ping-pong loop");
+        wavFile.deleteFile();
     }
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);

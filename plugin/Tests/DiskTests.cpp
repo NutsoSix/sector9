@@ -68,7 +68,15 @@ int main (int argc, char** argv)
                juce::String (file) + ": stereo entry " + name);
     }
 
-    // Loop types reach the engine: the Roland 12-bit "ALT LOOP" tone is an alternate loop.
+    // Loop types reach the engine: an Akai timed loop, and the Roland 12-bit "ALT LOOP" tone (alternate).
+    {
+        juce::String error;
+        auto img = disk::open (dir.getChildFile ("akai_hd.iso"), error);
+        const disk::SampleInfo* bell = nullptr;
+        if (img != nullptr) for (auto& s : img->samples) if (s.name == "BELL") bell = &s;
+        check (bell != nullptr && bell->loopType == 3 && bell->dwellMs == 250 && bell->loopStart == 3500,
+               "akai_hd.iso: BELL's 250 ms timed loop reads as a timed loop");
+    }
     {
         juce::String error;
         auto img = disk::open (dir.getChildFile ("roland12.out"), error);

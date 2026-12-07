@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Chop.h"
 #include <set>
 
 using namespace ui;
@@ -36,7 +37,19 @@ struct Waveform : juce::Component
 {
     std::vector<std::pair<float, float>> peaks;
     float loopA = -1.0f, loopB = -1.0f;       // fractions of the length
-    juce::String caption, emptyText = "NO SAMPLE";
+    juce::String caption, emptyText = "NO SAMPLE", loopLabel = "LOOP";
+    std::vector<float> marks;                 // slice starts, fractions of the length
+    int selected = -1;                        // highlighted slice
+    // Mouse on the wave, as a fraction of the length. phase: 0 down, 1 drag, 2 up, 3 double-click.
+    std::function<void (const juce::MouseEvent&, float, int)> onMouse;
+
+    juce::Rectangle<float> inner() const { return getLocalBounds().toFloat().reduced (10.0f, 14.0f); }
+    float fractionAt (float x) const { auto in = inner(); return juce::jlimit (0.0f, 1.0f, (x - in.getX()) / in.getWidth()); }
+    float xAt (float f) const { auto in = inner(); return in.getX() + f * in.getWidth(); }
+    void mouseDown (const juce::MouseEvent& e) override        { if (onMouse && ! peaks.empty()) onMouse (e, fractionAt (e.position.x), 0); }
+    void mouseDrag (const juce::MouseEvent& e) override        { if (onMouse && ! peaks.empty()) onMouse (e, fractionAt (e.position.x), 1); }
+    void mouseUp (const juce::MouseEvent& e) override          { if (onMouse && ! peaks.empty()) onMouse (e, fractionAt (e.position.x), 2); }
+    void mouseDoubleClick (const juce::MouseEvent& e) override { if (onMouse && ! peaks.empty()) onMouse (e, fractionAt (e.position.x), 3); }
 
     void set (const juce::AudioBuffer<float>* audio, int loopStart, int loopEnd)
     {
@@ -76,7 +89,18 @@ struct Waveform : juce::Component
             g.setColour (col::amber);
             g.fillRect (x0, r.getY() + 2, 2.0f, r.getHeight() - 4);
             g.fillRect (x1 - 2, r.getY() + 2, 2.0f, r.getHeight() - 4);
-            lcdText (g, "LOOP", juce::Rectangle<float> (x0 + 6, r.getY() + 4, 80, 18).toNearestInt(), col::amber, 17.0f);
+            lcdText (g, loopLabel, juce::Rectangle<float> (x0 + 6, r.getY() + 4, 120, 18).toNearestInt(), col::amber, 17.0f);
+        }
+        for (size_t k = 0; k < marks.size(); ++k)       // slices: shade the selected one, number each
+        {
+            const float x0 = in.getX() + marks[k] * in.getWidth();
+            const float x1 = in.getX() + (k + 1 < marks.size() ? marks[k + 1] : 1.0f) * in.getWidth();
+            if ((int) k == selected) { g.setColour (col::orange.withAlpha (0.16f)); g.fillRect (x0, r.getY(), x1 - x0, r.getHeight()); }
+            g.setColour ((int) k == selected ? col::orange : col::amber);
+            g.fillRect (x0, r.getY() + 2, 2.0f, r.getHeight() - 4);
+            if (x1 - x0 > 16.0f)
+                lcdText (g, juce::String ((int) k + 1).paddedLeft ('0', 2), juce::Rectangle<float> (x0 + 4, r.getY() + 3, 30, 18).toNearestInt(),
+                         (int) k == selected ? col::orange : col::amber, 17.0f);
         }
         const float colW = in.getWidth() / (float) peaks.size(), mid = in.getCentreY(), half = in.getHeight() * 0.5f;
         for (size_t i = 0; i < peaks.size(); ++i)
@@ -298,23 +322,82 @@ struct Browser : Panel, juce::ListBoxModel
     }
 };
 
-// Selected pad's sample, with its loop.
+const char* loopTypeName (int type)
+{
+    static const char* names[] = { "LOOP", "ALT LOOP", "LOOP+REL", "TIMED LOOP" };
+    return names[juce::jlimit (0, 3, type)];
+}
+
+// Selected pad's sample, with its loop. Drag the loop's edges to move them; drag elsewhere to draw a new loop.
 struct PadWave : Panel
 {
     Shared& sh;
     Waveform wave;
-    juce::TextButton playB { "AUDITION PAD" }, clearB { "CLEAR PAD" };
+    juce::TextButton playB { "AUDITION PAD" }, clearB { "CLEAR PAD" }, loopB { "LOOP: FWD" }, undoB { "UNDO" };
+    int dragEdge = -1;            // 0 start, 1 end, 2 new loop
+    float anchor = 0.0f;
 
     explicit PadWave (Shared& s) : sh (s)
     {
-        addAndMakeVisible (wave);
-        addAndMakeVisible (playB);
-        addAndMakeVisible (clearB);
+        for (auto* c : { (juce::Component*) &wave, (juce::Component*) &playB, (juce::Component*) &clearB, (juce::Component*) &loopB, (juce::Component*) &undoB })
+            addAndMakeVisible (c);
         wave.emptyText = "EMPTY PAD - DRAG A SAMPLE ONTO A PAD BELOW";
         playB.onClick = [this] { sh.proc.keyboard.noteOn (1, Sector9Processor::firstNote + sh.pad, 0.9f);
                                  juce::Timer::callAfterDelay (1500, [this] { sh.proc.keyboard.noteOff (1, Sector9Processor::firstNote + sh.pad, 0.0f); }); };
         clearB.onClick = [this] { sh.proc.clearPad (sh.pad); sh.notify(); };
+        loopB.setTooltip ("Loop type: forward, alternate (ping-pong), loop until release, or off");
+        loopB.onClick = [this] { cycleLoop(); };
+        undoB.setTooltip ("Undo the last pad change (Ctrl+Z)");
+        undoB.onClick = [this] { undo (sh); };
+        wave.onMouse = [this] (const juce::MouseEvent&, float f, int phase) { mouse (f, phase); };
         refresh();
+    }
+    static void undo (Shared& sh)
+    {
+        const auto what = sh.proc.undoName();
+        sh.say (sh.proc.undo() ? "undone: " + what : juce::String ("nothing to undo"));
+        sh.notify();
+    }
+    void cycleLoop()
+    {
+        const auto& src = sh.proc.padSource (sh.pad);
+        if (src.empty()) return;
+        const int n = src.audio.getNumSamples();
+        if (src.loopStart < 0) sh.proc.setLoop (sh.pad, n / 2, n - 1, 0);                 // off -> forward over the second half
+        else if (src.loopType == 0) sh.proc.setLoop (sh.pad, src.loopStart, src.loopEnd, 1);
+        else if (src.loopType == 1) sh.proc.setLoop (sh.pad, src.loopStart, src.loopEnd, 2);
+        else sh.proc.setLoop (sh.pad, -1, -1, 0);
+        sh.notify();
+    }
+    void mouse (float f, int phase)
+    {
+        const auto& src = sh.proc.padSource (sh.pad);
+        if (src.empty()) return;
+        const float px = 8.0f / juce::jmax (1.0f, wave.inner().getWidth());
+        if (phase == 0)
+        {
+            anchor = f;
+            if (wave.loopA >= 0.0f && std::abs (f - wave.loopA) < px) dragEdge = 0;
+            else if (wave.loopA >= 0.0f && std::abs (f - wave.loopB) < px) dragEdge = 1;
+            else dragEdge = 2;
+            return;
+        }
+        if (phase == 1)
+        {
+            if (dragEdge == 0) wave.loopA = juce::jmin (f, wave.loopB - px);
+            else if (dragEdge == 1) wave.loopB = juce::jmax (f, wave.loopA + px);
+            else if (std::abs (f - anchor) > px) { wave.loopA = juce::jmin (anchor, f); wave.loopB = juce::jmax (anchor, f); }
+            wave.repaint();
+            return;
+        }
+        if (phase == 2 && wave.loopA >= 0.0f && (dragEdge != 2 || std::abs (f - anchor) > px))
+        {
+            const int n = src.audio.getNumSamples();
+            sh.proc.setLoop (sh.pad, (int) (wave.loopA * n), (int) (wave.loopB * n) - 1, src.loopStart >= 0 ? src.loopType : 0);
+            sh.say ("loop " + juce::String ((int) (wave.loopA * n)) + "-" + juce::String ((int) (wave.loopB * n) - 1) + " on pad " + juce::String (sh.pad + 1));
+            sh.notify();
+        }
+        dragEdge = -1;
     }
     void refresh()
     {
@@ -322,9 +405,14 @@ struct PadWave : Panel
         title = "LOOP VIEW - PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2) + (src.empty() ? "" : " - " + src.name.toUpperCase());
         aside = src.empty() ? "" : khz (src.rate) + (src.audio.getNumChannels() > 1 ? " STEREO" : " MONO");
         wave.set (src.empty() ? nullptr : &src.audio, src.loopStart, src.loopEnd);
+        wave.loopLabel = loopTypeName (src.loopType);
         wave.caption = src.empty() ? "" : "ROOT " + noteName (src.root) + "  -  "
-                     + (src.loopStart >= 0 ? "LOOP " + juce::String (src.loopStart) + "-" + juce::String (src.loopEnd) : juce::String ("ONE-SHOT"))
+                     + (src.loopStart >= 0 ? juce::String (loopTypeName (src.loopType)) + " " + juce::String (src.loopStart) + "-" + juce::String (src.loopEnd)
+                                           : juce::String ("ONE-SHOT - DRAG ACROSS THE WAVE TO LOOP"))
                      + "  -  " + juce::String (src.audio.getNumSamples() / src.rate, 2) + " S";
+        static const char* names[] = { "LOOP: FWD", "LOOP: ALT", "LOOP: +REL", "LOOP: TIMED" };
+        loopB.setButtonText (src.loopStart < 0 ? "LOOP: OFF" : names[juce::jlimit (0, 3, src.loopType)]);
+        undoB.setEnabled (sh.proc.undoName().isNotEmpty());
         repaint();
     }
     void resized() override
@@ -334,7 +422,9 @@ struct PadWave : Panel
         r.removeFromBottom (6);
         wave.setBounds (r);
         playB.setBounds (b.removeFromLeft (130)); b.removeFromLeft (6);
-        clearB.setBounds (b.removeFromLeft (110));
+        clearB.setBounds (b.removeFromLeft (110)); b.removeFromLeft (6);
+        loopB.setBounds (b.removeFromLeft (120));
+        undoB.setBounds (b.removeFromRight (90));
     }
 };
 
@@ -570,7 +660,12 @@ struct PadInfo : Panel
             if (auto* s = sh.sample()) { sh.say (juce::String (sh.proc.loadFolderFromDisk (*sh.image, s->folder, 0)) + " sample(s) from " + s->folder + " -> pads"); sh.notify(); }
             else sh.say ("select a disk sample first: its folder is what loads");
         };
-        clearAllB.onClick = [this] { for (int p = 0; p < Sector9Processor::numPads; ++p) sh.proc.clearPad (p); sh.notify(); };
+        clearAllB.onClick = [this]
+        {
+            Sector9Processor::UndoGroup group (sh.proc, "clear all pads");
+            for (int p = 0; p < Sector9Processor::numPads; ++p) sh.proc.clearPad (p);
+            sh.notify();
+        };
         follow();
     }
     void follow()            // attach the controls to the selected pad's parameters
@@ -936,26 +1031,242 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
 
 } // namespace
 
+// ================================================================ CHOP page (design/Chop.dc.html)
+// Slices the selected pad's sample by transient, beat grid or by hand, then sends the slices to pads.
+// Chord-change, note-onset, stem and tonal-split slicing from the canvas need analysis not built yet.
+
+struct ChopPage : juce::Component
+{
+    Shared& sh;
+    Panel top { "SLICE BY" }, view { "SLICES" }, map { "SLICE MAP" }, actions { "SEND" };
+    Waveform wave;
+    juce::OwnedArray<juce::TextButton> modeB, countB, sensB;
+    juce::TextButton auditionB { "> AUDITION SLICE" }, sendB { "SEND SLICES TO PADS" }, undoB { "UNDO" };
+    std::vector<int> marks;                 // sample positions
+    int mode = 0, gridCount = 8, sensIndex = 1, sel = 0, dragging = -1, firstPad = 0;
+    juce::String sourceKey;
+    static constexpr float sensValues[] = { 0.25f, 0.5f, 0.8f };
+
+    explicit ChopPage (Shared& s) : sh (s)
+    {
+        for (auto* p : { &top, &view, &map, &actions }) addAndMakeVisible (p);
+        view.addAndMakeVisible (wave);
+        int i = 0;
+        for (auto* name : { "TRANSIENT", "BEAT GRID", "MANUAL" })
+        {
+            auto* b = modeB.add (new juce::TextButton (name));
+            b->onClick = [this, i] { mode = i; if (mode < 2) analyse(); update(); };
+            top.addAndMakeVisible (b); ++i;
+        }
+        i = 0;
+        for (int c : { 4, 8, 16 })
+        {
+            auto* b = countB.add (new juce::TextButton (juce::String (c)));
+            b->onClick = [this, c] { gridCount = c; mode = 1; analyse(); update(); };
+            top.addAndMakeVisible (b);
+        }
+        for (auto* name : { "LOW", "MED", "HIGH" })
+        {
+            auto* b = sensB.add (new juce::TextButton (name));
+            b->onClick = [this, i] { sensIndex = i; mode = 0; analyse(); update(); };
+            top.addAndMakeVisible (b); ++i;
+        }
+        for (auto* b : { &auditionB, &sendB, &undoB }) actions.addAndMakeVisible (b);
+        sendB.getProperties().set ("hot", true);
+        auditionB.onClick = [this] { audition(); };
+        sendB.onClick = [this] { send(); };
+        undoB.onClick = [this] { PadWave::undo (sh); };
+        wave.emptyText = "SELECT A LOADED PAD ON THE ENGINE PAGE TO CHOP IT";
+        wave.caption = "CLICK: SELECT + PLAY   DRAG: MOVE MARKER   DOUBLE-CLICK: ADD   ALT-CLICK: REMOVE";
+        wave.onMouse = [this] (const juce::MouseEvent& e, float f, int phase) { mouse (e, f, phase); };
+        refresh();
+    }
+
+    const Sector9Processor::Source& source() const { return sh.proc.padSource (sh.pad); }
+    int length() const { return source().audio.getNumSamples(); }
+
+    void analyse()
+    {
+        const auto& src = source();
+        if (src.empty()) { marks.clear(); return; }
+        marks = mode == 1 ? chop::grid (length(), gridCount)
+                          : chop::transients (src.audio, src.rate, sensValues[sensIndex], Sector9Processor::numPads);
+        sel = juce::jlimit (0, (int) marks.size() - 1, sel);
+    }
+    void refresh()            // the pad or its sample changed: slice again (manual markers are kept per sample)
+    {
+        const auto& src = source();
+        const auto key = juce::String (sh.pad) + "|" + src.origin + "|" + juce::String (length());
+        if (key != sourceKey) { sourceKey = key; sel = 0; if (mode == 2) mode = 0; analyse(); }
+        update();
+    }
+    void update()
+    {
+        const auto& src = source();
+        for (int i = 0; i < modeB.size(); ++i) modeB[i]->setToggleState (i == mode, juce::dontSendNotification);
+        for (int i = 0; i < countB.size(); ++i) countB[i]->setToggleState (mode == 1 && countB[i]->getButtonText().getIntValue() == gridCount, juce::dontSendNotification);
+        for (int i = 0; i < sensB.size(); ++i) sensB[i]->setToggleState (mode == 0 && i == sensIndex, juce::dontSendNotification);
+        wave.set (src.empty() ? nullptr : &src.audio, -1, -1);
+        wave.marks.clear();
+        for (int m : marks) wave.marks.push_back ((float) m / juce::jmax (1, length()));
+        wave.selected = sel;
+        top.aside = src.empty() ? juce::String ("NO SAMPLE")
+                                : "PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2) + " - " + src.name.toUpperCase() + " - "
+                                  + juce::String (length() / src.rate, 2) + " S - " + juce::String ((int) marks.size()) + " SLICES";
+        view.aside = sel < (int) marks.size() && ! src.empty()
+                   ? "SLICE " + juce::String (sel + 1).paddedLeft ('0', 2) + "  " + juce::String (marks[(size_t) sel]) + "-"
+                     + juce::String (chop::sliceEnd (marks, (size_t) sel, length())) : juce::String();
+        const int n = juce::jmin ((int) marks.size(), Sector9Processor::numPads);
+        sendB.setButtonText (n > 0 ? "SEND " + juce::String (n) + " SLICES TO PADS 1-" + juce::String (n) : juce::String ("SEND SLICES TO PADS"));
+        sendB.setEnabled (n > 0);
+        auditionB.setEnabled (n > 0);
+        undoB.setEnabled (sh.proc.undoName().isNotEmpty());
+        repaint();
+    }
+
+    int sliceAt (float f) const
+    {
+        const int pos = (int) (f * length());
+        int k = 0;
+        while (k + 1 < (int) marks.size() && marks[(size_t) k + 1] <= pos) ++k;
+        return k;
+    }
+    void mouse (const juce::MouseEvent& e, float f, int phase)
+    {
+        if (marks.empty()) return;
+        const int pos = (int) (f * length());
+        const int near = (int) (8.0f / juce::jmax (1.0f, wave.inner().getWidth()) * length());
+        if (phase == 3)                                           // add a marker
+        {
+            if (std::none_of (marks.begin(), marks.end(), [&] (int m) { return std::abs (m - pos) < near; }) && (int) marks.size() < Sector9Processor::numPads)
+            {
+                marks.push_back (pos); std::sort (marks.begin(), marks.end());
+                mode = 2; sel = sliceAt (f);
+            }
+            update(); return;
+        }
+        if (phase == 0)
+        {
+            dragging = -1;
+            for (size_t k = 1; k < marks.size(); ++k)             // the first marker stays at 0
+                if (std::abs (marks[k] - pos) < near) dragging = (int) k;
+            if (dragging > 0 && e.mods.isAltDown())                // remove
+            {
+                marks.erase (marks.begin() + dragging); dragging = -1; mode = 2;
+                sel = juce::jlimit (0, (int) marks.size() - 1, sel); update(); return;
+            }
+            if (dragging < 0) { sel = sliceAt (f); update(); audition(); }
+            return;
+        }
+        if (phase == 1 && dragging > 0)
+        {
+            const int lo = marks[(size_t) dragging - 1] + 64;
+            const int hi = dragging + 1 < (int) marks.size() ? marks[(size_t) dragging + 1] - 64 : length() - 64;
+            marks[(size_t) dragging] = juce::jlimit (lo, juce::jmax (lo, hi), pos);
+            mode = 2;
+            update();
+        }
+        if (phase == 2) dragging = -1;
+    }
+    void audition()
+    {
+        if (marks.empty() || source().empty()) return;
+        sh.proc.auditionSource (Sector9Processor::slice (source(), marks[(size_t) sel], chop::sliceEnd (marks, (size_t) sel, length()), sel + 1));
+    }
+    void send()
+    {
+        if (marks.empty()) return;
+        const auto name = source().name;
+        const int n = sh.proc.chopToPads (source(), marks, 0);
+        sh.say (juce::String (n) + " slices of " + name + " -> pads 1-" + juce::String (n) + " (undo puts the pads back)");
+        sh.notify();
+    }
+
+    void layoutCells()          // slice map: 2 rows of 8, like the pads
+    {
+        auto c = map.getBounds().reduced (8).withTrimmedTop (22);
+        const int cols = 8, w = (c.getWidth() - 7 * 4) / cols, h = (c.getHeight() - 4) / 2;
+        for (int k = 0; k < Sector9Processor::numPads; ++k)
+            mapCells[(size_t) k] = juce::Rectangle<int> (c.getX() + (k % cols) * (w + 4), c.getY() + (k / cols) * (h + 4), w, h);
+    }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        for (int k = 0; k < Sector9Processor::numPads; ++k)
+        {
+            const auto r = mapCells[(size_t) k];
+            if (r.isEmpty()) continue;
+            const bool used = k < (int) marks.size(), on = k == sel && used;
+            bevel (g, r.toFloat(), on ? col::orange : (used ? col::button : col::panel), col::buttonLight, col::chassisDark, used);
+            g.setColour (col::ink);
+            g.setFont (Fonts::label (10.0f));
+            g.drawText ("PAD " + juce::String (k + 1).paddedLeft ('0', 2), r.reduced (6, 4), juce::Justification::topLeft);
+            if (! used) continue;
+            const auto& src = source();
+            const int len = chop::sliceEnd (marks, (size_t) k, length()) - marks[(size_t) k];
+            lcdText (g, "S" + juce::String (k + 1).paddedLeft ('0', 2), r.reduced (6, 4).removeFromBottom (18), col::ink, 18.0f);
+            g.setFont (Fonts::text (10.0f));
+            g.drawText (juce::String (len / juce::jmax (1.0, src.rate), 2) + " S", r.reduced (6, 4), juce::Justification::bottomRight);
+        }
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.0f));
+        g.drawFittedText ("CHOPS ARE MARKERS ONLY - SOURCE FILE UNTOUCHED.\nSAVED SESSIONS CUT THE SAME SLICES FROM THE ORIGINAL.",
+                          actions.getBounds().reduced (10).removeFromBottom (28), juce::Justification::centredLeft, 2);
+    }
+    void mouseDown (const juce::MouseEvent& e) override       // click a slice map cell to select and play it
+    {
+        for (int k = 0; k < (int) marks.size() && k < Sector9Processor::numPads; ++k)
+            if (mapCells[(size_t) k].contains (e.getPosition())) { sel = k; update(); audition(); }
+    }
+    std::array<juce::Rectangle<int>, Sector9Processor::numPads> mapCells {};
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        top.setBounds (r.removeFromTop (64)); r.removeFromTop (8);
+        auto bottom = r.removeFromBottom (210); r.removeFromTop (0);
+        view.setBounds (r.withTrimmedBottom (8));
+        actions.setBounds (bottom.removeFromRight (330)); bottom.removeFromRight (8);
+        map.setBounds (bottom);
+        wave.setBounds (view.content());
+
+        auto t = top.content();
+        for (auto* b : modeB) { b->setBounds (t.removeFromLeft (104)); t.removeFromLeft (6); }
+        t.removeFromLeft (24);
+        for (auto* b : countB) { b->setBounds (t.removeFromLeft (44)); t.removeFromLeft (4); }
+        t.removeFromLeft (24);
+        for (auto* b : sensB) { b->setBounds (t.removeFromLeft (60)); t.removeFromLeft (4); }
+
+        auto a = actions.content();
+        auditionB.setBounds (a.removeFromTop (34)); a.removeFromTop (8);
+        sendB.setBounds (a.removeFromTop (40)); a.removeFromTop (8);
+        undoB.setBounds (a.removeFromTop (30).removeFromLeft (100));
+        layoutCells();
+    }
+};
+
 // ================================================================ editor
 
 struct Sector9Editor::Root : juce::Component
 {
     Shared& sh;
-    juce::TextButton engineTab { "ENGINE" }, libraryTab { "LIBRARY" };
+    juce::TextButton engineTab { "ENGINE" }, chopTab { "CHOP" }, libraryTab { "LIBRARY" };
     EnginePage engine;
     LibraryPage library;
+    ChopPage chop;
     juce::String message = "DROP A DISK IMAGE ANYWHERE TO MOUNT IT";
     int lastMidi = 0;
     float midiLed = 0.0f;
     int page = 0;
 
-    explicit Root (Shared& s) : sh (s), engine (s), library (s)
+    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s)
     {
-        for (auto* t : { &engineTab, &libraryTab }) { t->getProperties().set ("tab", true); addAndMakeVisible (t); }
+        for (auto* t : { &engineTab, &chopTab, &libraryTab }) { t->getProperties().set ("tab", true); addAndMakeVisible (t); }
         engineTab.onClick = [this] { show (0); };
         libraryTab.onClick = [this] { show (1); };
+        chopTab.onClick = [this] { show (2); };
         addAndMakeVisible (engine);
         addChildComponent (library);
+        addChildComponent (chop);
         show (0);
     }
     void show (int p)
@@ -963,8 +1274,11 @@ struct Sector9Editor::Root : juce::Component
         page = p;
         engine.setVisible (p == 0);
         library.setVisible (p == 1);
+        chop.setVisible (p == 2);
+        if (p == 2) chop.refresh();
         engineTab.setToggleState (p == 0, juce::dontSendNotification);
         libraryTab.setToggleState (p == 1, juce::dontSendNotification);
+        chopTab.setToggleState (p == 2, juce::dontSendNotification);
         repaint();
     }
     void paint (juce::Graphics& g) override
@@ -981,7 +1295,7 @@ struct Sector9Editor::Root : juce::Component
         g.drawText ("SECTOR-9", bar.withTrimmedLeft (12).withWidth (160), juce::Justification::centredLeft);
         g.setColour (col::titleSub);
         g.setFont (Fonts::text (11.0f).withExtraKerningFactor (0.18f));
-        g.drawText (page == 0 ? "LEGACY DISK SAMPLER" : "DISK & PATCH LIBRARY", bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
+        g.drawText (page == 0 ? "LEGACY DISK SAMPLER" : page == 1 ? "DISK & PATCH LIBRARY" : "CHOP & SLICE", bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
         auto led = [&] (int x, const char* label, juce::Colour c, bool on)
         {
             const auto dot = juce::Rectangle<float> ((float) x, (float) bar.getCentreY() - 4.0f, 8.0f, 8.0f);
@@ -1013,12 +1327,14 @@ struct Sector9Editor::Root : juce::Component
     void resized() override
     {
         auto bar = titleBar();
-        auto tabs = bar.withTrimmedRight (130).removeFromRight (150).reduced (0, 7);
+        auto tabs = bar.withTrimmedRight (130).removeFromRight (214).reduced (0, 7);
         engineTab.setBounds (tabs.removeFromLeft (70)); tabs.removeFromLeft (4);
+        chopTab.setBounds (tabs.removeFromLeft (60)); tabs.removeFromLeft (4);
         libraryTab.setBounds (tabs.removeFromLeft (76));
         auto body = inner().withTrimmedTop (46).withTrimmedBottom (28);
         engine.setBounds (body);
         library.setBounds (body);
+        chop.setBounds (body);
     }
     void tick()
     {
@@ -1029,7 +1345,12 @@ struct Sector9Editor::Root : juce::Component
         repaint (titleBar());
         repaint (statusBar());
     }
-    void refresh() { engine.refresh(); library.rebuild(); repaint(); }
+    void refresh() { engine.refresh(); library.rebuild(); if (chop.isVisible()) chop.refresh(); repaint(); }
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { PadWave::undo (sh); return true; }
+        return false;
+    }
 };
 
 juce::File Sector9Editor::Shared::imageFile (const disk::Image* img) const
@@ -1052,6 +1373,7 @@ Sector9Editor::Sector9Editor (Sector9Processor& p) : AudioProcessorEditor (p), p
     shared.say = [this] (const juce::String& m) { root->message = m; root->repaint(); };
     proc.onLibraryChanged = [this] { root->refresh(); };
     addAndMakeVisible (*root);
+    root->setWantsKeyboardFocus (true);          // Ctrl+Z reaches it when nothing else has focus
     root->setBounds (0, 0, designW, designH);
     setResizable (true, true);
     setResizeLimits (800, 800 * designH / designW, 1920, 1920 * designH / designW);

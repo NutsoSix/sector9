@@ -167,7 +167,9 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
         }
         const int n = ps.length(), chans = ps.data.getNumChannels();
         // "Loop until release" stops looping at note-off and plays on to the end.
-        const bool looped = ps.looped() && ! (ps.loopType == 2 && v.releasing);
+        bool looped = ps.looped() && ! (ps.loopType == 2 && v.releasing) && ! v.loopDone;
+        const bool timed = looped && ps.loopType == 3;
+        const double dwell = ps.dwellMs * 0.001 * hostRate;
         const bool alternate = looped && ps.loopType == 1;
         const int ls = looped ? ps.loopStart : -1, le = looped ? ps.loopEnd : -1;
         for (int i = from; i < to; ++i)
@@ -179,7 +181,11 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
                 if (v.pos > le + period) v.pos -= period;
             }
             else if (looped && v.pos > le + 1.0)
-                v.pos -= (double) (le + 1 - ls);
+            {
+                if (timed && v.loopedFor >= dwell) { v.loopDone = true; looped = false; }   // time is up: play on
+                else v.pos -= (double) (le + 1 - ls);
+            }
+            if (timed && looped && v.pos >= ls) v.loopedFor += 1.0;
             if (! looped && v.pos >= n - 1.0) { v.sample = nullptr; break; }
             if (v.releasing && (v.env *= v.envMul) < 0.0001f) { v.sample = nullptr; break; }
             if (v.fading && (v.fade -= fadeStep) <= 0.0f) { v.sample = nullptr; break; }
@@ -189,7 +195,7 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
                 const auto* d = ps.data.getReadPointer (juce::jmin (c, chans - 1));
                 double s = alternate ? interpolate (d, n, foldAlternate (v.pos, ls, le), interp, ls, le,
                                                     v.pos > le ? Seam::mirrorBoth : Seam::mirrorEnd)
-                                     : interpolate (d, n, v.pos, interp, ls, le);
+                                     : interpolate (d, n, v.pos, interp, looped ? ls : -1, looped ? le : -1);
                 if (v.filtered && filterOn)
                 {
                     auto* z = v.z[c];
@@ -311,6 +317,7 @@ int Sector9Processor::loadFolder (const juce::File& folder)
 {
     auto files = folder.findChildFiles (juce::File::findFiles, false, "*.wav;*.aif;*.aiff;*.flac");
     files.sort();
+    UndoGroup group (*this, "load folder " + folder.getFileName());
     int loaded = 0;
     for (auto& f : files)
     {
@@ -322,8 +329,97 @@ int Sector9Processor::loadFolder (const juce::File& folder)
 
 void Sector9Processor::setPad (int pad, Source source)
 {
+    if (recording && pad < numPads)
+    {
+        if (undoDepth == 0) openStep ("pad " + juce::String (pad + 1));
+        auto& step = undoSteps.back().pads;
+        if (std::none_of (step.begin(), step.end(), [&] (const auto& e) { return e.first == pad; }))
+            step.push_back ({ pad, sources[(size_t) pad] });       // what the pad held before this action
+    }
     sources[(size_t) pad] = std::move (source);
     rerender (pad);
+}
+
+void Sector9Processor::openStep (juce::String what)
+{
+    undoSteps.push_back ({ std::move (what), {} });
+    if (undoSteps.size() > maxUndo) undoSteps.erase (undoSteps.begin());
+}
+
+bool Sector9Processor::undo()
+{
+    while (! undoSteps.empty() && undoSteps.back().pads.empty()) undoSteps.pop_back();
+    if (undoSteps.empty()) return false;
+    auto step = std::move (undoSteps.back());
+    undoSteps.pop_back();
+    const juce::ScopedValueSetter<bool> quiet (recording, false);
+    for (auto& [pad, src] : step.pads) setPad (pad, std::move (src));
+    return true;
+}
+
+Sector9Processor::Source Sector9Processor::slice (const Source& from, int start, int end, int number)
+{
+    Source s;
+    start = juce::jlimit (0, from.audio.getNumSamples(), start);
+    end = juce::jlimit (start, from.audio.getNumSamples(), end);
+    const int len = end - start;
+    s.audio.setSize (juce::jmax (1, from.audio.getNumChannels()), len);
+    for (int c = 0; c < s.audio.getNumChannels() && len > 0; ++c)
+        s.audio.copyFrom (c, 0, from.audio, juce::jmin (c, from.audio.getNumChannels() - 1), start, len);
+    // Short fades so a cut that lands mid-waveform can't click: 0.5 ms in, 3 ms out.
+    const int fin = juce::jmin (len / 4, (int) (0.0005 * from.rate)), fout = juce::jmin (len / 4, (int) (0.003 * from.rate));
+    if (fin > 0) s.audio.applyGainRamp (0, fin, 0.0f, 1.0f);
+    if (fout > 0) s.audio.applyGainRamp (len - fout, fout, 1.0f, 0.0f);
+    s.rate = from.rate;
+    s.root = from.root;
+    auto stem = from.name;                       // "BREAK S03" -> "BREAK": slicing a slice doesn't stack numbers
+    if (stem.length() > 4 && stem.substring (stem.length() - 4).matchesWildcard (" S??", false)
+        && stem.getLastCharacters (2).containsOnly ("0123456789"))
+        stem = stem.dropLastCharacters (4);
+    s.name = stem + " S" + juce::String (number).paddedLeft ('0', 2);
+    // Ranges are kept relative to the original, so slicing a slice still restores.
+    const auto base = from.origin.upToFirstOccurrenceOf ("#", false, false);
+    const int offset = from.origin.contains ("#") ? from.origin.fromFirstOccurrenceOf ("#", false, false).getIntValue() : 0;
+    s.origin = base.isEmpty() ? juce::String() : base + "#" + juce::String (offset + start) + "-" + juce::String (offset + end);
+    return s;
+}
+
+int Sector9Processor::chopToPads (const Source& from, const std::vector<int>& marks, int firstPad)
+{
+    const Source src = from;                     // the source may be one of the pads about to be replaced
+    UndoGroup group (*this, "chop " + src.name);
+    int pad = firstPad;
+    for (size_t k = 0; k < marks.size() && pad < numPads; ++k)
+    {
+        const int end = k + 1 < marks.size() ? marks[k + 1] : src.audio.getNumSamples();
+        if (end - marks[k] < 16) continue;
+        setPad (pad++, slice (src, marks[k], end, (int) k + 1));
+    }
+    return pad - firstPad;
+}
+
+void Sector9Processor::setLoop (int pad, int start, int end, int type)
+{
+    auto s = sources[(size_t) pad];
+    if (s.empty()) return;
+    const int n = s.audio.getNumSamples();
+    if (start < 0 || end <= start) { s.loopStart = s.loopEnd = -1; s.loopType = 0; }
+    else
+    {
+        s.loopStart = juce::jlimit (0, n - 2, start);
+        s.loopEnd = juce::jlimit (s.loopStart + 1, n - 1, end);
+        s.loopType = type;
+    }
+    s.loopEdit = s.loopStart >= 0 ? juce::String (s.loopStart) + "," + juce::String (s.loopEnd) + "," + juce::String (s.loopType)
+                                  : juce::String ("none");
+    UndoGroup group (*this, "loop on pad " + juce::String (pad + 1));
+    setPad (pad, std::move (s));
+}
+
+void Sector9Processor::auditionSource (Source src)
+{
+    setPad (previewSlot, std::move (src));
+    previewStart = true;
 }
 
 void Sector9Processor::clearPad (int pad) { setPad (pad, {}); }
@@ -339,7 +435,7 @@ void Sector9Processor::rerender (int pad)
                                                                machines()[(size_t) machine],
                                                                params.getRawParameterValue ("drive")->load()));
     }
-    if (fresh != nullptr) fresh->loopType = s.loopType;
+    if (fresh != nullptr) { fresh->loopType = s.loopType; fresh->dwellMs = s.dwellMs; }
     pads[(size_t) pad].store (fresh.get());
     std::swap (owned[(size_t) pad], fresh);
     // The old sample may still be under a fading voice: keep it until the audio thread has moved on.
@@ -425,6 +521,7 @@ namespace
         out.loopStart = s.loopStart;
         out.loopEnd = s.loopEnd;
         out.loopType = s.loopType;
+        out.dwellMs = s.dwellMs;
         if (s.reverse) out.audio.reverse (0, out.audio.getNumSamples());   // reverse one-shot
         return true;
     }
@@ -444,6 +541,7 @@ int Sector9Processor::loadFolderFromDisk (const disk::Image& img, const juce::St
 {
     int pad = firstPad;
     juce::String error;
+    UndoGroup group (*this, "load " + folder);
     for (auto& s : img.samples)
     {
         if (pad >= numPads) break;
@@ -458,8 +556,22 @@ void Sector9Processor::audition (const disk::Image& img, const disk::SampleInfo&
     Source src;
     juce::String error;
     if (! sourceFromDisk (img, s, src, error)) return;
-    setPad (previewSlot, std::move (src));
-    previewStart = true;
+    auditionSource (std::move (src));
+}
+
+bool Sector9Processor::restorePad (int pad, const juce::String& origin)
+{
+    const auto base = origin.upToFirstOccurrenceOf ("#", false, false);
+    const bool ok = base.contains ("|") ? restoreFromDisk (pad, base)
+                                        : (juce::File (base).existsAsFile() && loadPad (pad, juce::File (base)));
+    if (! ok || ! origin.contains ("#")) return ok;
+    const auto range = origin.fromFirstOccurrenceOf ("#", false, false);
+    auto whole = sources[(size_t) pad];
+    auto s = slice (whole, range.getIntValue(), range.fromFirstOccurrenceOf ("-", false, false).getIntValue(), 0);
+    s.name = origin.isNotEmpty() ? whole.name + " " + range : s.name;
+    s.origin = origin;
+    setPad (pad, std::move (s));
+    return true;
 }
 
 bool Sector9Processor::restoreFromDisk (int pad, const juce::String& origin)
@@ -492,7 +604,10 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto state = params.copyState();
     for (int p = 0; p < numPads; ++p)
+    {
         state.setProperty ("pad" + juce::String (p), sources[(size_t) p].origin, nullptr);
+        state.setProperty ("loop" + juce::String (p), sources[(size_t) p].loopEdit, nullptr);
+    }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -503,13 +618,21 @@ void Sector9Processor::setStateInformation (const void* data, int size)
     auto state = juce::ValueTree::fromXml (*xml);
     if (! state.isValid()) return;
     params.replaceState (state);
+    const juce::ScopedValueSetter<bool> quiet (recording, false);
     for (int p = 0; p < numPads; ++p)
     {
         const auto origin = state.getProperty ("pad" + juce::String (p)).toString();
-        if (origin.contains ("|")) restoreFromDisk (p, origin);
-        else if (juce::File (origin).existsAsFile()) loadPad (p, juce::File (origin));
-        else if (origin.isEmpty()) clearPad (p);
+        if (origin.isEmpty()) clearPad (p);
+        else restorePad (p, origin);
+        const auto loop = state.getProperty ("loop" + juce::String (p)).toString();
+        if (loop == "none") setLoop (p, -1, -1, 0);
+        else if (loop.isNotEmpty())
+        {
+            juce::StringArray f; f.addTokens (loop, ",", {});
+            setLoop (p, f[0].getIntValue(), f[1].getIntValue(), f[2].getIntValue());
+        }
     }
+    undoSteps.clear();
     applyParameterChangesNow();
 }
 

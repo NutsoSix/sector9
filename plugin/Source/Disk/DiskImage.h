@@ -18,6 +18,8 @@ struct SampleInfo
     double rate = 44100.0;
     int root = 60, loopStart = -1, loopEnd = -1;   // loop end inclusive; -1 = no loop
     int loopType = 0;         // 0 forward, 1 alternate (ping-pong), 2 loop until release, then on to the end
+    // loopType 3 = timed: loop for dwellMs, then on to the end (Akai)
+    int dwellMs = 0;
     bool reverse = false;     // one-shot played backwards
     int frames = 0;
     juce::String rightId;     // set on joined stereo entries: the right channel's id
