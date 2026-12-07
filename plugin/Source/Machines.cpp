@@ -3,14 +3,15 @@
 
 const std::vector<MachineSpec>& machines()
 {
+    // Voice counts: S1000 16 and EPS 20 are from the manuals; the others are from spec sheets and reviews.
     static const std::vector<MachineSpec> list {
-        { "Clean 32F",          0,  0.0,     Interp::cubic,  0.0,    "Reference, no reduction" },
-        { "Akai S950",          12, 26000.0, Interp::hold,   8200.0, "12-bit linear, up to 48 kHz; playback method not documented" },
-        { "Roland S-550",       12, 30000.0, Interp::linear, 0.0,    "12-bit at 30 / 15 kHz; interpolation not documented" },
-        { "Ensoniq EPS",        13, 31250.0, Interp::linear, 0.0,    "13-bit; rate = 1 / (n x 1.6 us); interpolation not documented" },
-        { "Ensoniq ASR-10",     16, 29762.0, Interp::linear, 0.0,    "16-bit at 29.76 / 44.1 kHz; OTTO interpolation method unknown" },
-        { "Akai S1000",         16, 44100.0, Interp::cubic,  0.0,    "16-bit at 44.1 / 22.05 kHz; point count not in the manual" },
-        { "Roland S-760",       16, 44100.0, Interp::linear, 0.0,    "16-bit, 16-48 kHz; interpolation partly measured, not modelled" },
+        { "Clean 32F",          0,  0.0,     Interp::cubic,  0.0,    32, "Reference, no reduction" },
+        { "Akai S950",          12, 26000.0, Interp::hold,   8200.0, 8,  "12-bit linear, up to 48 kHz; playback method not documented" },
+        { "Roland S-550",       12, 30000.0, Interp::linear, 0.0,    16, "12-bit at 30 / 15 kHz; interpolation not documented" },
+        { "Ensoniq EPS",        13, 31250.0, Interp::linear, 0.0,    20, "13-bit; rate = 1 / (n x 1.6 us); interpolation not documented" },
+        { "Ensoniq ASR-10",     16, 29762.0, Interp::linear, 0.0,    31, "16-bit at 29.76 / 44.1 kHz; OTTO interpolation method unknown" },
+        { "Akai S1000",         16, 44100.0, Interp::cubic,  0.0,    16, "16-bit at 44.1 / 22.05 kHz; point count not in the manual" },
+        { "Roland S-760",       16, 44100.0, Interp::linear, 0.0,    24, "16-bit, 16-48 kHz; interpolation partly measured, not modelled" },
     };
     return list;
 }
@@ -18,27 +19,32 @@ const std::vector<MachineSpec>& machines()
 namespace
 {
     // RBJ biquad low-pass, run in place.
-    void lowPass (std::vector<float>& x, double sr, double fc, double q)
+    void lowPass (float* x, int n, double sr, double fc, double q)
     {
         if (fc <= 0.0 || fc >= sr * 0.49) return;
         const double w = juce::MathConstants<double>::twoPi * fc / sr, c = std::cos (w), al = std::sin (w) / (2.0 * q), a0 = 1.0 + al;
         const double b0 = (1.0 - c) / 2.0 / a0, b1 = (1.0 - c) / a0, b2 = b0, a1 = -2.0 * c / a0, a2 = (1.0 - al) / a0;
         double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-        for (auto& s : x)
+        for (int i = 0; i < n; ++i)
         {
-            const double v = b0 * s + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-            x2 = x1; x1 = s; y2 = y1; y1 = v; s = (float) v;
+            const double s = x[i], v = b0 * s + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = s; y2 = y1; y1 = v; x[i] = (float) v;
         }
     }
 }
 
-float interpolate (const std::vector<float>& d, double pos, Interp mode)
+float interpolate (const float* d, int n, double pos, Interp mode, int loopStart, int loopEnd)
 {
-    const auto n = (int) d.size();
     const int i = (int) pos;
     if (i < 0 || i >= n) return 0.0f;
     const float t = (float) (pos - i);
-    auto at = [&] (int k) { return d[(size_t) juce::jlimit (0, n - 1, k)]; };
+    const bool looped = loopStart >= 0 && loopEnd > loopStart && loopEnd < n;
+    const int loopLen = loopEnd - loopStart + 1;
+    auto at = [&] (int k)
+    {
+        if (looped && k > loopEnd) k = loopStart + (k - loopEnd - 1) % loopLen;
+        return d[juce::jlimit (0, n - 1, k)];
+    };
     switch (mode)
     {
         case Interp::hold:   return at (i);
@@ -57,16 +63,15 @@ PadSample renderForMachine (const juce::AudioBuffer<float>& source, double sourc
                             int rootNote, int loopStart, int loopEnd,
                             const MachineSpec& m, float driveDb)
 {
-    const int n = source.getNumSamples();
-    std::vector<float> x ((size_t) n);
+    const int n = source.getNumSamples(), chans = juce::jlimit (1, 2, source.getNumChannels());
+    juce::AudioBuffer<float> x (chans, n);
     const float g = juce::Decibels::decibelsToGain (driveDb);
-    for (int i = 0; i < n; ++i)
-    {
-        float s = 0.0f;
-        for (int c = 0; c < source.getNumChannels(); ++c) s += source.getSample (c, i);
-        s /= (float) juce::jmax (1, source.getNumChannels());
-        x[(size_t) i] = driveDb > 0.0f ? std::tanh (s * g) : s;
-    }
+    for (int c = 0; c < chans; ++c)
+        for (int i = 0; i < n; ++i)
+        {
+            const float s = source.getSample (c, i);
+            x.setSample (c, i, driveDb > 0.0f ? std::tanh (s * g) : s);
+        }
 
     PadSample out;
     out.rootNote = rootNote;
@@ -74,11 +79,15 @@ PadSample renderForMachine (const juce::AudioBuffer<float>& source, double sourc
     double ratio = 1.0;
     if (mr < sourceRate * 0.999 || mr > sourceRate * 1.001)
     {
-        if (mr < sourceRate) { lowPass (x, sourceRate, mr * 0.45, 0.54); lowPass (x, sourceRate, mr * 0.45, 1.31); }
         ratio = sourceRate / mr;
         const int outN = juce::jmax (1, (int) ((n - 1) / ratio));
-        out.data.resize ((size_t) outN);
-        for (int k = 0; k < outN; ++k) out.data[(size_t) k] = interpolate (x, k * ratio, Interp::linear);
+        out.data.setSize (chans, outN);
+        for (int c = 0; c < chans; ++c)
+        {
+            auto* p = x.getWritePointer (c);
+            if (mr < sourceRate) { lowPass (p, n, sourceRate, mr * 0.45, 0.54); lowPass (p, n, sourceRate, mr * 0.45, 1.31); }
+            for (int k = 0; k < outN; ++k) out.data.setSample (c, k, interpolate (p, n, k * ratio, Interp::linear));
+        }
     }
     else
         out.data = std::move (x);
@@ -87,12 +96,16 @@ PadSample renderForMachine (const juce::AudioBuffer<float>& source, double sourc
     if (m.bits > 0)
     {
         const float q = (float) (1 << (m.bits - 1));
-        for (auto& s : out.data) s = juce::jlimit (-q, q - 1.0f, std::round (s * q)) / q;
+        for (int c = 0; c < chans; ++c)
+        {
+            auto* p = out.data.getWritePointer (c);
+            for (int i = 0; i < out.length(); ++i) p[i] = juce::jlimit (-q, q - 1.0f, std::round (p[i] * q)) / q;
+        }
     }
-    if (loopStart >= 0 && loopEnd > loopStart)
+    if (loopStart >= 0 && loopEnd > loopStart && out.length() > 2)
     {
-        out.loopStart = juce::jlimit (0, (int) out.data.size() - 1, (int) std::round (loopStart / ratio));
-        out.loopEnd   = juce::jlimit (out.loopStart + 1, (int) out.data.size() - 1, (int) std::round (loopEnd / ratio));
+        out.loopStart = juce::jlimit (0, out.length() - 2, (int) std::round (loopStart / ratio));
+        out.loopEnd   = juce::jlimit (out.loopStart + 1, out.length() - 1, (int) std::round (loopEnd / ratio));
     }
     return out;
 }

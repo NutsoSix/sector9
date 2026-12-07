@@ -2,16 +2,32 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
+#include <atomic>
+#include <functional>
 #include <memory>
+#include <vector>
 #include "Machines.h"
 
 class Sector9Processor final : public juce::AudioProcessor,
                                private juce::AudioProcessorValueTreeState::Listener,
-                               private juce::AsyncUpdater
+                               private juce::AsyncUpdater,
+                               private juce::Timer
 {
 public:
     static constexpr int numPads = 16;
-    static constexpr int firstNote = 36;          // C1: pads on MIDI notes 36-51
+    static constexpr int firstNote = 36;          // C1: pads on MIDI notes 36-51 in Pads mode
+    static constexpr int maxVoices = 32;
+    static constexpr double fadeSeconds = 0.005;  // choke, steal and machine-switch fade
+
+    // What a pad was loaded from, before any machine model is applied.
+    struct Source
+    {
+        juce::String name, origin;      // origin: file path, or "image path|sample id" for disk samples
+        juce::AudioBuffer<float> audio;
+        double rate = 44100.0;
+        int root = 60, loopStart = -1, loopEnd = -1;
+        bool empty() const { return audio.getNumSamples() == 0; }
+    };
 
     Sector9Processor();
     ~Sector9Processor() override;
@@ -38,43 +54,59 @@ public:
     // Message thread only.
     int loadFolder (const juce::File& folder);
     bool loadPad (int pad, const juce::File& file);
+    void setPad (int pad, Source source);
+    void clearPad (int pad);
+    const Source& padSource (int pad) const { return sources[(size_t) pad]; }
     juce::String padDescription (int pad) const;
+    void applyParameterChangesNow();              // re-render now instead of on the next message loop
+    void collectGarbage();                        // free retired samples no voice can still be reading
+    size_t retiredCount() const { return retired.size(); }
+
+    // Resolves "image|id" origins when a session is restored; set by the disk library.
+    std::function<bool (int pad, const juce::String& origin)> restoreDiskSample;
+
+    int activeVoices() const { return activeVoiceCount.load(); }
+    std::atomic<int> lastTriggeredPad { -1 };
 
     juce::AudioProcessorValueTreeState params;
 
 private:
     static BusesProperties makeBuses();   // BusesProperties is protected in AudioProcessor
 
-    struct Source
-    {
-        juce::File file;
-        juce::AudioBuffer<float> audio;
-        double rate = 44100.0;
-        int root = 60, loopStart = -1, loopEnd = -1;
-    };
     struct Voice
     {
-        bool active = false, releasing = false;
+        const PadSample* sample = nullptr;   // null = free
+        int pad = 0, note = 0;
         double pos = 0.0, step = 1.0;
-        float gain = 0.0f, env = 1.0f;
-        double z1 = 0, z2 = 0, w1 = 0, w2 = 0;    // output filter state
+        float gain = 0.0f, env = 1.0f, envMul = 1.0f, fade = 1.0f;
+        bool releasing = false, fading = false, filtered = false;   // filter on/off is fixed at note start
+        juce::uint64 age = 0;
+        double z[2][4] {};                   // output filter state per channel
     };
+    struct Retired { std::unique_ptr<PadSample> sample; juce::int64 blocks, samples; };
 
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
     void handleAsyncUpdate() override { rerenderAll(); }
+    void timerCallback() override { collectGarbage(); }
     void rerenderAll();
     void rerender (int pad);
     void updateFilter (int machine);
+    void startNote (int pad, int note, float velocity, double pitchRatio, int machineVoices);
+    void renderVoices (juce::AudioBuffer<float>&, int from, int to, Interp interp, float outGain);
 
     juce::AudioFormatManager formats;
     std::array<Source, numPads> sources;
-    std::array<std::unique_ptr<PadSample>, numPads> pads;   // swapped under padLock
-    juce::SpinLock padLock;
-    std::array<Voice, numPads> voices;
+    std::array<std::unique_ptr<PadSample>, numPads> owned;   // message thread
+    std::array<std::atomic<PadSample*>, numPads> pads {};     // what the audio thread reads
+    std::vector<Retired> retired;
+    std::atomic<juce::int64> blocksDone { 0 }, samplesDone { 0 };
+    std::atomic<int> activeVoiceCount { 0 };
 
+    std::array<Voice, maxVoices> voices;
+    juce::uint64 voiceAge = 0;
     double hostRate = 44100.0;
-    int filterMachine = -1;
-    double fb0 = 1, fb1 = 0, fb2 = 0, fa1 = 0, fa2 = 0;      // output filter coefficients
+    int maxBlock = 512, filterMachine = -1;
+    double fb0 = 1, fb1 = 0, fb2 = 0, fa1 = 0, fa2 = 0;
     bool filterOn = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Sector9Processor)

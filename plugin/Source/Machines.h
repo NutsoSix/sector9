@@ -16,6 +16,7 @@ struct MachineSpec
     double rate;         // Hz; 0 = keep the file's own rate
     Interp interp;
     double outCutoffHz;  // 0 = output filter open
+    int voices;          // polyphony limit
     const char* status;  // what is confirmed
 };
 
@@ -23,10 +24,13 @@ const std::vector<MachineSpec>& machines();
 
 struct PadSample
 {
-    std::vector<float> data;   // mono, at `rate`, already quantised to the machine's bits
+    juce::AudioBuffer<float> data;      // 1 or 2 channels, at `rate`, quantised to the machine's bits
     double rate = 44100.0;
     int rootNote = 60;
     int loopStart = -1, loopEnd = -1;   // inclusive end; -1 = one-shot
+
+    bool looped() const noexcept { return loopStart >= 0 && loopEnd > loopStart; }
+    int length() const noexcept { return data.getNumSamples(); }
 };
 
 // Input drive (tanh) -> anti-alias low-pass -> resample to machine rate -> quantise, no dither.
@@ -34,4 +38,6 @@ PadSample renderForMachine (const juce::AudioBuffer<float>& source, double sourc
                             int rootNote, int loopStart, int loopEnd,
                             const MachineSpec& m, float driveDb);
 
-float interpolate (const std::vector<float>& d, double pos, Interp mode);
+// Read one channel at a fractional position. Inside a loop, points past the loop end wrap to
+// the loop start, so the interpolator never reads across the seam into audio that isn't played.
+float interpolate (const float* d, int n, double pos, Interp mode, int loopStart = -1, int loopEnd = -1);

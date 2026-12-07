@@ -1,0 +1,269 @@
+// Engine tests: drive Sector9Processor offline, the way a host would, and measure what comes out.
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_events/juce_events.h>
+#include "../Source/PluginProcessor.h"
+#include <cmath>
+#include <cstdio>
+#include <functional>
+
+namespace
+{
+int passed = 0, failed = 0;
+
+void check (bool ok, const juce::String& what)
+{
+    std::printf ("%s  %s\n", ok ? "pass" : "FAIL", what.toRawUTF8());
+    (ok ? passed : failed)++;
+}
+
+constexpr double pi2 = juce::MathConstants<double>::twoPi;
+
+Sector9Processor::Source sine (double freq, double rate, double seconds, int loopStart = -1, int loopEnd = -1,
+                               int root = 60, bool silenceAfterLoop = false, int channels = 1)
+{
+    Sector9Processor::Source s;
+    const int n = (int) (seconds * rate);
+    s.audio.setSize (channels, n);
+    s.audio.clear();
+    for (int i = 0; i < n; ++i)
+        s.audio.setSample (0, i, (silenceAfterLoop && loopEnd >= 0 && i > loopEnd) ? 0.0f : (float) (0.5 * std::sin (pi2 * freq * i / rate)));
+    s.rate = rate; s.root = root; s.loopStart = loopStart; s.loopEnd = loopEnd;
+    s.name = s.origin = "sine";
+    return s;
+}
+
+void setParam (Sector9Processor& p, const char* id, float plainValue)
+{
+    auto* prm = p.params.getParameter (id);
+    prm->setValueNotifyingHost (prm->convertTo0to1 (plainValue));
+    p.applyParameterChangesNow();
+}
+
+struct Run
+{
+    std::vector<juce::AudioBuffer<float>> buses;      // whole render per output bus
+    float sample (int bus, int ch, int i) const { return buses[(size_t) bus].getSample (ch, i); }
+};
+
+// events: (sample position, message). `during` runs before each block, with the block's start.
+Run render (Sector9Processor& p, double rate, int total, std::vector<std::pair<int, juce::MidiMessage>> events,
+            int block = 256, std::function<void (int)> during = {})
+{
+    p.prepareToPlay (rate, block);
+    const int chans = p.getTotalNumOutputChannels();
+    Run r;
+    for (int b = 0; b < p.getBusCount (false); ++b) r.buses.emplace_back (2, total);
+    juce::AudioBuffer<float> buf (chans, block);
+    for (int start = 0; start < total; start += block)
+    {
+        const int n = juce::jmin (block, total - start);
+        if (during) during (start);
+        juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), chans, n);
+        juce::MidiBuffer midi;
+        for (auto& [pos, m] : events) if (pos >= start && pos < start + n) midi.addEvent (m, pos - start);
+        p.processBlock (view, midi);
+        for (int b = 0; b < p.getBusCount (false); ++b)
+        {
+            const int off = p.getChannelIndexInProcessBlockBuffer (false, b, 0);
+            if (! p.getBus (false, b)->isEnabled() && b > 0) continue;
+            for (int c = 0; c < 2; ++c) r.buses[(size_t) b].copyFrom (c, start, view, off + c, 0, n);
+        }
+        p.collectGarbage();
+    }
+    return r;
+}
+
+// Frequency from rising zero crossings over [from, to).
+double frequency (const Run& r, int from, int to, double rate)
+{
+    int first = -1, last = -1, count = 0;
+    for (int i = from + 1; i < to; ++i)
+        if (r.sample (0, 0, i - 1) < 0.0f && r.sample (0, 0, i) >= 0.0f)
+        {
+            if (first < 0) first = i; else ++count;
+            last = i;
+        }
+    return count > 0 ? count * rate / (last - first) : 0.0;
+}
+
+float maxStep (const Run& r, int from, int to, int bus = 0)
+{
+    float m = 0.0f;
+    for (int i = from + 1; i < to; ++i) m = juce::jmax (m, std::abs (r.sample (bus, 0, i) - r.sample (bus, 0, i - 1)));
+    return m;
+}
+
+float peak (const Run& r, int bus, int ch, int from, int to)
+{
+    float m = 0.0f;
+    for (int i = from; i < to; ++i) m = juce::jmax (m, std::abs (r.sample (bus, ch, i)));
+    return m;
+}
+
+auto on (int note) { return juce::MidiMessage::noteOn (1, note, 1.0f); }
+auto off (int note) { return juce::MidiMessage::noteOff (1, note); }
+int machineIndex (const char* name)
+{
+    for (size_t i = 0; i < machines().size(); ++i) if (juce::String (machines()[i].name) == name) return (int) i;
+    return 0;
+}
+}
+
+int main()
+{
+    std::setvbuf (stdout, nullptr, _IONBF, 0);
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    // 1. Pitch: a 22.05 kHz pad plays at its recorded pitch at 48 kHz; Keys mode follows the keyboard.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        p.setPad (0, sine (1000.0, 22050.0, 1.0));
+        auto r = render (p, 48000.0, 24000, { { 0, on (36) } });
+        const double f = frequency (r, 1000, 20000, 48000.0);
+        check (std::abs (f - 1000.0) < 2.0, "pad plays a 22.05 kHz sample at its own pitch at 48 kHz: " + juce::String (f, 1) + " Hz");
+
+        setParam (p, "mode", 1.0f);
+        r = render (p, 48000.0, 24000, { { 0, on (72) } });
+        const double f12 = frequency (r, 1000, 20000, 48000.0);
+        check (std::abs (f12 - 2000.0) < 4.0, "Keys mode, root + 12 -> octave up: " + juce::String (f12, 1) + " Hz");
+        r = render (p, 48000.0, 24000, { { 0, on (67) } });
+        const double f7 = frequency (r, 1000, 20000, 48000.0);
+        check (std::abs (f7 - 1498.3) < 3.0, "Keys mode, root + 7 -> fifth: " + juce::String (f7, 1) + " Hz");
+
+        setParam (p, "mode", 0.0f);
+        setParam (p, "machine", (float) machineIndex ("Akai S1000"));
+        r = render (p, 48000.0, 24000, { { 0, on (36) } });
+        const double fs = frequency (r, 1000, 20000, 48000.0);
+        check (std::abs (fs - 1000.0) < 2.0, "pitch survives resampling to the S1000's 44.1 kHz: " + juce::String (fs, 1) + " Hz");
+    }
+
+    // 2. Loop seam: the audio after the loop end is silence, so reading across the seam would click.
+    for (auto* name : { "Clean 32F", "Akai S1000", "Akai S950", "Roland S-760" })
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex (name));
+        p.setPad (0, sine (441.0, 44100.0, 0.5, 2025, 3024, 60, true));       // 10 whole cycles, seam at the peak
+        auto r = render (p, 44100.0, 44100, { { 0, on (36) } });
+        // Compare against the same machine before the loop is reached (the S950's hold playback is a
+        // staircase everywhere, which is its sound, not a seam click).
+        const float before = maxStep (r, 100, 1900), worst = maxStep (r, 100, 44100);
+        check (worst < before * 1.15f && peak (r, 0, 0, 40000, 44100) > 0.2f,
+               juce::String ("loop holds and its seam doesn't click (") + name + "): worst step " + juce::String (worst, 4)
+                 + " vs " + juce::String (before, 4) + " before the loop");
+    }
+
+    // 3. Release time is in seconds, whatever the host rate.
+    {
+        double t[2] {};
+        int k = 0;
+        for (double rate : { 44100.0, 96000.0 })
+        {
+            Sector9Processor p;
+            setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+            setParam (p, "release", 0.5f);
+            p.setPad (0, sine (441.0, 44100.0, 0.5, 2000, 2999));
+            const int offAt = (int) (0.2 * rate);
+            auto r = render (p, rate, (int) (1.2 * rate), { { 0, on (36) }, { offAt, off (36) } });
+            int quiet = offAt;
+            for (int i = offAt; i < r.buses[0].getNumSamples(); ++i) if (std::abs (r.sample (0, 0, i)) > 0.0005f) quiet = i;
+            t[k++] = (quiet - offAt) / rate;
+        }
+        check (std::abs (t[0] - t[1]) < 0.01 && t[0] > 0.3 && t[0] < 0.5,
+               "release lasts the same time at 44.1 and 96 kHz: " + juce::String (t[0], 3) + " s / " + juce::String (t[1], 3) + " s");
+    }
+
+    // 4. One-shot pads ignore note-off; looped pads release.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        p.setPad (0, sine (441.0, 44100.0, 0.5));
+        auto r = render (p, 44100.0, 30000, { { 0, on (36) }, { 100, off (36) } });
+        check (peak (r, 0, 0, 15000, 20000) > 0.2f && peak (r, 0, 0, 23000, 30000) == 0.0f, "one-shot plays to its end after note-off");
+    }
+
+    // 5. Each pad goes to its own output when that output is enabled, else to Out 1.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        auto layout = p.getBusesLayout();
+        layout.outputBuses.getReference (1) = juce::AudioChannelSet::stereo();
+        check (p.setBusesLayout (layout), "host can enable Out 2");
+        p.setPad (0, sine (441.0, 44100.0, 0.5));
+        p.setPad (1, sine (441.0, 44100.0, 0.5));
+        p.setPad (2, sine (441.0, 44100.0, 0.5));
+        auto r = render (p, 44100.0, 8000, { { 0, on (37) } });
+        check (peak (r, 1, 0, 0, 8000) > 0.2f && peak (r, 0, 0, 0, 8000) == 0.0f, "pad 2 plays on Out 2 only");
+        r = render (p, 44100.0, 8000, { { 0, on (38) } });
+        check (peak (r, 0, 0, 0, 8000) > 0.2f && peak (r, 1, 0, 0, 8000) == 0.0f, "pad 3 (Out 3 disabled) falls back to Out 1");
+    }
+
+    // 6. Switching machine mid-note fades the old voice instead of cutting it; old audio is then freed.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Akai S1000"));
+        p.setPad (0, sine (441.0, 44100.0, 0.5, 2000, 2999));
+        size_t retiredAfterSwitch = 0;
+        auto r = render (p, 44100.0, 22050, { { 0, on (36) } }, 256, [&] (int start)
+        {
+            if (start == 256 * 40) { setParam (p, "machine", (float) machineIndex ("Akai S950")); retiredAfterSwitch = p.retiredCount(); }
+        });
+        const float smooth = (float) (0.5 * 0.501 * pi2 * 441.0 / 44100.0);
+        const float worst = maxStep (r, 100, 22050);
+        check (worst < smooth * 1.3f, "machine switch mid-note: no click (worst step " + juce::String (worst, 4) + ")");
+        check (retiredAfterSwitch == 1 && p.retiredCount() == 0, "replaced sample kept while fading, freed afterwards");
+    }
+
+    // 7. Voice limit follows the machine (S950: 8).
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Akai S950"));
+        setParam (p, "mode", 1.0f);
+        p.setPad (0, sine (441.0, 44100.0, 0.5, 2000, 2999));
+        std::vector<std::pair<int, juce::MidiMessage>> ev;
+        for (int k = 0; k < 12; ++k) ev.push_back ({ 10 * k, on (48 + k) });
+        render (p, 44100.0, 4410, ev);
+        check (p.activeVoices() == 8, "S950 keeps 8 of 12 held notes: " + juce::String (p.activeVoices()));
+    }
+
+    // 8. Stereo pads stay stereo.
+    {
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        p.setPad (0, sine (441.0, 44100.0, 0.5, -1, -1, 60, false, 2));     // right channel silent
+        auto r = render (p, 44100.0, 8000, { { 0, on (36) } });
+        check (peak (r, 0, 0, 0, 8000) > 0.2f && peak (r, 0, 1, 0, 8000) == 0.0f, "stereo pad: left plays, silent right stays silent");
+    }
+
+    // 9. Session state: parameters and WAV pads come back.
+    {
+        auto wavFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9_test_pad.wav");
+        {
+            auto src = sine (441.0, 44100.0, 0.25);
+            juce::WavAudioFormat wav;
+            wavFile.deleteFile();
+            auto* os = wavFile.createOutputStream().release();
+            JUCE_BEGIN_IGNORE_DEPRECATION_WARNINGS
+            std::unique_ptr<juce::AudioFormatWriter> w (os != nullptr ? wav.createWriterFor (os, 44100.0, 1, 16, {}, 0) : nullptr);
+            JUCE_END_IGNORE_DEPRECATION_WARNINGS
+            if (w == nullptr) { check (false, "could not write the test WAV"); return 1; }
+            w->writeFromAudioSampleBuffer (src.audio, 0, src.audio.getNumSamples());
+        }
+        juce::MemoryBlock state;
+        {
+            Sector9Processor a;
+            setParam (a, "machine", (float) machineIndex ("Ensoniq EPS"));
+            a.loadPad (5, wavFile);
+            a.getStateInformation (state);
+        }
+        Sector9Processor b;
+        b.setStateInformation (state.getData(), (int) state.getSize());
+        check ((int) b.params.getRawParameterValue ("machine")->load() == machineIndex ("Ensoniq EPS")
+                 && b.padSource (5).audio.getNumSamples() == 11025, "session restores machine and pad 6");
+        wavFile.deleteFile();
+    }
+
+    std::printf ("\n%d passed, %d failed\n", passed, failed);
+    return failed == 0 ? 0 : 1;
+}

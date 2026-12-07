@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <algorithm>
 #include <cmath>
 
 namespace
@@ -14,6 +15,11 @@ namespace
                                                             juce::NormalisableRange<float> (0.0f, 24.0f, 0.5f), 0.0f));
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "output", 1 }, "Output",
                                                             juce::NormalisableRange<float> (-30.0f, 6.0f, 0.5f), -6.0f));
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "release", 1 }, "Release",
+                                                            juce::NormalisableRange<float> (0.01f, 4.0f, 0.0f, 0.4f), 0.15f));
+        l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mode", 1 }, "Play mode",
+                                                             juce::StringArray { "Pads", "Keys" }, 0));
+        l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "keyspad", 1 }, "Keys pad", 1, Sector9Processor::numPads, 1));
         return l;
     }
 
@@ -37,10 +43,12 @@ Sector9Processor::Sector9Processor()
     formats.registerBasicFormats();
     params.addParameterListener ("machine", this);
     params.addParameterListener ("drive", this);
+    startTimer (250);
 }
 
 Sector9Processor::~Sector9Processor()
 {
+    stopTimer();
     params.removeParameterListener ("machine", this);
     params.removeParameterListener ("drive", this);
     cancelPendingUpdate();
@@ -54,9 +62,10 @@ bool Sector9Processor::isBusesLayoutSupported (const BusesLayout& layout) const
     return layout.inputBuses.isEmpty();
 }
 
-void Sector9Processor::prepareToPlay (double sampleRate, int)
+void Sector9Processor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     hostRate = sampleRate;
+    maxBlock = juce::jmax (1, samplesPerBlock);
     filterMachine = -1;
     for (auto& v : voices) v = {};
 }
@@ -71,6 +80,76 @@ void Sector9Processor::updateFilter (int machine)
     fb0 = (1.0 - c) / 2.0 / a0; fb1 = (1.0 - c) / a0; fb2 = fb0; fa1 = -2.0 * c / a0; fa2 = (1.0 - al) / a0;
 }
 
+void Sector9Processor::startNote (int pad, int note, float velocity, double pitchRatio, int machineVoices)
+{
+    const auto* ps = pads[(size_t) pad].load();
+    if (ps == nullptr || ps->length() < 2) return;
+
+    // Count voices that will keep sounding; past the machine's limit, the oldest one fades out.
+    int sounding = 0;
+    Voice* oldest = nullptr;
+    for (auto& v : voices)
+        if (v.sample != nullptr && ! v.fading)
+        {
+            ++sounding;
+            if (oldest == nullptr || v.age < oldest->age) oldest = &v;
+        }
+    if (sounding >= machineVoices && oldest != nullptr) oldest->fading = true;
+
+    Voice* slot = nullptr;
+    for (auto& v : voices) if (v.sample == nullptr) { slot = &v; break; }
+    if (slot == nullptr)                                 // every slot is busy (fading): take the quietest
+    {
+        slot = &voices[0];
+        for (auto& v : voices) if (v.fade * v.env < slot->fade * slot->env) slot = &v;
+    }
+    *slot = {};
+    slot->sample = ps;
+    slot->pad = pad;
+    slot->note = note;
+    slot->gain = velocity;
+    slot->step = ps->rate / hostRate * pitchRatio;
+    slot->age = ++voiceAge;
+    slot->filtered = filterOn;
+    lastTriggeredPad = pad;
+}
+
+void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from, int to, Interp interp, float outGain)
+{
+    const float fadeStep = (float) (1.0 / (fadeSeconds * hostRate));
+    for (auto& v : voices)
+    {
+        if (v.sample == nullptr) continue;
+        const auto& ps = *v.sample;
+        const bool busOk = v.pad < getBusCount (false) && getBus (false, v.pad)->isEnabled();
+        auto out = getBusBuffer (buffer, false, busOk ? v.pad : 0);
+        const int n = ps.length(), chans = ps.data.getNumChannels();
+        const bool looped = ps.looped();
+        const int ls = looped ? ps.loopStart : -1, le = looped ? ps.loopEnd : -1;
+        for (int i = from; i < to; ++i)
+        {
+            if (looped && v.pos > le + 1.0)
+                v.pos -= (double) (le + 1 - ls);
+            if (! looped && v.pos >= n - 1.0) { v.sample = nullptr; break; }
+            if (v.releasing && (v.env *= v.envMul) < 0.0001f) { v.sample = nullptr; break; }
+            if (v.fading && (v.fade -= fadeStep) <= 0.0f) { v.sample = nullptr; break; }
+            const float g = v.gain * v.env * v.fade * outGain;
+            for (int c = 0; c < 2; ++c)
+            {
+                double s = interpolate (ps.data.getReadPointer (juce::jmin (c, chans - 1)), n, v.pos, interp, ls, le);
+                if (v.filtered && filterOn)
+                {
+                    auto* z = v.z[c];
+                    const double y = fb0 * s + fb1 * z[0] + fb2 * z[1] - fa1 * z[2] - fa2 * z[3];
+                    z[1] = z[0]; z[0] = s; z[3] = z[2]; z[2] = y; s = y;
+                }
+                out.addSample (c, i, (float) s * g);
+            }
+            v.pos += v.step;
+        }
+    }
+}
+
 void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -78,84 +157,86 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     const int machine = (int) params.getRawParameterValue ("machine")->load();
     if (machine != filterMachine) updateFilter (machine);
-    const Interp interp = machines()[(size_t) machine].interp;
+    const auto& spec = machines()[(size_t) machine];
     const float outGain = juce::Decibels::decibelsToGain (params.getRawParameterValue ("output")->load());
+    const float release = params.getRawParameterValue ("release")->load();
+    const bool keysMode = params.getRawParameterValue ("mode")->load() > 0.5f;
+    const int keysPad = juce::jlimit (0, numPads - 1, (int) params.getRawParameterValue ("keyspad")->load() - 1);
 
-    const juce::SpinLock::ScopedTryLockType lock (padLock);
-    if (! lock.isLocked()) return;                       // pads are being swapped; skip one block
+    // A pad whose sample was replaced (load, machine or drive change) fades its old voices out.
+    for (auto& v : voices)
+        if (v.sample != nullptr && v.sample != pads[(size_t) v.pad].load()) v.fading = true;
 
     const int n = buffer.getNumSamples();
     int done = 0;
-    auto render = [&] (int from, int to)
-    {
-        for (int p = 0; p < numPads; ++p)
-        {
-            auto& v = voices[(size_t) p];
-            const auto* ps = pads[(size_t) p].get();
-            if (! v.active || ps == nullptr) continue;
-            const int bus = p < getBusCount (false) && getBus (false, p)->isEnabled() ? p : 0;
-            auto out = getBusBuffer (buffer, false, bus);
-            const bool looped = ps->loopEnd > ps->loopStart && ps->loopStart >= 0;
-            const double len = (double) ps->data.size();
-            for (int i = from; i < to; ++i)
-            {
-                if (looped && ! v.releasing && v.pos > ps->loopEnd + 1.0)
-                    v.pos -= (double) (ps->loopEnd + 1 - ps->loopStart);
-                if (v.pos >= len - 1.0) { v.active = false; break; }
-                double s = interpolate (ps->data, v.pos, interp);
-                if (filterOn)
-                {
-                    const double y = fb0 * s + fb1 * v.z1 + fb2 * v.z2 - fa1 * v.w1 - fa2 * v.w2;
-                    v.z2 = v.z1; v.z1 = s; v.w2 = v.w1; v.w1 = y; s = y;
-                }
-                if (v.releasing && (v.env *= 0.9985f) < 0.0005f) { v.active = false; break; }
-                const float o = (float) s * v.gain * v.env * outGain;
-                out.addSample (0, i, o);
-                out.addSample (1, i, o);
-                v.pos += v.step;
-            }
-        }
-    };
-
     for (const auto meta : midi)
     {
         const auto msg = meta.getMessage();
-        render (done, meta.samplePosition);
-        done = meta.samplePosition;
-        const int p = msg.getNoteNumber() - firstNote;
-        if (p < 0 || p >= numPads || pads[(size_t) p] == nullptr) continue;
-        auto& v = voices[(size_t) p];
+        const int at = juce::jlimit (done, n, meta.samplePosition);
+        renderVoices (buffer, done, at, spec.interp, outGain);
+        done = at;
+
         if (msg.isNoteOn())
         {
-            const auto& ps = *pads[(size_t) p];
-            v = {};
-            v.active = true;
-            v.gain = msg.getFloatVelocity();
-            // Pads play at their recorded pitch; the step is the machine rate against the host rate.
-            v.step = ps.rate / hostRate;
+            const int note = msg.getNoteNumber();
+            if (keysMode)
+            {
+                if (const auto* ps = pads[(size_t) keysPad].load())
+                    startNote (keysPad, note, msg.getFloatVelocity(), std::pow (2.0, (note - ps->rootNote) / 12.0), spec.voices);
+            }
+            else if (note >= firstNote && note < firstNote + numPads)
+            {
+                const int p = note - firstNote;
+                for (auto& v : voices)              // retrigger chokes the pad's previous hit
+                    if (v.sample != nullptr && v.pad == p) v.fading = true;
+                startNote (p, note, msg.getFloatVelocity(), 1.0, spec.voices);
+            }
         }
-        else if (msg.isNoteOff() && v.active)
-            v.releasing = true;
+        else if (msg.isNoteOff())
+        {
+            // In Pads mode one-shots play to the end, like drum pads on the hardware, and looped
+            // samples release. In Keys mode every note releases, like a keyboard sampler's envelope.
+            const float mul = (float) std::exp (std::log (0.0001) / (release * hostRate));
+            for (auto& v : voices)
+                if (v.sample != nullptr && v.note == msg.getNoteNumber() && ! v.releasing && (keysMode || v.sample->looped()))
+                {
+                    v.releasing = true;
+                    v.envMul = mul;
+                }
+        }
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            for (auto& v : voices) if (v.sample != nullptr) v.fading = true;
     }
-    render (done, n);
+    renderVoices (buffer, done, n, spec.interp, outGain);
+
+    int active = 0;
+    for (auto& v : voices) active += v.sample != nullptr ? 1 : 0;
+    activeVoiceCount = active;
+    samplesDone += n;
+    ++blocksDone;
 }
+
+// ---------------------------------------------------------------- samples (message thread)
 
 bool Sector9Processor::loadPad (int pad, const juce::File& file)
 {
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
     if (reader == nullptr || reader->lengthInSamples <= 0) return false;
-    auto& s = sources[(size_t) pad];
-    const int len = (int) juce::jmin<juce::int64> (reader->lengthInSamples, (juce::int64) reader->sampleRate * 60);
+    Source s;
+    const int len = (int) juce::jmin<juce::int64> (reader->lengthInSamples, (juce::int64) (reader->sampleRate * 120));
     s.audio.setSize ((int) juce::jmin (2u, reader->numChannels), len);
     reader->read (&s.audio, 0, len, 0, true, s.audio.getNumChannels() > 1);
-    s.file = file;
+    s.name = file.getFileNameWithoutExtension();
+    s.origin = file.getFullPathName();
     s.rate = reader->sampleRate;
     const auto& md = reader->metadataValues;             // WAV smpl chunk, as written by tools/*_reader.py
     s.root = (int) smplValue (md, "MidiUnityNote", 60.0f);
-    const bool hasLoop = smplValue (md, "NumSampleLoops", 0.0f) > 0.0f;
-    s.loopStart = hasLoop ? (int) smplValue (md, "Loop0Start", -1.0f) : -1;
-    s.loopEnd   = hasLoop ? (int) smplValue (md, "Loop0End", -1.0f) : -1;
-    rerender (pad);
+    if (smplValue (md, "NumSampleLoops", 0.0f) > 0.0f)
+    {
+        s.loopStart = (int) smplValue (md, "Loop0Start", -1.0f);
+        s.loopEnd   = (int) smplValue (md, "Loop0End", -1.0f);
+    }
+    setPad (pad, std::move (s));
     return true;
 }
 
@@ -172,23 +253,39 @@ int Sector9Processor::loadFolder (const juce::File& folder)
     return loaded;
 }
 
+void Sector9Processor::setPad (int pad, Source source)
+{
+    sources[(size_t) pad] = std::move (source);
+    rerender (pad);
+}
+
+void Sector9Processor::clearPad (int pad) { setPad (pad, {}); }
+
 void Sector9Processor::rerender (int pad)
 {
     auto& s = sources[(size_t) pad];
     std::unique_ptr<PadSample> fresh;
-    if (s.audio.getNumSamples() > 0)
+    if (! s.empty())
     {
         const int machine = (int) params.getRawParameterValue ("machine")->load();
         fresh = std::make_unique<PadSample> (renderForMachine (s.audio, s.rate, s.root, s.loopStart, s.loopEnd,
                                                                machines()[(size_t) machine],
                                                                params.getRawParameterValue ("drive")->load()));
     }
-    {
-        const juce::SpinLock::ScopedLockType lock (padLock);
-        std::swap (pads[(size_t) pad], fresh);
-        voices[(size_t) pad].active = false;
-    }
-    // the previous sample is freed here, on the message thread, not on the audio thread
+    pads[(size_t) pad].store (fresh.get());
+    std::swap (owned[(size_t) pad], fresh);
+    // The old sample may still be under a fading voice: keep it until the audio thread has moved on.
+    if (fresh != nullptr) retired.push_back ({ std::move (fresh), blocksDone.load(), samplesDone.load() });
+}
+
+void Sector9Processor::collectGarbage()
+{
+    // A voice notices a replaced sample at the start of the next block and is silent within the fade.
+    // So once two more blocks and the fade (plus a block of slack) have run, nothing reads it.
+    const auto blocks = blocksDone.load(), samples = samplesDone.load();
+    const auto margin = (juce::int64) (fadeSeconds * hostRate) + 2 * (juce::int64) maxBlock;
+    retired.erase (std::remove_if (retired.begin(), retired.end(), [&] (const Retired& r)
+                   { return blocks >= r.blocks + 2 && samples >= r.samples + margin; }), retired.end());
 }
 
 void Sector9Processor::rerenderAll()
@@ -196,11 +293,17 @@ void Sector9Processor::rerenderAll()
     for (int p = 0; p < numPads; ++p) rerender (p);
 }
 
+void Sector9Processor::applyParameterChangesNow()
+{
+    cancelPendingUpdate();
+    rerenderAll();
+}
+
 juce::String Sector9Processor::padDescription (int pad) const
 {
     const auto& s = sources[(size_t) pad];
-    if (s.audio.getNumSamples() == 0) return "--";
-    return s.file.getFileNameWithoutExtension() + "  " + juce::String (s.rate / 1000.0, 2) + " kHz"
+    if (s.empty()) return "--";
+    return s.name + "  " + juce::String (s.rate / 1000.0, 2) + " kHz"
          + (s.loopEnd > s.loopStart && s.loopStart >= 0 ? "  loop" : "");
 }
 
@@ -210,7 +313,7 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto state = params.copyState();
     for (int p = 0; p < numPads; ++p)
-        state.setProperty ("pad" + juce::String (p), sources[(size_t) p].file.getFullPathName(), nullptr);
+        state.setProperty ("pad" + juce::String (p), sources[(size_t) p].origin, nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -223,9 +326,12 @@ void Sector9Processor::setStateInformation (const void* data, int size)
     params.replaceState (state);
     for (int p = 0; p < numPads; ++p)
     {
-        const juce::File f (state.getProperty ("pad" + juce::String (p)).toString());
-        if (f.existsAsFile()) loadPad (p, f);
+        const auto origin = state.getProperty ("pad" + juce::String (p)).toString();
+        if (origin.contains ("|")) { if (restoreDiskSample) restoreDiskSample (p, origin); }
+        else if (juce::File (origin).existsAsFile()) loadPad (p, juce::File (origin));
+        else if (origin.isEmpty()) clearPad (p);
     }
+    applyParameterChangesNow();
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new Sector9Processor(); }
