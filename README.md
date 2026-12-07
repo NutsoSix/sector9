@@ -118,6 +118,13 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
 - OUTPUTS page: click a cell to route a pad (Auto or Out 1-16), click CHOKE to step its group.
 - PREFS page (shared by every instance, saved in the user folder): crate folders whose disk images mount
   on open, print folder, machine for new instances.
+- MIDI learn: right-click a knob, MIDI LEARN, move a controller (CC 0-119; ESC cancels). The knob then
+  reads "OUTPUT - CC7". Each CC is matched on its own channel; one CC per parameter and one parameter
+  per CC; right-click > FORGET removes it. The per-pad knobs learn the selected pad's parameter (pad 3
+  TUNE), so the keys pad's knobs can play a loaded program. A CC sets the value the engine reads within
+  the block (no allocation), then the host is told, so automation records it; MACHINE and DRIVE wait for
+  the message thread (about 30 ms), where their samples are re-rendered. The map is saved with the session.
+  Absolute 7-bit CCs only: no relative encoders, 14-bit pairs, NRPN or soft takeover.
 - Disk images mount on a background thread; the DISK light blinks while one is read.
 - Sessions remember pads loaded from a disk as "image path | sample id" and reload them from the image.
 - Fonts: Chakra Petch and VT323, SIL Open Font License 1.1 (`Resources/fonts`).
@@ -153,4 +160,5 @@ A crash saves the input as out/fixtures/fuzz-crash.bin.
 Not yet tried in a DAW. Canvas pages not built: DAC detail, preamp
 ("voiced by ear" on the canvas), the layers page's own editor (programs load and play, but zones cannot be
 edited), stretch, and the mod page's matrix, LFO and step sequencer (its
-envelope is the per-pad ENV). Also not built: MIDI learn.
+envelope is the per-pad ENV). MIDI learn covers knobs only (the machine buttons, mode buttons and
+OUT / CHOKE menus cannot be learned yet).

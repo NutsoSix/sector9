@@ -187,6 +187,17 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
             juce::PNGImageFormat().writeImageToStream (img, os);
         }
     }
+    // MIDI learn: OUTPUT follows CC 7, KEYS PAD waits for a controller (label and status bar say so)
+    p.setMidiMap ("1:7=output");
+    p.learn ("keyspad");
+    e->showPage (0);
+    {
+        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream os (outDir.getChildFile ("engine_midilearn.png"));
+        os.setPosition (0); os.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, os);
+    }
+    p.learn ({});
     std::printf ("snapshots written to %s\n", outDir.getFullPathName().toRawUTF8());
     return 0;
 }
@@ -645,6 +656,8 @@ int main (int argc, char** argv)
         std::vector<std::pair<int, juce::MidiMessage>> ev;
         for (int k = 0; k < 64; ++k) ev.push_back ({ 300 * k, on (36 + k % 16) });
         for (int k = 0; k < 64; ++k) ev.push_back ({ 300 * k + 150, off (36 + (k + 5) % 16) });
+        p.learn (Sector9Processor::padParam (2, "level"));        // MIDI learn and learned CCs on the audio thread
+        for (int k = 0; k < 64; ++k) ev.push_back ({ 300 * k + 70, juce::MidiMessage::controllerEvent (1, 21, (k * 9) % 128) });
         std::sort (ev.begin(), ev.end(), [] (auto& a, auto& b) { return a.first < b.first; });
         audioAllocs = 0;
         render (p, 48000.0, 48000, ev, 64, [&] (int start)
@@ -823,6 +836,61 @@ int main (int argc, char** argv)
         setParam (p, "keyspad", 1.0f);
         const double back = hz (vel (60, 100));
         check (p.programZones() == 0 && near (back, 1000.0), "clearing the program gives Keys mode back to the keys pad: " + juce::String (back, 1) + " Hz");
+    }
+
+    // 25. MIDI learn: the next CC moved maps to the parameter and moves it at once, on its own channel only;
+    //     the host hears of it; one CC per parameter and one parameter per CC; the map survives a save;
+    //     forget lets go; parameters that re-render samples (machine) change through the host path only.
+    {
+        auto cc = [] (int ch, int num, int v) { return juce::MidiMessage::controllerEvent (ch, num, v); };
+        Sector9Processor p;
+        auto* out = p.params.getParameter ("output");
+        auto raw = [&] (const char* id) { return p.params.getRawParameterValue (id)->load(); };
+        const auto range = out->getNormalisableRange();
+        p.learn ("output");
+        const bool waiting = p.learning() == "output";
+        render (p, 48000.0, 256, { { 10, cc (1, 7, 0) } });
+        const bool atOnce = raw ("output") == range.start && p.learning().isEmpty();
+        p.flushMidiControl();
+        check (waiting && atOnce && p.ccFor ("output") == "CC 7 CH 1" && out->getValue() == 0.0f,
+               "MIDI learn: CC 7 learned for OUTPUT, sets it in the same block, then tells the host: " + p.ccFor ("output"));
+        render (p, 48000.0, 256, { { 0, cc (1, 7, 127) }, { 100, cc (2, 7, 0) }, { 200, cc (1, 8, 0) } });
+        p.flushMidiControl();
+        check (raw ("output") == range.end && out->getValue() == 1.0f, "a learned CC ignores the same number on another channel, and other CCs");
+        p.learn ("output");
+        render (p, 48000.0, 256, { { 0, cc (1, 10, 64) } });
+        p.flushMidiControl();
+        render (p, 48000.0, 256, { { 0, cc (1, 7, 0) } });
+        p.flushMidiControl();
+        const bool moved = p.ccFor ("output") == "CC 10 CH 1" && raw ("output") > range.start;
+        p.learn ("release");
+        render (p, 48000.0, 256, { { 0, cc (1, 10, 127) } });
+        p.flushMidiControl();
+        check (moved && p.ccFor ("output").isEmpty() && p.ccFor ("release") == "CC 10 CH 1",
+               "relearning moves the parameter to the new CC; a CC learned for another parameter leaves the first");
+        p.learn (Sector9Processor::padParam (4, "tune"));
+        render (p, 48000.0, 256, { { 0, cc (16, 74, 127) } });
+        p.flushMidiControl();
+        juce::MemoryBlock st;
+        p.getStateInformation (st);
+        Sector9Processor q;
+        q.setStateInformation (st.getData(), (int) st.getSize());
+        render (q, 48000.0, 256, { { 0, cc (16, 74, 0) } });
+        check (q.ccFor ("release") == "CC 10 CH 1" && q.ccFor ("pad5tune") == "CC 74 CH 16"
+                 && q.params.getRawParameterValue ("pad5tune")->load() == q.params.getParameter ("pad5tune")->getNormalisableRange().start,
+               "the MIDI map is saved with the session and works after reopening: " + q.midiMapText());
+        q.forget ("release");
+        q.setMidiMap ("1:200=output;0:5=release;3:5=nosuchparam;2:3=keyspad");
+        check (q.ccFor ("release").isEmpty() && q.ccFor ("output").isEmpty() && q.ccFor ("keyspad") == "CC 3 CH 2",
+               "forget lets go; a damaged map keeps only its valid entries: " + q.midiMapText());
+        q.learn ("machine");
+        const float before = q.params.getRawParameterValue ("machine")->load();
+        render (q, 48000.0, 256, { { 0, cc (1, 20, 127) } });
+        const float during = q.params.getRawParameterValue ("machine")->load();
+        q.flushMidiControl();
+        q.applyParameterChangesNow();
+        check (during == before && q.params.getRawParameterValue ("machine")->load() != before,
+               "MACHINE by CC waits for the message thread, where its samples are re-rendered");
     }
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);

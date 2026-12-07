@@ -93,7 +93,101 @@ Sector9Processor::Sector9Processor()
                                   params.getRawParameterValue (padParam (p, "velcut")), params.getRawParameterValue (padParam (p, "vellevel")) };
     if (const int m = Prefs::get().startMachine(); m >= 0 && m < (int) machines().size())   // PREFS: machine for new instances
         if (auto* prm = params.getParameter ("machine")) prm->setValueNotifyingHost (prm->convertTo0to1 ((float) m));
-    startTimer (250);
+    for (auto* prm : getParameters())
+        if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (prm))
+        {
+            learnables.push_back (r);
+            const bool listened = r->paramID == "machine" || r->paramID == "drive";   // re-renders samples
+            learnRaw.push_back (listened ? nullptr : params.getRawParameterValue (r->paramID));
+        }
+    ccPending.reset (new std::atomic<int>[learnables.size()]);
+    for (size_t i = 0; i < learnables.size(); ++i) ccPending[i] = -1;
+    for (int s = 0; s < ccSlots; ++s) ccTarget[s] = -1;
+    startTimer (30);
+}
+
+int Sector9Processor::learnableIndex (const juce::String& paramId) const
+{
+    for (size_t i = 0; i < learnables.size(); ++i) if (learnables[i]->paramID == paramId) return (int) i;
+    return -1;
+}
+
+void Sector9Processor::learn (const juce::String& paramId) { learnIndex = learnableIndex (paramId); ++midiMapVersion; }
+
+juce::String Sector9Processor::learning() const
+{
+    const int i = learnIndex.load();
+    return i >= 0 ? learnables[(size_t) i]->paramID : juce::String();
+}
+
+void Sector9Processor::forget (const juce::String& paramId)
+{
+    const int idx = learnableIndex (paramId);
+    for (auto it = midiMap.begin(); it != midiMap.end();)
+        if (it->second == idx) { ccTarget[it->first] = -1; it = midiMap.erase (it); } else ++it;
+    ++midiMapVersion;
+}
+
+juce::String Sector9Processor::ccFor (const juce::String& paramId) const
+{
+    const int idx = learnableIndex (paramId);
+    for (auto [slot, i] : midiMap)
+        if (i == idx) return "CC " + juce::String (slot % ccPerChannel) + " CH " + juce::String (slot / ccPerChannel + 1);
+    return {};
+}
+
+juce::String Sector9Processor::midiMapText() const
+{
+    juce::StringArray parts;
+    for (auto [slot, i] : midiMap)
+        parts.add (juce::String (slot / ccPerChannel + 1) + ":" + juce::String (slot % ccPerChannel) + "=" + learnables[(size_t) i]->paramID);
+    return parts.joinIntoString (";");
+}
+
+void Sector9Processor::setMidiMap (const juce::String& text)
+{
+    midiMap.clear();
+    for (int s = 0; s < ccSlots; ++s) ccTarget[s] = -1;
+    for (auto& part : juce::StringArray::fromTokens (text, ";", {}))
+    {
+        const int ch = part.upToFirstOccurrenceOf (":", false, false).getIntValue();
+        const int cc = part.fromFirstOccurrenceOf (":", false, false).upToFirstOccurrenceOf ("=", false, false).getIntValue();
+        const int idx = learnableIndex (part.fromFirstOccurrenceOf ("=", false, false));
+        if (ch < 1 || ch > 16 || cc < 0 || cc >= ccPerChannel || idx < 0) continue;     // unknown or damaged: skipped
+        const int slot = (ch - 1) * ccPerChannel + cc;
+        for (auto it = midiMap.begin(); it != midiMap.end();)                            // one CC per parameter
+            if (it->second == idx) { ccTarget[it->first] = -1; it = midiMap.erase (it); } else ++it;
+        midiMap[slot] = idx;
+        ccTarget[slot] = idx;
+    }
+    ++midiMapVersion;
+}
+
+void Sector9Processor::handleController (const juce::MidiMessage& msg)
+{
+    const int cc = msg.getControllerNumber();
+    if (cc >= ccPerChannel) return;
+    const int slot = (msg.getChannel() - 1) * ccPerChannel + cc;
+    if (const int l = learnIndex.exchange (-1); l >= 0) { ccTarget[slot] = l; learnedSlot = slot; }
+    const int i = ccTarget[slot].load();
+    if (i < 0) return;
+    if (auto* raw = learnRaw[(size_t) i]) raw->store (learnables[(size_t) i]->convertFrom0to1 (msg.getControllerValue() / 127.0f));
+    ccPending[(size_t) i] = msg.getControllerValue();
+}
+
+void Sector9Processor::flushMidiControl()
+{
+    if (const int s = learnedSlot.exchange (-1); s >= 0)
+    {
+        const int idx = ccTarget[s].load();
+        for (auto it = midiMap.begin(); it != midiMap.end();)          // the parameter's old CC lets go
+            if (it->second == idx && it->first != s) { ccTarget[it->first] = -1; it = midiMap.erase (it); } else ++it;
+        if (idx >= 0) midiMap[s] = idx;
+        ++midiMapVersion;
+    }
+    for (size_t i = 0; i < learnables.size(); ++i)
+        if (const int v = ccPending[i].exchange (-1); v >= 0)
+            learnables[i]->setValueNotifyingHost (v / 127.0f);
 }
 
 Sector9Processor::~Sector9Processor()
@@ -334,6 +428,11 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                         v.fading = true;
                 startNote (p, note, msg.getFloatVelocity(), 1.0, spec.voices);
             }
+        }
+        else if (msg.isController())
+        {
+            ++midiActivity;
+            handleController (msg);
         }
         else if (msg.isNoteOff())
         {
@@ -876,6 +975,7 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
                                                           ? missingLoop[(size_t) p] : sources[(size_t) p].loopEdit, nullptr);
     }
     state.setProperty ("program", programOrigin.isNotEmpty() ? programOrigin : missingProgram, nullptr);
+    state.setProperty ("midimap", midiMapText(), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -903,6 +1003,7 @@ void Sector9Processor::setStateInformation (const void* data, int size)
         const auto* p = img != nullptr ? img->findProgram (prog.fromFirstOccurrenceOf ("|", false, false)) : nullptr;
         if (p == nullptr || ! loadProgram (*img, *p, error)) missingProgram = prog;
     }
+    setMidiMap (state.getProperty ("midimap").toString());
     undoSteps.clear();
     applyParameterChangesNow();
 }

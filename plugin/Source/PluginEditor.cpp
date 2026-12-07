@@ -118,16 +118,30 @@ struct Waveform : juce::Component
 };
 
 // ---------------------------------------------------------------- knob with label and LCD value
-struct Knob : juce::Component
+struct Knob : juce::Component, private juce::Timer
 {
-    juce::Slider slider { juce::Slider::RotaryVerticalDrag, juce::Slider::NoTextBox };
-    juce::String name;
+    // Right-click: MIDI learn / forget. The slider leaves right-clicks to the knob instead of turning.
+    struct LearnSlider : juce::Slider
+    {
+        using juce::Slider::Slider;
+        std::function<void()> onMenu;
+        void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) { if (onMenu) onMenu(); return; } juce::Slider::mouseDown (e); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseDrag (e); }
+        void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseUp (e); }
+    };
+    LearnSlider slider { juce::Slider::RotaryVerticalDrag, juce::Slider::NoTextBox };
+    juce::String name, paramId, shownCC;
+    bool shownLearning = false, blink = true;
+    Sector9Processor* proc = nullptr;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
     std::function<juce::String (double)> format;
 
     Knob (juce::AudioProcessorValueTreeState& s, const juce::String& id, juce::String label, juce::Colour pointer, std::function<juce::String (double)> f)
         : name (std::move (label)), format (std::move (f))
     {
+        proc = dynamic_cast<Sector9Processor*> (&s.processor);
+        slider.onMenu = [this] { showMenu(); };
+        startTimerHz (8);
         slider.setColour (juce::Slider::thumbColourId, pointer);
         slider.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
         addAndMakeVisible (slider);
@@ -136,17 +150,54 @@ struct Knob : juce::Component
     }
     void bind (juce::AudioProcessorValueTreeState& s, const juce::String& id)     // per-pad knobs follow the selection
     {
+        paramId = id;
         att.reset();
         att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (s, id, slider);
         if (auto* p = s.getParameter (id)) slider.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
         repaint();
     }
+    void showMenu()
+    {
+        if (proc == nullptr) return;
+        juce::PopupMenu m;
+        const bool waiting = proc->learning() == paramId;
+        m.addItem (1, waiting ? "CANCEL MIDI LEARN" : "MIDI LEARN");
+        if (const auto cc = proc->ccFor (paramId); cc.isNotEmpty()) m.addItem (2, "FORGET " + cc);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                         [safe = juce::Component::SafePointer<Knob> (this), waiting] (int r)
+                         {
+                             if (safe == nullptr) return;
+                             if (r == 1) safe->proc->learn (waiting ? juce::String() : safe->paramId);
+                             if (r == 2) safe->proc->forget (safe->paramId);
+                         });
+    }
+    void timerCallback() override        // follow the MIDI map: the CC tag, and a blinking label while learning
+    {
+        if (proc == nullptr) return;
+        const bool learningThis = proc->learning() == paramId;
+        const auto cc = proc->ccFor (paramId);
+        blink = ! blink;
+        if (learningThis || learningThis != shownLearning || cc != shownCC) { shownLearning = learningThis; shownCC = cc; repaint(); }
+    }
     void resized() override { slider.setBounds (getLocalBounds().removeFromTop (62)); }
     void paint (juce::Graphics& g) override
     {
-        g.setColour (col::ink);
+        if (proc != nullptr) { shownLearning = proc->learning() == paramId; shownCC = proc->ccFor (paramId); }
         g.setFont (Fonts::label (10.0f).withExtraKerningFactor (0.08f));
-        g.drawText (name, 0, 64, getWidth(), 14, juce::Justification::centred);
+        if (shownLearning)                           // waiting for a controller: a blinking amber chip
+        {
+            const auto chip = juce::Rectangle<float> ((float) getWidth() / 2 - 40, 63, 80, 15);
+            g.setColour (blink ? col::amber : col::amber.withAlpha (0.45f));
+            g.fillRoundedRectangle (chip, 2.0f);
+            g.setColour (col::lcd);
+            g.drawText ("MIDI LEARN", chip, juce::Justification::centred);
+        }
+        else                                         // a learned knob names its controller: "OUTPUT - CC7"
+        {
+            g.setColour (col::ink);
+            const auto cc = shownCC.upToFirstOccurrenceOf (" CH", false, false).removeCharacters (" ");
+            g.drawText (cc.isEmpty() ? name : name + " - " + cc, 0, 64, getWidth(), 14, juce::Justification::centred);
+        }
         const auto v = format (slider.getValue());
         const int w = juce::jmin (getWidth(), 76);
         auto chip = juce::Rectangle<int> ((getWidth() - w) / 2, 80, w, 20);
@@ -1887,7 +1938,7 @@ struct Sector9Editor::Root : juce::Component
         auto st = statusBar();
         lcdText (g, "VOICES " + juce::String (sh.proc.activeVoices()) + "/" + juce::String (machines()[(size_t) m].voices)
                       + "     OUT 1" + (outs > 0 ? " + " + juce::String (outs) + " PAD OUTS" : juce::String (" (ENABLE PAD OUTS IN THE HOST)"))
-                      + "     DAC " + juce::String (machines()[(size_t) m].name).toUpperCase() + "     " + message.toUpperCase(),
+                      + "     DAC " + juce::String (machines()[(size_t) m].name).toUpperCase() + "     " + statusMessage().toUpperCase(),
                  st, col::titleBar, 17.0f);
         lcdText (g, "(C) 1999-2027 - SECTOR-9 0.2", st, col::titleBar, 17.0f, juce::Justification::centredRight);
     }
@@ -1902,6 +1953,13 @@ struct Sector9Editor::Root : juce::Component
         { tab->setBounds (tabs.removeFromLeft (w)); tabs.removeFromLeft (4); }
         auto body = inner().withTrimmedTop (46).withTrimmedBottom (28);
         for (auto [tab, pageComp] : pages()) pageComp->setBounds (body);
+    }
+    juce::String statusMessage() const
+    {
+        if (const auto id = sh.proc.learning(); id.isNotEmpty())
+            if (auto* prm = sh.proc.params.getParameter (id))
+                return "MIDI LEARN: MOVE A CONTROL FOR " + prm->getName (40) + " (ESC CANCELS)";
+        return message;
     }
     void tick()
     {
@@ -1922,6 +1980,7 @@ struct Sector9Editor::Root : juce::Component
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { PadWave::undo (sh); return true; }
+        if (k == juce::KeyPress::escapeKey && sh.proc.learning().isNotEmpty()) { sh.proc.learn ({}); return true; }
         return false;
     }
 };

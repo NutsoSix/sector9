@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -145,6 +146,18 @@ public:
 
     juce::AudioProcessorValueTreeState params;
 
+    // MIDI learn: a controller (CC 0-119, on its own channel) moves one parameter. The audio thread
+    // sets the value the engine reads at once; the message thread then tells the host and the screen.
+    // One CC per parameter and one parameter per CC; the map is saved with the session.
+    void learn (const juce::String& paramId);                 // the next CC moved maps to it; empty cancels
+    juce::String learning() const;                            // the parameter waiting for a CC, or empty
+    void forget (const juce::String& paramId);
+    juce::String ccFor (const juce::String& paramId) const;   // "CC 74 CH 1", or empty
+    juce::String midiMapText() const;                         // "1:74=pad3tune;..." (saved in the state)
+    void setMidiMap (const juce::String& text);
+    std::atomic<int> midiMapVersion { 0 };                    // bumps when the map changes
+    void flushMidiControl();                                  // message thread (the processor's timer)
+
 private:
     static BusesProperties makeBuses();   // BusesProperties is protected in AudioProcessor
 
@@ -174,7 +187,8 @@ private:
 
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
     void handleAsyncUpdate() override { rerenderAll(); }
-    void timerCallback() override { collectGarbage(); }
+    int gcTicks = 0;
+    void timerCallback() override { flushMidiControl(); if (++gcTicks % 8 == 0) collectGarbage(); }
     void rerenderAll();
     void rerender (int pad);
     void updateFilter (int machine);
@@ -214,6 +228,18 @@ private:
         std::atomic<float>* cutoff; std::atomic<float>* reso; std::atomic<float>* velCut; std::atomic<float>* velLevel;
     };
     std::array<PadParams, numPads> padParams {};
+
+    // MIDI learn tables. ccTarget and ccPending are read and written by both threads, lock-free.
+    static constexpr int ccPerChannel = 120, ccSlots = 16 * ccPerChannel;   // CC 120-127 are channel-mode messages
+    std::vector<juce::RangedAudioParameter*> learnables;      // every parameter, in a fixed order
+    std::vector<std::atomic<float>*> learnRaw;                // what the engine reads; null where a change
+                                                              // must go through the listener (machine, drive)
+    std::unique_ptr<std::atomic<int>[]> ccTarget { new std::atomic<int>[ccSlots] };   // learnable index, or -1
+    std::unique_ptr<std::atomic<int>[]> ccPending;            // per learnable: latest CC value for the host, or -1
+    std::atomic<int> learnIndex { -1 }, learnedSlot { -1 };
+    std::map<int, int> midiMap;                               // message thread: slot -> learnable index
+    int learnableIndex (const juce::String& paramId) const;
+    void handleController (const juce::MidiMessage&);        // audio thread
 
     std::array<Voice, maxVoices> voices;
     juce::uint64 voiceAge = 0;
