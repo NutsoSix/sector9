@@ -42,6 +42,9 @@ public:
     void showPage (int page);                    // 0 = ENGINE, 1 = LIBRARY
     Shared& state() { return shared; }           // for tests and screenshots
     juce::Rectangle<int> layersZoneBox (int zone);   // for tests: where LAYERS draws a zone, in editor coordinates
+    juce::PopupMenu layersAddMenu();                 // for tests: the + ZONE menu as it would open now
+    void layersAddChosen (int itemId);               // for tests: what picking one of its items does
+    int layersSelected() const;
 
 private:
     void timerCallback() override;

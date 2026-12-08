@@ -130,7 +130,8 @@ void testInterface (int argc, char** argv)
     // 39. The interface, driven. LAYERS: dragging a zone's middle moves it by whole keys, dragging its right
     //     edge widens it, each drag is one undo step; DELETE, UNDO, the + step button and REVERT do what they
     //     say. MOD: a step button, FREE RUNNING, ON BAR, a source menu and a macro knob reach the engine.
-    //     Not driven: the + ZONE menu (a popup menu needs a real window); its two actions are tested in 27b.
+    //     + ZONE: the menu the button opens is read and each kind of item picked (only drawing it on screen,
+    //     which needs a real window, is skipped).
     if (argc > 1)
     {
         const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
@@ -167,6 +168,47 @@ void testInterface (int argc, char** argv)
             const bool plus = press (e, buttonNamed (e, "+")) && p.zoneList()[0].loKey == lo + 1;    // the first +: LO KEY
             const bool rev = press (e, buttonNamed (e, "REVERT TO DISK")) && ! p.programEdited();
             check (del && und && plus && rev, "LAYERS buttons by click: DELETE, UNDO, LO KEY +, REVERT TO DISK (each the topmost control at its centre)");
+
+            {
+                // + ZONE, through its menu: the items it offers, then each kind picked. The menu is the one the
+                // button opens (built by the same function); only showing it on screen is skipped.
+                drag (e, e->layersZoneBox (0).getCentre(), e->layersZoneBox (0).getCentre());          // select zone 1
+                const auto menu = e->layersAddMenu();
+                juce::StringArray top, samples;
+                int copyId = 0;
+                std::vector<int> sampleIds;
+                for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+                {
+                    const auto& item = it.getItem();
+                    top.add (item.text);
+                    if (item.itemID == 1) copyId = 1;
+                    if (item.subMenu != nullptr)
+                        for (juce::PopupMenu::MenuItemIterator s (*item.subMenu); s.next();)
+                        { samples.add (s.getItem().text); sampleIds.push_back (s.getItem().itemID); }
+                }
+                juce::StringArray distinct;
+                for (int d = 0; d < p.diskZoneCount(); ++d) distinct.addIfNotAlreadyThere (p.diskZoneSource (d).name);
+                const size_t zonesBefore = p.zoneList().size();
+                const auto z1 = p.zoneList()[0];
+                e->layersAddChosen (copyId);
+                const auto copy = p.zoneList().back();
+                const bool copied = copyId == 1 && p.zoneList().size() == zonesBefore + 1 && copy.loKey == z1.loKey && copy.hiKey == z1.hiKey
+                                    && copy.loVel == z1.loVel && e->layersSelected() == (int) zonesBefore;
+                bool each = ! sampleIds.empty();
+                for (int id : sampleIds)
+                {
+                    const size_t before = p.zoneList().size();
+                    e->layersAddChosen (id);
+                    each = each && p.zoneList().size() == before + 1 && p.zoneSource ((int) before).name == p.diskZoneSource (id - 100).name;
+                }
+                const size_t after = p.zoneList().size();
+                e->layersAddChosen (0);                                                              // dismissed
+                check (top.size() == 2 && top[0].startsWith ("Copy of zone 1") && top[1] == "Zone for sample" && samples == distinct
+                           && copied && each && p.zoneList().size() == after,
+                       "+ ZONE menu: \"" + top[0] + "\" adds a copy of zone 1 and selects it; \"Zone for sample\" offers each of the program's "
+                       + juce::String (samples.size()) + " samples once and adds a zone for the one picked; dismissing adds nothing");
+                while (p.undoName() == "add zone") p.undo();
+            }
 
             e->showPage (10);
             auto& m = p.padMod (e->state().pad);

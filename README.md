@@ -291,8 +291,8 @@ Engine robustness, in the engine tests:
   drag on its right edge widens it, each as one undo step; DELETE, UNDO, LO KEY + and REVERT TO DISK are
   clicked. On MOD a step button, FREE RUNNING, ON BAR, a slot's source menu and the MACRO 1 knob are used,
   and the engine's state is checked after each. A control only counts if it is the topmost component at its
-  centre, where a real click would land. Not driven: the + ZONE popup menu (it needs a real window); its two
-  actions are tested directly.
+  centre, where a real click would land. The + ZONE menu is read as the button builds it and each kind of
+  item is picked (only showing it on screen, which needs a real window, is skipped).
 - Session versions: sessions are saved with `version="6"`; sessions with no number are version 1.
   Version 2 added the number; version 3 the four macro parameters and the FREE RUNNING / ON BAR fields in
   the MOD text (a version 2 MOD text reads as per hit); version 4 pad names (a pad from an older session

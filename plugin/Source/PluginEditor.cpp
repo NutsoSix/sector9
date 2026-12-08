@@ -1946,7 +1946,15 @@ struct LayersPage : juce::Component, private juce::Timer
     void addMenu()
     {
         if (count() == 0) return;
+        addMenuItems().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addB), [this, alive = sh.alive] (int r)
+        {
+            if (*alive) addChosen (r);
+        });
+    }
+    juce::PopupMenu addMenuItems() const            // + ZONE: a copy of the selected zone, or a zone for any of the program's samples
+    {
         juce::PopupMenu m;
+        if (count() == 0) return m;
         m.addItem (1, "Copy of zone " + juce::String (sel + 1) + " (" + sh.proc.zoneSource (sel).name + ")");
         juce::PopupMenu samples;
         juce::StringArray seen;
@@ -1958,15 +1966,16 @@ struct LayersPage : juce::Component, private juce::Timer
             samples.addItem (100 + d, name);
         }
         m.addSubMenu ("Zone for sample", samples);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addB), [this, alive = sh.alive] (int r)
-        {
-            if (! *alive || r == 0) return;
-            const int z = r == 1 ? sh.proc.addZone (sel) : sh.proc.addZoneForSample (r - 100);
-            if (z < 0) return;
-            sel = z;
-            sh.say ("zone " + juce::String (z + 1) + " added - drag it into place");
-            update();
-        });
+        return m;
+    }
+    void addChosen (int r)                          // the + ZONE menu's result: 0 dismissed, 1 copy, 100 + disk zone
+    {
+        if (r == 0) return;
+        const int z = r == 1 ? sh.proc.addZone (sel) : sh.proc.addZoneForSample (r - 100);
+        if (z < 0) return;
+        sel = z;
+        sh.say ("zone " + juce::String (z + 1) + " added - drag it into place");
+        update();
     }
     void update()
     {
@@ -3200,6 +3209,10 @@ void Sector9Editor::filesDropped (const juce::StringArray& files, int, int)
 }
 
 void Sector9Editor::showPage (int page) { root->show (page); }
+
+juce::PopupMenu Sector9Editor::layersAddMenu() { return root->layers.addMenuItems(); }
+void Sector9Editor::layersAddChosen (int itemId) { root->layers.addChosen (itemId); }
+int Sector9Editor::layersSelected() const { return root->layers.sel; }
 
 juce::Rectangle<int> Sector9Editor::layersZoneBox (int zone)
 {
