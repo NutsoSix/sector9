@@ -226,6 +226,7 @@ inline void buildSession (Sector9Processor& a, const juce::File& fixtures)
         { auto y = a.zoneList()[(size_t) k]; y.rrGroup = 1; a.editZone (k, y); }
         auto f = a.zoneList()[1];                                      // fades in with velocity, half at 40 (version 10)
         f.velFade = 1; f.fadeMid = 40;
+        f.playMode = 3; f.keyTrack = 0.5; f.panMode = 4;               // no loop, half key follow, alternating pan (version 11)
         a.editZone (1, f);
     }
     a.setMidiMap ("1:7=output/soft;1:20=machine/rel64;1:21=release");

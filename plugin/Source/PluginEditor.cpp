@@ -1891,7 +1891,9 @@ struct LayersPage : juce::Component, private juce::Timer
     struct Row { const char* name; int field; double step; };
     static constexpr Row rows[] = { { "LO KEY", 0, 1 }, { "HI KEY", 1, 1 }, { "LO VEL", 2, 1 }, { "HI VEL", 3, 1 },
                                     { "ROOT", 4, 1 }, { "TUNE", 5, 1 }, { "FINE", 5, 0.01 }, { "PAN", 6, 0.1 }, { "LEVEL", 7, 1 },
-                                    { "CHANNEL", 8, 1 }, { "RR GROUP", 9, 1 }, { "VEL FADE", 10, 1 }, { "FADE MID", 11, 4 } };
+                                    { "CHANNEL", 8, 1 }, { "RR GROUP", 9, 1 }, { "VEL FADE", 10, 1 }, { "FADE MID", 11, 4 },
+                                    { "PLAY MODE", 12, 1 }, { "KEY FOLLOW", 13, 0.125 }, { "PAN MODE", 14, 1 } };
+    static constexpr int rowH = 28;
 
     explicit LayersPage (Shared& s) : sh (s)
     {
@@ -2079,7 +2081,7 @@ struct LayersPage : juce::Component, private juce::Timer
         prevB.setBounds (nav.removeFromLeft (28)); nextB.setBounds (nav.removeFromRight (28));
         for (int r = 0; r < (int) std::size (rows); ++r)
         {
-            auto row = c.removeFromTop (30).reduced (0, 3);
+            auto row = c.removeFromTop (rowH).reduced (0, 3);
             steps[2 * r + 1]->setBounds (row.removeFromRight (30));
             row.removeFromRight (4);
             steps[2 * r]->setBounds (row.removeFromRight (30));
@@ -2115,6 +2117,19 @@ struct LayersPage : juce::Component, private juce::Timer
             case 9: return z.channel == 0 ? juce::String ("ANY") : juce::String (z.channel);
             case 11: return z.velFade == 0 ? juce::String ("OFF") : z.velFade == 1 ? juce::String ("RISES WITH VEL") : juce::String ("FALLS WITH VEL");
             case 12: return z.velFade == 0 ? "(VEL " + juce::String (z.fadeMid) + ")" : "HALF AT VEL " + juce::String (z.fadeMid);
+            case 13:
+            {
+                static const char* modes[] = { "AS THE SAMPLE", "LOOP IN RELEASE", "LOOP UNTIL RELEASE", "NO LOOP", "PLAY TO THE END" };
+                return modes[juce::jlimit (0, 4, z.playMode)];
+            }
+            case 14:
+                if (z.fixedPitch || std::abs (z.keyTrack) < 1e-9) return "FIXED PITCH";
+                return juce::String (juce::roundToInt (z.keyTrack * 100.0)) + " %" + (std::abs (z.keyTrack - 1.0) < 1e-9 ? " (NORMAL)" : "");
+            case 15:
+            {
+                static const char* modes[] = { "AS PAN ABOVE", "RANDOM PER HIT", "BY KEY, LOW LEFT", "BY KEY, LOW RIGHT", "ALTERNATE L / R" };
+                return modes[juce::jlimit (0, 4, z.panMode)];
+            }
             default:
             {
                 if (z.rrGroup == 0) return "OFF";
@@ -2142,6 +2157,12 @@ struct LayersPage : juce::Component, private juce::Timer
             case 9: z.rrGroup = juce::jlimit (0, 16, z.rrGroup + d); break;
             case 10: z.velFade = (z.velFade + d + 3) % 3; break;                            // off, rises, falls
             case 11: z.fadeMid = juce::jlimit (1, 126, z.fadeMid + (int) s); break;
+            case 12: z.playMode = (z.playMode + d + 5) % 5; break;
+            case 13:                                                                       // fixed pitch is key follow 0
+                z.keyTrack = juce::jlimit (-2.0, 2.0, std::round (((z.fixedPitch ? 0.0 : z.keyTrack) + s) * 8.0) / 8.0);
+                z.fixedPitch = false;
+                break;
+            case 14: z.panMode = (z.panMode + d + 5) % 5; break;
             default: z.level = juce::Decibels::decibelsToGain (std::round (juce::Decibels::gainToDecibels (z.level, -60.0f)) + (float) s, -60.0f); break;
         }
         sh.proc.editZone (sel, z);
@@ -2242,7 +2263,7 @@ struct LayersPage : juce::Component, private juce::Timer
                  col::dim, 16.0f);
         for (int r = 0; r < (int) std::size (rows); ++r)
         {
-            auto row = c.removeFromTop (30).reduced (0, 3);
+            auto row = c.removeFromTop (rowH).reduced (0, 3);
             g.setColour (col::ink);
             g.setFont (Fonts::label (10.0f));
             g.drawText (rows[r].name, row.removeFromLeft (58), juce::Justification::centredLeft);

@@ -118,7 +118,7 @@ void testSession (int argc, char** argv)
             const bool read = file.existsAsFile() && load (earlier, withFixtures (file.loadFileAsString()));
             // What a version didn't save is compared without: pad names before 4, mounted disks before 7, zones
             // from outside the program (the "x" rows and their samples) before 8, round-robin groups before 9,
-            // velocity fades before 10.
+            // velocity fades before 10, play mode, key follow, pan mode and fixed pitch before 11.
             auto older = [version] (const juce::ValueTree& from) { auto v = from.createCopy();      // a ValueTree copy shares its data: copy deep
                 if (version < 4) for (int k = 0; k < Sector9Processor::numPads; ++k) v.removeProperty ("name" + juce::String (k), nullptr);
                 if (version < 7) v.removeProperty ("mounts", nullptr);
@@ -128,6 +128,17 @@ void testSession (int argc, char** argv)
                     juce::StringArray rows;
                     for (auto& r : juce::StringArray::fromTokens (v.getProperty ("programzones").toString(), ";", {}))
                         if (! r.startsWith ("x")) rows.add (r);
+                    v.setProperty ("programzones", rows.joinIntoString (";"), nullptr);
+                }
+                if (version < 11)                                   // play mode, key follow, pan mode, fixed pitch: fields 13-16
+                {
+                    juce::StringArray rows;
+                    for (auto r : juce::StringArray::fromTokens (v.getProperty ("programzones").toString(), ";", {}))
+                    {
+                        auto f = juce::StringArray::fromTokens (r, ",", {});
+                        while (f.size() > 12) f.remove (f.size() - 1);
+                        rows.add (f.joinIntoString (","));
+                    }
                     v.setProperty ("programzones", rows.joinIntoString (";"), nullptr);
                 }
                 if (version < 10)                                   // velocity fades: the eleventh and twelfth fields

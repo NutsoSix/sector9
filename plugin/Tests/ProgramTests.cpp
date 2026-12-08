@@ -741,4 +741,122 @@ void testProgram (int argc, char** argv)
                    "once no undo step names it, it is freed: " + juce::String (p.zoneSamplesLoaded()) + " zone samples");
         }
     }
+
+    // 50. Play mode, key follow and pan mode set on LAYERS, on a copy of STR LONG (a looped sample, 1002.7 Hz at
+    //     key 100 with tune -40). Held: as the sample it loops on, NO LOOP stops at the sample's end. Released (a
+    //     4 s release): as the sample it loops through the release, LOOP UNTIL RELEASE runs off its end. Released
+    //     with a 10 ms release: PLAY TO THE END rings on, as the sample is cut. Key follow 50 %: four keys up is
+    //     two semitones; 0 (and fixed pitch) is the same pitch on every key. ALTERNATE L / R: left, right, left.
+    //     Saved with the session (fields 13-16); the + / - buttons set them.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* akai = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = akai != nullptr ? akai->findProgram ("P:A/LIVE/KIT") : nullptr;
+        int str = -1;
+        if (kit != nullptr && p.loadProgram (*akai, *kit, error))
+            for (int i = 0; i < (int) p.zoneList().size(); ++i) if (p.zoneSource (i).name == "STR LONG") str = i;
+        if (str < 0) check (false, "zone settings test: setup failed " + error);
+        else
+        {
+            const int a = p.addZone (str);
+            auto set = [&] (std::function<void (disk::Zone&)> f)
+            {
+                auto z = p.zoneList()[(size_t) a];
+                z.loKey = 96; z.hiKey = 104; z.tune = -40.0; z.playMode = 0; z.keyTrack = 1.0; z.fixedPitch = false; z.panMode = 0;
+                f (z);
+                p.editZone (a, z);
+            };
+            auto play = [&] (int note, int offAt, int total)
+            {
+                std::vector<std::pair<int, juce::MidiMessage>> ev { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, on (note) } };
+                if (offAt >= 0) ev.push_back ({ offAt, off (note) });
+                return render (p, 48000.0, total, ev);
+            };
+            auto level = [&] (const Run& r, int from, int to) { return peak (r, 0, 0, from, to) + peak (r, 0, 1, from, to); };
+            const int len = (int) std::ceil (p.zoneSource (a).audio.getNumSamples() * 48000.0 / p.zoneSource (a).rate);
+
+            set ([] (disk::Zone&) {});
+            const float heldLoop = level (play (100, -1, len * 3), len * 2, len * 3);
+            set ([] (disk::Zone& z) { z.playMode = 3; });
+            const float heldNoLoop = level (play (100, -1, len * 3), len * 2, len * 3);
+            setParam (p, "release", 4.0f);
+            set ([] (disk::Zone&) {});
+            const float relLoop = level (play (100, 500, len * 3), len * 2, len * 3);
+            set ([] (disk::Zone& z) { z.playMode = 2; });
+            const float relRunOff = level (play (100, 500, len * 3), len * 2, len * 3);
+            setParam (p, "release", 0.01f);
+            set ([] (disk::Zone&) {});
+            const float cut = level (play (100, 500, len), 2000, 3000);
+            set ([] (disk::Zone& z) { z.playMode = 4; z.keyTrack = 1.0; });
+            const float toEnd = level (play (100, 500, len), 2000, 3000);
+            setParam (p, "release", 0.15f);
+            check (heldLoop > 0.01f && heldNoLoop < 1e-4f && relLoop > 0.01f && relRunOff < 1e-4f && cut < 1e-3f && toEnd > 0.01f,
+                   "play modes from LAYERS: held, as the sample " + juce::String (heldLoop, 3) + " / no loop " + juce::String (heldNoLoop, 5)
+                       + "; long release, as the sample " + juce::String (relLoop, 3) + " / loop until release " + juce::String (relRunOff, 5)
+                       + "; short release, as the sample " + juce::String (cut, 5) + " / play to the end " + juce::String (toEnd, 3));
+
+            auto hz = [&] (int note) { return frequency (play (note, -1, 12000), 300, 11000, 48000.0); };
+            set ([] (disk::Zone& z) { z.keyTrack = 0.5; });
+            const double half = hz (104) / hz (100);
+            set ([] (disk::Zone& z) { z.keyTrack = 0.0; });
+            const double none = hz (104) / hz (100);
+            set ([] (disk::Zone& z) { z.fixedPitch = true; });
+            const double fixed = hz (104) / hz (100);
+            set ([] (disk::Zone&) {});
+            const double full = hz (104) / hz (100);
+            check (std::abs (half / std::pow (2.0, 2.0 / 12) - 1.0) < 0.004 && std::abs (none - 1.0) < 0.004 && std::abs (fixed - 1.0) < 0.004
+                       && std::abs (full / std::pow (2.0, 4.0 / 12) - 1.0) < 0.004,
+                   "key follow from LAYERS, four keys up: 50 % " + juce::String (half, 4) + " (2 semitones), 0 " + juce::String (none, 4)
+                       + ", fixed pitch " + juce::String (fixed, 4) + ", 100 % " + juce::String (full, 4) + " (4 semitones)");
+
+            set ([] (disk::Zone& z) { z.panMode = 4; });
+            juce::String sides;
+            for (int h = 0; h < 3; ++h)
+            {
+                const auto r = play (100, -1, 4800);
+                const float l = peak (r, 0, 0, 500, 4800), rr = peak (r, 0, 1, 500, 4800);
+                sides << (l > 4.0f * rr ? "L" : rr > 4.0f * l ? "R" : "C");
+            }
+            check (sides == "LRL", "pan mode ALTERNATE L / R from LAYERS: three hits " + sides);
+
+            set ([] (disk::Zone& z) { z.playMode = 3; z.keyTrack = 0.5; z.panMode = 1; z.fixedPitch = true; });
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const auto& qz = q.zoneList()[(size_t) a];
+            check (qz.playMode == 3 && std::abs (qz.keyTrack - 0.5) < 1e-9 && qz.panMode == 1 && qz.fixedPitch
+                       && p.zoneEditsText().contains (",3,0.5000,1,1"),
+                   "play mode, key follow, pan mode and fixed pitch are saved with the session");
+
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+            bool clicked = false;
+            if (e != nullptr)
+            {
+                e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+                e->setVisible (true);
+                e->showPage (6);
+                e->layersAddChosen (1);                                     // a copy of zone 1, selected
+                const int sel = e->layersSelected();
+                auto z = p.zoneList()[(size_t) sel];
+                z.playMode = 0; z.keyTrack = 1.0; z.fixedPitch = false; z.panMode = 0;
+                p.editZone (sel, z);
+                clicked = press (e, buttonNamed (e, "+", 13)) && p.zoneList()[(size_t) sel].playMode == 1
+                          && press (e, buttonNamed (e, "-", 14)) && std::abs (p.zoneList()[(size_t) sel].keyTrack - 0.875) < 1e-9
+                          && press (e, buttonNamed (e, "+", 15)) && p.zoneList()[(size_t) sel].panMode == 1;
+                z = p.zoneList()[(size_t) sel];
+                z.fixedPitch = true;
+                p.editZone (sel, z);
+                clicked = clicked && press (e, buttonNamed (e, "+", 14)) && ! p.zoneList()[(size_t) sel].fixedPitch
+                          && std::abs (p.zoneList()[(size_t) sel].keyTrack - 0.125) < 1e-9;
+            }
+            check (clicked, "LAYERS: PLAY MODE +, KEY FOLLOW - (100 % to 87.5 %), PAN MODE +; KEY FOLLOW + on a fixed-pitch zone starts from 0");
+        }
+    }
 }

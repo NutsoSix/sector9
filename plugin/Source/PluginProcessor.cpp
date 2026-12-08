@@ -1319,7 +1319,8 @@ static bool sameZone (const disk::Zone& a, const disk::Zone& b)
 {
     return a.loKey == b.loKey && a.hiKey == b.hiKey && a.loVel == b.loVel && a.hiVel == b.hiVel && a.root == b.root
         && std::abs (a.tune - b.tune) < 1e-9 && a.pan == b.pan && a.level == b.level && a.channel == b.channel
-        && a.rrGroup == b.rrGroup && a.velFade == b.velFade && a.fadeMid == b.fadeMid;
+        && a.rrGroup == b.rrGroup && a.velFade == b.velFade && a.fadeMid == b.fadeMid
+        && a.playMode == b.playMode && std::abs (a.keyTrack - b.keyTrack) < 1e-9 && a.panMode == b.panMode && a.fixedPitch == b.fixedPitch;
 }
 
 static disk::Zone clampZone (disk::Zone z)
@@ -1331,6 +1332,8 @@ static disk::Zone clampZone (disk::Zone z)
     z.channel = juce::jlimit (0, 16, z.channel);
     z.rrGroup = juce::jlimit (0, 16, z.rrGroup);
     z.velFade = juce::jlimit (0, 2, z.velFade);  z.fadeMid = juce::jlimit (1, 126, z.fadeMid);
+    z.playMode = juce::jlimit (0, 4, z.playMode); z.keyTrack = juce::jlimit (-4.0, 4.0, z.keyTrack);
+    z.panMode = juce::jlimit (0, 4, z.panMode);
     return z;
 }
 
@@ -1542,7 +1545,9 @@ juce::String Sector9Processor::zoneEditsText() const
         rows.add (from + "|" + juce::String (z.loKey) + "," + juce::String (z.hiKey) + "," + juce::String (z.loVel) + ","
                   + juce::String (z.hiVel) + "," + juce::String (z.root) + "," + juce::String (z.tune, 4) + "," + juce::String (z.pan, 4) + ","
                   + juce::String (z.level, 5) + "," + juce::String (z.channel) + "," + juce::String (z.rrGroup)
-                  + "," + juce::String (z.velFade) + "," + juce::String (z.fadeMid));
+                  + "," + juce::String (z.velFade) + "," + juce::String (z.fadeMid)
+                  + "," + juce::String (z.playMode) + "," + juce::String (z.keyTrack, 4) + "," + juce::String (z.panMode)
+                  + "," + juce::String (z.fixedPitch ? 1 : 0));
     }
     return rows.joinIntoString (";");
 }
@@ -1578,8 +1583,9 @@ bool Sector9Processor::applyZoneEdits (const juce::String& text, const juce::Str
         if (x >= outside.size()) return false;                           // names an outside sample the session doesn't list
         if (x < 0 && (d < 0 || d >= (int) diskZones.size())) return false;   // made for another version of the program
         const auto f = juce::StringArray::fromTokens (body, ",", {});
-        if (f.size() < 8 || f.size() > 12 || f.size() == 11) return false;   // 8: before version 5, no channel; 9: before 9, no round
-                                                                             // robin; 10: before 10, the disk's velocity fade
+        if (f.size() != 8 && f.size() != 9 && f.size() != 10 && f.size() != 12 && f.size() != 16)
+            return false;        // 8: before version 5, no channel; 9: before 9, no round robin; 10: before 10, the disk's
+                                 // velocity fade; 12: before 11, the disk's play mode, key follow, pan mode, fixed pitch
         disk::Zone z;
         if (x < 0) z = diskZones[(size_t) d];
         else z.sampleId = outside[x].fromFirstOccurrenceOf ("|", false, false);
@@ -1588,6 +1594,11 @@ bool Sector9Processor::applyZoneEdits (const juce::String& text, const juce::Str
         if (f.size() >= 9) z.channel = f[8].getIntValue();
         if (f.size() >= 10) z.rrGroup = f[9].getIntValue();
         if (f.size() >= 12) { z.velFade = f[10].getIntValue(); z.fadeMid = f[11].getIntValue(); }
+        if (f.size() >= 16)
+        {
+            z.playMode = f[12].getIntValue(); z.keyTrack = f[13].getDoubleValue();
+            z.panMode = f[14].getIntValue(); z.fixedPitch = f[15].getIntValue() != 0;
+        }
         zones.push_back (clampZone (z));
         from.push_back (d);
         line.push_back (x);

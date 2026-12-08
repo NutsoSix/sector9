@@ -253,7 +253,11 @@ in ABOUT) means the plugin's files differed from that commit. Quote the footer w
   it is. Grouped zones are marked RRn on the grid. VEL FADE (off, rises, falls with velocity) and FADE MID
   (the velocity where it is at half, 1-126, in steps of 4) set a zone's velocity crossfade, the same fade the
   engine plays for Roland X-Fade and Akai S900 crossfades (two straight lines through 50 % at the midpoint):
-  a soft and a hard snare can blend instead of switching. Zone slots: a program and its outside samples share
+  a soft and a hard snare can blend instead of switching. PLAY MODE (as the sample, loop in release, loop until
+  release, no loop, play to the end), KEY FOLLOW (pitch change per key in 12.5 % steps, -200 to 200 %; 0 is fixed
+  pitch, as the Akai S900's transpose-off) and PAN MODE (as the PAN row, random per hit, by key low left or
+  low right, alternate left / right) complete the zone: every setting the engine plays for a zone can now be
+  edited and is saved. Zone slots: a program and its outside samples share
   128; a session naming more outside samples than fit loads none of them, and + ZONE IN LAYERS says when
   every slot is in use. An outside sample is freed once no zone and no undo step uses it (after the next
   zone change), so adding and undoing never fills the slots; loading another program frees them all.
@@ -320,7 +324,7 @@ Engine robustness, in the engine tests:
   and the engine's state is checked after each. A control only counts if it is the topmost component at its
   centre, where a real click would land. The + ZONE menu is read as the button builds it and each kind of
   item is picked (only showing it on screen, which needs a real window, is skipped).
-- Session versions: sessions are saved with `version="10"`; sessions with no number are version 1.
+- Session versions: sessions are saved with `version="11"`; sessions with no number are version 1.
   Version 2 added the number; version 3 the four macro parameters and the FREE RUNNING / ON BAR fields in
   the MOD text (a version 2 MOD text reads as per hit); version 4 pad names (a pad from an older session
   keeps the name it gets on loading: a slice is named by its range); version 5 a zone's MIDI channel, as a
@@ -333,12 +337,13 @@ Engine robustness, in the engine tests:
   ("programsamples" lists each one's disk and sample, one per line; their rows in "programzones" start
   `x<n>|`). Version 9: a zone's round-robin group, as a tenth field of the zone text (older zones: none).
   Version 10: a zone's velocity fade and midpoint as the eleventh and twelfth fields (older zones: as their
-  disk has them).
+  disk has them). Version 11: play mode, key follow, pan mode and fixed pitch as fields 13-16 (older zones: as
+  their disk has them).
   `plugin/Tests/sessions/session_vN.xml` were saved by each earlier version (v1: commit 4335193; v2:
-  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; v6: 4836845; v7: d497bb6; v8: 41b566b; v9: b36ae59; fixture paths written
+  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; v6: 4836845; v7: d497bb6; v8: 41b566b; v9: b36ae59; v10: 9ea5a32; fixture paths written
   as `$FIXTURES`) and each must load to exactly the state the same steps build now (names aside before v4,
   mounts before v7, outside zones before v8, round-robin groups before v9,
-  velocity fades before v10).
+  velocity fades before v10, play mode / key follow / pan mode / fixed pitch before v11).
   A pad's name also survives its disk going missing: it is saved again while missing and comes back with
   RELINK. Parameters newer than a session are
   written in at their defaults, so an old session saved again matches a new one. A session from a newer

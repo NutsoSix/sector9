@@ -72,8 +72,9 @@ public:
     // rows in "programzones" start "x<n>|" (n: the line). A session from a newer version loads what this one knows and
     // ignores the rest; loadedSessionVersion() says which it was. 9 = a zone's round-robin group, as a tenth field
     // of the zone text (older zones: none), 10 = a zone's velocity fade and its midpoint as the eleventh and twelfth
-    // fields (older zones: as their disk has them).
-    static constexpr int sessionVersion = 10;
+    // fields (older zones: as their disk has them), 11 = a zone's play mode, key follow, pan mode and fixed pitch
+    // as fields 13-16 (older zones: as their disk has them).
+    static constexpr int sessionVersion = 11;
     int loadedSessionVersion() const { return loadedVersion; }
 
     // Message thread only.
