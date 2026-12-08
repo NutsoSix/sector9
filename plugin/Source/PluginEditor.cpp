@@ -3152,6 +3152,10 @@ const disk::Image* Sector9Editor::Shared::imageFor (const juce::String& path) co
 Sector9Editor::Sector9Editor (Sector9Processor& p) : AudioProcessorEditor (p), proc (p)
 {
     setLookAndFeel (&theme);
+    // Text that doesn't fit wraps onto its lines or ends in "...", never squeezed: JUCE's default compresses a
+    // line down to 70 % of its width, which reads as squashed letters (seen in a host). This static lives in
+    // the plugin's own copy of JUCE, so other plugins in the host are not affected.
+    juce::Font::setDefaultMinimumHorizontalScaleFactor (1.0f);
     root = std::make_unique<Root> (shared);
     shared.changed = [this] { root->refresh(); };
     shared.say = [this] (const juce::String& m) { root->message = m; root->repaint(); };
