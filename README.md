@@ -47,6 +47,10 @@ Verification status:
 - Roland 12-bit: layout from rs12.h (Murakami, 1992) and s550util. Real disks: 7 factory sound disks
   (5 S-50, 2 S-550, from an archived Roland samplers group): all 92 tones use segment-relative points,
   decode identically in Python and C++, and look like audio (median neighbour correlation 0.98).
+  34 more from the same group's archive (Roland L-5xx / SS / SC libraries, S-50 and S-330 disks): all
+  their tones decode identically in Python and C++; 584 tones, median correlation 0.96 (the low ones are
+  cymbals, shakers and noise; "S50 WIND TREES" is mark-tree chimes, median -0.03: most of their energy is near 9 kHz, which
+  at 30 kHz sampling makes neighbouring samples move in opposite directions).
   720 KB floppies only; no de-emphasis.
 - HFE floppy captures (Gotek / HxC): MFM decoder in tools/hfe_to_img.py and the plugin; every sector's
   CRC must check. Real captures: the Akai and ASR-10 disks above, no unreadable sectors.
@@ -66,8 +70,15 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   not say). Programs: key range, velocity switch (soft / loud sample), tune (1/16 semitone), loudness
   (0.375 dB steps), one-shot trigger, transpose off (every key at the root pitch), velocity crossfade
   (played as straight lines through its 50 % point: the curve is not documented). Not read: filter,
-  envelopes, positional crossfade. No real S900 disk was found to test against: synthetic images only,
-  with the encoders written separately from the decoders; S900 hard disks are not read.
+  envelopes, positional crossfade. S900 hard disks are not read.
+  Real disks: 181 from the "Akai S-series floppy museum" (archive.org): Akai's SL500, SL5000 and ASL9000
+  libraries as 800 KB images, plus 43 Gotek HFE captures of S900 and S950 disks (no unreadable
+  sectors). Python and C++ read the same 1541 samples, all in the packed format, and they look like audio
+  (median neighbour correlation 0.96). The C++ reader's 511 programs (2346 zones): every zone names a
+  sample on its disk with valid key and velocity ranges; 89 % play their sample within an octave of its
+  own pitch, and the rest are drum kits and deliberate re-uses (FL BASS plays its E, A and D samples again
+  above the split). Not checked on real disks: the compressed data format (none of the 181 uses it) and
+  the program fields against a second reader (the Python reader lists S900 programs only by name).
 - Ensoniq instruments, by their patch settings (EPS External Command Specification, MKB2, 7.1-7.2):
   patch 0 (no patch button held) is the program; patches 1-3, when they select other layers, are offered
   too, as "NAME [P1]" etc. A patch plays its layers that sound on key-down (word 21); each layer adds its
