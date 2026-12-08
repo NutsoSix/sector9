@@ -577,4 +577,109 @@ void testProgram (int argc, char** argv)
             check (clicked, "LAYERS: the RR GROUP + button puts the selected zone in the next group");
         }
     }
+
+    // 45. Velocity fades set on LAYERS. A copy of STR LONG on key 100 is measured at velocities 20, 40, 80 and
+    //     127 with no fade, rising and falling, midpoint 40. The level against no fade must follow the two
+    //     straight lines through 50 % at the midpoint: 0.25, 0.5, 0.730, 1 rising and 1 minus that falling.
+    //     Saved with the session (eleventh and twelfth fields); the VEL FADE + button sets it.
+    //     And the zone slots: outside samples beyond the free slots are refused before any is loaded.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* akai = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        auto* ens = p.mount (fixtures.getChildFile ("ensoniq.img"), error);
+        const auto* kit = akai != nullptr ? akai->findProgram ("P:A/LIVE/KIT") : nullptr;
+        int str = -1;
+        if (kit != nullptr && p.loadProgram (*akai, *kit, error))
+            for (int i = 0; i < (int) p.zoneList().size(); ++i) if (p.zoneSource (i).name == "STR LONG") str = i;
+        if (str < 0 || ens == nullptr) check (false, "velocity fade test: setup failed " + error);
+        else
+        {
+            const int a = p.addZone (str);
+            auto set = [&] (int fade)
+            {
+                auto z = p.zoneList()[(size_t) a];
+                z.loKey = z.hiKey = 100; z.velFade = fade; z.fadeMid = 40;
+                p.editZone (a, z);
+            };
+            auto level = [&] (Sector9Processor& x, int vel)
+            {
+                const auto r = render (x, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) },
+                                                           { 0, juce::MidiMessage::noteOn (1, 100, (juce::uint8) vel) } });
+                return peak (r, 0, 0, 2000, 9000) + peak (r, 0, 1, 2000, 9000);
+            };
+            const int vels[] = { 20, 40, 80, 127 };
+            const double rise[] = { 0.25, 0.5, 0.5 + 0.5 * 40.0 / 87.0, 1.0 };
+            double flat[4], up[4], down[4];
+            set (0); for (int k = 0; k < 4; ++k) flat[k] = level (p, vels[k]);
+            set (1); for (int k = 0; k < 4; ++k) up[k] = level (p, vels[k]) / flat[k];
+            set (2); for (int k = 0; k < 4; ++k) down[k] = level (p, vels[k]) / flat[k];
+            bool ok = flat[0] > 1e-3;
+            juce::String got;
+            for (int k = 0; k < 4; ++k)
+            {
+                ok = ok && std::abs (up[k] - rise[k]) < 0.01 && (k == 3 ? down[k] < 0.01 : std::abs (down[k] - (1.0 - rise[k])) < 0.01);
+                got << vels[k] << ": " << juce::String (up[k], 3) << "/" << juce::String (down[k], 3) << "  ";
+            }
+            check (ok, "velocity fade from LAYERS, midpoint 40, rising/falling level against none: " + got);
+
+            set (1);
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const double reopened = level (q, 20) / flat[0];
+            check (q.zoneList()[(size_t) a].velFade == 1 && q.zoneList()[(size_t) a].fadeMid == 40 && std::abs (reopened - 0.25) < 0.01
+                       && p.zoneEditsText().contains (",0,0,1,40"),
+                   "a velocity fade is saved with the session and plays the same after reopening: " + juce::String (reopened, 3));
+
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+            bool clicked = false;
+            if (e != nullptr)
+            {
+                e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+                e->setVisible (true);
+                e->showPage (6);
+                e->layersAddChosen (1);                                    // a copy of zone 1, selected
+                const int sel = e->layersSelected();
+                const int mid = p.zoneList()[(size_t) sel].fadeMid;
+                clicked = p.zoneList()[(size_t) sel].velFade == 0
+                          && press (e, buttonNamed (e, "+", 11)) && p.zoneList()[(size_t) sel].velFade == 1
+                          && press (e, buttonNamed (e, "+", 12)) && p.zoneList()[(size_t) sel].fadeMid == juce::jmin (126, mid + 4)
+                          && press (e, buttonNamed (e, "-", 11)) && p.zoneList()[(size_t) sel].velFade == 0;
+            }
+            check (clicked, "LAYERS: VEL FADE + makes the zone rise with velocity, FADE MID + moves its midpoint 4 up, VEL FADE - turns it off");
+
+            // Zone slots: KIT and the outside zones so far use some; fill every free one with outside samples (ids
+            // that don't exist: they stay MISSING but take a slot), one more is refused before anything is loaded.
+            p.loadProgram (*akai, *kit, error);
+            const int used = p.diskZoneCount() > 0 ? 3 : 0;               // KIT's three samples
+            const int free = Sector9Processor::maxZones - used;
+            auto many = [&] (int count, const juce::String& tag)
+            {
+                juce::StringArray rows, lines;
+                for (int k = 0; k < count; ++k)
+                {
+                    rows.add ("x" + juce::String (k) + "|100,100,1,127,-1,0,0,1,0,0,0,64");
+                    lines.add (fixtures.getChildFile ("ensoniq.img").getFullPathName() + "|/" + tag + "/" + juce::String (k));
+                }
+                return std::pair { rows.joinIntoString (";"), lines.joinIntoString ("\n") };
+            };
+            const auto [tooRows, tooLines] = many (free + 1, "TOO");
+            const bool refused = ! p.applyZoneEdits (tooRows, tooLines) && p.zoneList().size() == (size_t) p.diskZoneCount()
+                                 && p.missingZoneSamples() == 0;
+            const auto [fitRows, fitLines] = many (free, "FIT");     // other samples: a refused load must have left every slot free
+            const bool fits = p.applyZoneEdits (fitRows, fitLines) && p.zoneList().size() == (size_t) free && p.missingZoneSamples() == free;
+            juce::String full;
+            const auto* real = ens->samples.empty() ? nullptr : &ens->samples[0];
+            const bool noRoom = real != nullptr && p.addZoneFromDisk (*ens, *real, full) < 0 && full.contains ("every zone slot");
+            check (refused && fits && noRoom, "zone slots: " + juce::String (free + 1) + " outside samples are refused with nothing loaded, "
+                                              + juce::String (free) + " fit, and then + ZONE IN LAYERS says: " + full);
+        }
+    }
 }

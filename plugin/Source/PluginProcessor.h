@@ -71,8 +71,9 @@ public:
     // a sample from outside the program: "programsamples" lists their "image path|sample id" (one per line) and their
     // rows in "programzones" start "x<n>|" (n: the line). A session from a newer version loads what this one knows and
     // ignores the rest; loadedSessionVersion() says which it was. 9 = a zone's round-robin group, as a tenth field
-    // of the zone text (older zones: none).
-    static constexpr int sessionVersion = 9;
+    // of the zone text (older zones: none), 10 = a zone's velocity fade and its midpoint as the eleventh and twelfth
+    // fields (older zones: as their disk has them).
+    static constexpr int sessionVersion = 10;
     int loadedSessionVersion() const { return loadedVersion; }
 
     // Message thread only.

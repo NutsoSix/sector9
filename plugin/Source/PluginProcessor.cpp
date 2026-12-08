@@ -1319,7 +1319,7 @@ static bool sameZone (const disk::Zone& a, const disk::Zone& b)
 {
     return a.loKey == b.loKey && a.hiKey == b.hiKey && a.loVel == b.loVel && a.hiVel == b.hiVel && a.root == b.root
         && std::abs (a.tune - b.tune) < 1e-9 && a.pan == b.pan && a.level == b.level && a.channel == b.channel
-        && a.rrGroup == b.rrGroup;
+        && a.rrGroup == b.rrGroup && a.velFade == b.velFade && a.fadeMid == b.fadeMid;
 }
 
 static disk::Zone clampZone (disk::Zone z)
@@ -1330,6 +1330,7 @@ static disk::Zone clampZone (disk::Zone z)
     z.pan = juce::jlimit (-1.0f, 1.0f, z.pan);  z.level = juce::jlimit (0.0f, 4.0f, z.level);
     z.channel = juce::jlimit (0, 16, z.channel);
     z.rrGroup = juce::jlimit (0, 16, z.rrGroup);
+    z.velFade = juce::jlimit (0, 2, z.velFade);  z.fadeMid = juce::jlimit (1, 126, z.fadeMid);
     return z;
 }
 
@@ -1496,7 +1497,8 @@ juce::String Sector9Processor::zoneEditsText() const
         const auto from = n < 0 ? juce::String (zoneFrom[i]) : "x" + juce::String ((int) (std::find (used.begin(), used.end(), n) - used.begin()));
         rows.add (from + "|" + juce::String (z.loKey) + "," + juce::String (z.hiKey) + "," + juce::String (z.loVel) + ","
                   + juce::String (z.hiVel) + "," + juce::String (z.root) + "," + juce::String (z.tune, 4) + "," + juce::String (z.pan, 4) + ","
-                  + juce::String (z.level, 5) + "," + juce::String (z.channel) + "," + juce::String (z.rrGroup));
+                  + juce::String (z.level, 5) + "," + juce::String (z.channel) + "," + juce::String (z.rrGroup)
+                  + "," + juce::String (z.velFade) + "," + juce::String (z.fadeMid));
     }
     return rows.joinIntoString (";");
 }
@@ -1532,7 +1534,8 @@ bool Sector9Processor::applyZoneEdits (const juce::String& text, const juce::Str
         if (x >= outside.size()) return false;                           // names an outside sample the session doesn't list
         if (x < 0 && (d < 0 || d >= (int) diskZones.size())) return false;   // made for another version of the program
         const auto f = juce::StringArray::fromTokens (body, ",", {});
-        if (f.size() < 8 || f.size() > 10) return false;                  // 8: before version 5, no channel; 9: before 9, no round robin
+        if (f.size() < 8 || f.size() > 12 || f.size() == 11) return false;   // 8: before version 5, no channel; 9: before 9, no round
+                                                                             // robin; 10: before 10, the disk's velocity fade
         disk::Zone z;
         if (x < 0) z = diskZones[(size_t) d];
         else z.sampleId = outside[x].fromFirstOccurrenceOf ("|", false, false);
@@ -1540,9 +1543,17 @@ bool Sector9Processor::applyZoneEdits (const juce::String& text, const juce::Str
         z.root = f[4].getIntValue(); z.tune = f[5].getDoubleValue(); z.pan = f[6].getFloatValue(); z.level = f[7].getFloatValue();
         if (f.size() >= 9) z.channel = f[8].getIntValue();
         if (f.size() >= 10) z.rrGroup = f[9].getIntValue();
+        if (f.size() >= 12) { z.velFade = f[10].getIntValue(); z.fadeMid = f[11].getIntValue(); }
         zones.push_back (clampZone (z));
         from.push_back (d);
         line.push_back (x);
+    }
+    {
+        int slot = zoneBase, fresh = 0;                                  // room for the outside samples not loaded yet?
+        for (int s : diskSlots) slot = juce::jmax (slot, s + 1);
+        for (int s : extraSlots) slot = juce::jmax (slot, s + 1);
+        for (auto& o : outside) fresh += std::find (extraOrigins.begin(), extraOrigins.end(), o) == extraOrigins.end() ? 1 : 0;
+        if (slot + fresh > slotCount) return false;                      // too many: nothing is loaded, the zones stay
     }
     std::vector<int> extra;                                              // each outside sample's extras index
     for (auto& o : outside)

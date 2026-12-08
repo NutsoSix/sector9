@@ -142,7 +142,8 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
 - **ENGINE page** (design/Main.dc.html): disk browser, loop view, machine (DAC) picker, drive /
   release / output, Pads or Keys mode, 16 pads. Drag a sample from the browser or library onto a
   pad, or drop a WAV on one. Drop disk images anywhere to mount them.
-- **LIBRARY page** (design/Library.dc.html): search, family filter, crates, sample table, preview
+- **LIBRARY page** (design/Library.dc.html): search (measured with the real Drumscapes CD and the
+  fixtures mounted, about 2,700 entries: 2-3 ms per keystroke), family filter, crates, sample table, preview
   with audition (AUTO plays a sample as soon as it is selected, by click or arrow keys; a preference for
   every instance, off by default), load to pad, load a whole folder onto pads 1-16. Programs are listed as [P] rows:
   LOAD PROGRAM -> KEYS (or double-click) plays the whole instrument in Keys mode, each zone at its own
@@ -241,7 +242,13 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   in one group that a hit would sound, only one plays, the next in zone order each hit, so three snares
   stacked on one key alternate. Velocity layers stay apart (a soft hit counts only the soft zones). A
   program loaded or edited starts each group at its first zone; LAYERS AUDITION plays whichever zone's turn
-  it is. Grouped zones are marked RRn on the grid. Not in the editor yet: crossfade shape.
+  it is. Grouped zones are marked RRn on the grid. VEL FADE (off, rises, falls with velocity) and FADE MID
+  (the velocity where it is at half, 1-126, in steps of 4) set a zone's velocity crossfade, the same fade the
+  engine plays for Roland X-Fade and Akai S900 crossfades (two straight lines through 50 % at the midpoint):
+  a soft and a hard snare can blend instead of switching. Zone slots: a program and its outside samples share
+  128; a session naming more outside samples than fit loads none of them, and + ZONE IN LAYERS says when
+  every slot is in use. Outside samples stay loaded until another program is loaded, also when their zones
+  are deleted or undone.
 - OUTPUTS page: click a cell to route a pad (Auto or Out 1-16), click CHOKE to step its group.
 - PREFS page (shared by every instance, saved in the user folder): crate folders whose disk images mount
   on open, print folder, machine for new instances.
@@ -304,7 +311,7 @@ Engine robustness, in the engine tests:
   and the engine's state is checked after each. A control only counts if it is the topmost component at its
   centre, where a real click would land. The + ZONE menu is read as the button builds it and each kind of
   item is picked (only showing it on screen, which needs a real window, is skipped).
-- Session versions: sessions are saved with `version="9"`; sessions with no number are version 1.
+- Session versions: sessions are saved with `version="10"`; sessions with no number are version 1.
   Version 2 added the number; version 3 the four macro parameters and the FREE RUNNING / ON BAR fields in
   the MOD text (a version 2 MOD text reads as per hit); version 4 pad names (a pad from an older session
   keeps the name it gets on loading: a slice is named by its range); version 5 a zone's MIDI channel, as a
@@ -316,10 +323,13 @@ Engine robustness, in the engine tests:
   disks (before, they were skipped then). Version 8: zones playing a sample from outside the program
   ("programsamples" lists each one's disk and sample, one per line; their rows in "programzones" start
   `x<n>|`). Version 9: a zone's round-robin group, as a tenth field of the zone text (older zones: none).
+  Version 10: a zone's velocity fade and midpoint as the eleventh and twelfth fields (older zones: as their
+  disk has them).
   `plugin/Tests/sessions/session_vN.xml` were saved by each earlier version (v1: commit 4335193; v2:
-  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; v6: 4836845; v7: d497bb6; v8: 41b566b; fixture paths written
+  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; v6: 4836845; v7: d497bb6; v8: 41b566b; v9: b36ae59; fixture paths written
   as `$FIXTURES`) and each must load to exactly the state the same steps build now (names aside before v4,
-  mounts before v7, outside zones before v8, round-robin groups before v9).
+  mounts before v7, outside zones before v8, round-robin groups before v9,
+  velocity fades before v10).
   A pad's name also survives its disk going missing: it is saved again while missing and comes back with
   RELINK. Parameters newer than a session are
   written in at their defaults, so an old session saved again matches a new one. A session from a newer

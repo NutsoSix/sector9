@@ -60,6 +60,23 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
             os.setPosition (0); os.truncate();
             juce::PNGImageFormat().writeImageToStream (img, os);
         }
+        // LAYERS with zone 1 (selected) and a copy taking turns (RR1 on the grid), zone 1 fading in with velocity
+        const int c2 = p.addZone (0);
+        for (int c : { 0, c2 })
+        {
+            auto z = p.zoneList()[(size_t) c];
+            z.loKey = c == 0 ? 40 : 46; z.hiKey = z.loKey + 4; z.rrGroup = 1; z.velFade = c == 0 ? 1 : 0; z.fadeMid = 40;
+            p.editZone (c, z);
+        }
+        e->showPage (0);
+        e->showPage (6);
+        {
+            auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+            juce::FileOutputStream os (outDir.getChildFile ("layers_rr.png"));
+            os.setPosition (0); os.truncate();
+            juce::PNGImageFormat().writeImageToStream (img, os);
+        }
+        p.revertProgram();
     }
     // LAYERS with a Roland performance: zones on two MIDI channels, the channel button and the CHANNEL row
     if (const auto* perf = p.mounted()[2].image->findProgram ("F:0"); perf != nullptr && p.loadProgram (*p.mounted()[2].image, *perf, error))
@@ -397,5 +414,67 @@ void testInterface (int argc, char** argv)
                                             "joins the Akai KIT (\"" + addedSaid + "\"); with no program nothing is added");
             e->state().say = say;
         }
+    }
+
+    // 46. LIBRARY search speed with a real CD mounted (only when make_fixtures.py --real found the Drumscapes CD):
+    //     every keystroke rebuilds the list from all mounted disks, so each must stay well under a frame of
+    //     typing delay. Budget: 50 ms per keystroke, the slowest of each query typed one letter at a time.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        const auto manifest = juce::JSON::parse (fixtures.getChildFile ("manifest.json"));
+        const auto real = manifest.getProperty ("real/northstar.iso#path", {}).toString();
+        if (real.isNotEmpty() && juce::File (real).existsAsFile())
+        {
+            Sector9Processor p;
+            juce::String error;
+            for (auto name : { "akai_hd.iso", "ensoniq.img", "roland_cd.iso", "roland12.out" }) p.mount (fixtures.getChildFile (name), error);
+            const auto* cd = p.mount (juce::File (real), error);
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+            if (e != nullptr)
+            {
+                e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+                e->setVisible (true);
+                e->showPage (1);
+            }
+            std::vector<juce::TextEditor*> boxes;
+            collect (e, e, boxes);
+            std::vector<juce::TableListBox*> tables;
+            collect (e, e, tables);
+            if (cd == nullptr || e == nullptr || boxes.empty() || tables.empty()) check (false, "search speed: setup failed " + error);
+            else
+            {
+                auto* box = boxes[0];
+                double worst = 0.0;
+                juce::String report;
+                for (auto query : { "kick", "snare loop", "zz" })
+                {
+                    box->setText ({}, false);
+                    box->onTextChange();
+                    double slowest = 0.0;
+                    const juce::String q (query);
+                    for (int n = 1; n <= q.length(); ++n)
+                    {
+                        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                        box->setText (q.substring (0, n), false);
+                        box->onTextChange();                                       // what a keystroke runs (JUCE posts it; run here, timed)
+                        slowest = juce::jmax (slowest, juce::Time::getMillisecondCounterHiRes() - t0);
+                    }
+                    worst = juce::jmax (worst, slowest);
+                    report << "'" << q << "' " << tables[0]->getNumRows() << " rows, slowest " << juce::String (slowest, 1) << " ms; ";
+                }
+                box->setText ({}, false);
+                box->onTextChange();
+                const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                box->setText ("k", false);
+                box->onTextChange();
+                const double first = juce::Time::getMillisecondCounterHiRes() - t0;
+                check (worst < 50.0 && first < 50.0, "LIBRARY search with the Drumscapes CD mounted (" + juce::String ((int) cd->samples.size())
+                                                         + " samples, " + juce::String ((int) cd->programs.size()) + " programs): " + report
+                                                         + "first letter from the full list " + juce::String (first, 1) + " ms (budget 50)");
+            }
+        }
+        else std::printf ("skip  LIBRARY search speed: no real Drumscapes CD in the fixtures manifest\n");
     }
 }
