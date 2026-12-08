@@ -86,13 +86,16 @@ def roland7_performance_zones(path, patches):
     roland7_patch_zones) on its channel, clipped to its key range."""
     d, B = open(path, 'rb').read(), 512
     u16 = lambda o: struct.unpack_from('<H', d, o)[0]
+    floppy = d[15] in (ord('2'), ord('3'))
     out = {}
-    for f in range(min(u16(0x116), 512)):
-        if d[S7_PERF_DIR * B + 32 * f + 16] != 0x41: continue
-        o = S7_PERF * B + 512 * f
+    # Floppy: 256-byte records from block 39 (no directory class); a part's patch is the byte at +0x10
+    # (0xFF none), the patch's number on the disk. CD: 512-byte records, the u16 link at +0x100.
+    for f in range(min(u16(0x108), r7.FL_ROOM['performances']) if floppy else min(u16(0x116), 512)):
+        if not floppy and d[S7_PERF_DIR * B + 32 * f + 16] != 0x41: continue
+        o = r7.FL['perf'] * B + 256 * f if floppy else S7_PERF * B + 512 * f
         zones = []
         for k in range(32):
-            ref = u16(o + 0x100 + 2 * k)
+            ref = (d[o + 0x10 + k] if d[o + 0x10 + k] != 0xFF else 0xFFFF) if floppy else u16(o + 0x100 + 2 * k)
             if ref == 0xFFFF or 'P:%d' % ref not in patches or not d[o + 0x40 + k] & 0x80: continue
             ch = ((d[o + 0x30 + k // 2] >> (4 if k % 2 else 0)) & 15) + 1
             lo = max(21, min(108, d[o + 0x60 + k])); hi = max(lo, min(108, d[o + 0x80 + k]))
@@ -137,20 +140,32 @@ def roland7_patch_zones(path):
     """Each patch's zones, read on their own: one per run of keys on one partial, times its used slots."""
     d, B = open(path, 'rb').read(), 512
     u16 = lambda o: struct.unpack_from('<H', d, o)[0]
-    npatch, npart, nsamp = min(u16(0x118), 1024), min(u16(0x11A), 4096), u16(0x11C)
+    if d[15] in (ord('2'), ord('3')):
+        # Floppy (roland_reader's docstring): 256-byte patches from block 71, the 88-key map one byte per
+        # key at +0x20 (0xFF none); partials from block 135 as on CD. A zone needs its sample on a disk found.
+        F, R = r7.FL, r7.FL_ROOM
+        npatch, npart = min(u16(0x10A), R['patches']), min(u16(0x10C), R['partials'])
+        present = {s.index for s in r7.RolandImage(path).samples}
+        patch_at, part_at = lambda p: F['patch'] * B + 256 * p, F['partial'] * B
+        key_of = lambda o, k: d[o + 0x20 + k] if d[o + 0x20 + k] != 0xFF else 0xFFFF
+    else:
+        npatch, npart = min(u16(0x118), 1024), min(u16(0x11A), 4096)
+        present = set(range(u16(0x11C)))
+        patch_at, part_at = lambda p: S7_PATCH * B + 512 * p, S7_PARTIAL * B
+        key_of = lambda o, k: u16(o + 0x100 + 2 * k)
     out = {}
     for p in range(npatch):
-        o = S7_PATCH * B + 512 * p
-        keys = [u16(o + 0x100 + 2 * k) for k in range(88)]
+        o = patch_at(p)
+        keys = [key_of(o, k) for k in range(88)]
         zones, k = [], 0
         while k < 88:
             q, e = keys[k], k
             while e + 1 < 88 and keys[e + 1] == q: e += 1
             if q < npart:
                 for s in range(4):
-                    so = S7_PARTIAL * B + 128 * q + 16 + 16 * s
+                    so = part_at + 128 * q + 16 + 16 * s
                     idx = u16(so)
-                    if idx >= nsamp: continue
+                    if idx not in present: continue
                     vlo = max(1, min(127, d[so + 7])); vhi = max(vlo, min(127, d[so + 9]))
                     s8 = lambda b: b - 256 if b > 127 else b
                     pan = s8(d[so + 4])
@@ -379,9 +394,28 @@ def build(out, efe_dir=None, real_dir=None):
     open(os.path.join(out, 'roland_cd.iso'), 'wb').write(cd)
     man['roland_cd.iso'] = roland7_manifest(os.path.join(out, 'roland_cd.iso'))
     man['roland_cd.iso#zones'] = roland7_zones(os.path.join(out, 'roland_cd.iso'))
-    fl, _ = t7.build_floppy('VOX:Hey', 5000, (1000, 4990), 4, 60)
+    (fl,), _ = t7.build_floppy_set('VOX:Hey Set', [('VOX:Hey', 5000, (1000, 4990), 4, 60, 3)])
     open(os.path.join(out, 'roland_floppy.img'), 'wb').write(fl)
     man['roland_floppy.img'] = roland7_manifest(os.path.join(out, 'roland_floppy.img'))
+    # A set of two floppies, as Roland's library ships: BS:Low's audio starts on disk 1's last cluster and
+    # runs on into disk 2. Patch BS:Bass plays BS:Low below C3 (48) and BS:High from C3; DRM:Kit plays
+    # DRM:Kick on 36 (key follow off) and the snare pair panned hard left / right on 38. Performance
+    # MLT:Band: the bass on channel 1 from C2 (36) up, the kit on channel 10, and a part on channel 3 that
+    # receives no MIDI (left out).
+    fset, _ = t7.build_floppy_set('MLT:Band Set',
+        [('BS:Low', 30000, (20000, 29990), 0, 40, 145), ('BS:High', 12000, (6000, 11990), 1, 52, 160),
+         ('DRM:Kick', 3000, (0, 2990), 0, 60, 0), ('DRM:Snare\x7fL', 5000, (0, 4990), 0, 60, 1),
+         ('DRM:Snare\x7fR', 5000, (0, 4990), 0, 60, 3)],
+        patches=[('BS:Bass', {**{k: 0 for k in range(21, 48)}, **{k: 1 for k in range(48, 109)}}),
+                 ('DRM:Kit', {36: 2, 38: 3})],
+        partials=[('BS:Low', [(0, 0, 0, 1, 127, 8)]), ('BS:High', [(1, 0, 0, 1, 127, 8)]),
+                  ('DRM:Kick', [(2, 0, 0, 1, 127, 0)]), ('DRM:Snare', [(3, -32, 0, 1, 127, 8), (4, 32, 0, 1, 127, 8)])],
+        perfs=[('MLT:Band', [(0, 1, True, 36, 108), (1, 10, True, 21, 108), (1, 3, False, 21, 108)])], disks=2)
+    for i, d in enumerate(fset): open(os.path.join(out, 'roland_set_%d.out' % (i + 1)), 'wb').write(d)
+    for i in range(len(fset)):
+        fn = 'roland_set_%d.out' % (i + 1)
+        man[fn] = roland7_manifest(os.path.join(out, fn))
+        man[fn + '#zones'] = roland7_zones(os.path.join(out, fn))
 
     # Roland 12-bit: two banks, both point readings
     img = bytearray(r12.DISK_SIZE)
@@ -448,8 +482,8 @@ def build(out, efe_dir=None, real_dir=None):
             if got is None: print('real: no reader accepts', fn); continue
             man['real/' + fn] = got
             man['real/' + fn + '#path'] = os.path.abspath(src)
-            if open(src, 'rb').read(16)[4:14] == b'S770 MR25A' and open(src, 'rb').read(16)[15] == 0:
-                man['real/' + fn + '#zones'] = roland7_zones(src)             # S-7xx CD / hard disk patches, performances
+            if open(src, 'rb').read(16)[4:14] == b'S770 MR25A' and open(src, 'rb').read(16)[15] in (0, ord('2'), ord('3')):
+                man['real/' + fn + '#zones'] = roland7_zones(src)             # S-7xx patches, performances
             try:                                            # Ensoniq disks: every instrument's patch-0 zones
                 img = er.EnsoniqImage(src)
                 zones = {'P:' + e.path + '/': ensoniq_patch0(img.read(e)) for e in img.walk() if e.type == 0x03 and not e.multi}

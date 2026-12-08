@@ -696,6 +696,60 @@ public:
     bool floppy = false;
     unsigned fsBlocks = 0;
 
+    // Floppies, measured on 54 real high-density floppies (Roland's S-770 library RSB-L701..L711, sound disk
+    // versions 2.0Q and 2.14; tools/roland_reader.py has the same rules). Header +0x100 the disk's number in
+    // its set, +0x101 1 when the volume spans several disks, +0x106 u16 counts (volumes, performances,
+    // patches, partials, samples), +0x180 the label. Name directories of 16 bytes: performances block 9,
+    // patches 11, partials 15, samples 23. Records: performances 39 (256 bytes), patches 71 (256), partials
+    // 135 (128), samples 199 (48, ten a block). Audio from block 252 in 18-block clusters, 146 to a high-density
+    // disk; a sample's first cluster is disk << 8 | cluster and runs on into the next disk at cluster 0
+    // (2.14 starts numbering at 5). On those disks every set's cluster total matched its header, and a sample
+    // crossing to the next disk joins it without a jump. Every disk of a set repeats the records, so any one
+    // lists the whole set; the others are found next to it (same size and records), else the samples on
+    // them are left out with a note.
+    static constexpr size_t flPerfDir = 9, flPatchDir = 11, flPartialDir = 15, flSampleDir = 23,
+                            flPerf = 39, flPatch = 71, flPartial = 135, flSample = 199, flData = 252;
+    static constexpr unsigned flRoomPerf = 64, flRoomPatch = 128, flRoomPartial = 256, flRoomSample = 530;
+    std::map<int, Bytes> others;                 // the other disks of this floppy's set, by number
+    size_t perDisk = 146;
+
+    // What the disks of one set share: the header but the disk number, the names, the records, and the
+    // sample records (the last 32 bytes of each sample block differ from disk to disk).
+    static bool sameSet (const Bytes& a, const Bytes& b)
+    {
+        if (a.n != b.n || std::memcmp (a.p + 0x101, b.p + 0x101, 0x11) != 0 || std::memcmp (a.p + 0x180, b.p + 0x180, 16) != 0) return false;
+        if (std::memcmp (a.p + flPerfDir * block, b.p + flPerfDir * block, (flSample - flPerfDir) * block) != 0) return false;
+        for (size_t blk = flSample; blk < flData; ++blk)
+            if (std::memcmp (a.p + blk * block, b.p + blk * block, 480) != 0) return false;
+        return true;
+    }
+
+    void findSet()
+    {
+        if (source == juce::File() || ! source.existsAsFile()) return;
+        for (auto& f : source.getParentDirectory().findChildFiles (juce::File::findFiles, false))
+        {
+            if (f == source || f.getSize() != (juce::int64) bytes.n) continue;
+            Bytes b;
+            if (! b.openFile (f) || b.n != bytes.n || std::memcmp (b.p + 4, "S770 MR25A", 10) != 0 || b[15] != bytes[15]) continue;
+            const int no = b[0x100];
+            if (no != bytes[0x100] && others.count (no) == 0 && sameSet (bytes, b)) others.emplace (no, std::move (b));
+        }
+    }
+
+    // The disk (0 = this one's set's first) and byte offset of a floppy sample's k-th cluster.
+    std::pair<int, size_t> floppyCluster (const Rec& r, unsigned k) const
+    {
+        const size_t c = (r.first >> 8) * perDisk + (r.first & 0xFF) + k;
+        return { (int) (c / perDisk), (flData + (c % perDisk) * 18) * block };
+    }
+    const Bytes* disk (int no) const
+    {
+        if (no == bytes[0x100]) return &bytes;
+        const auto it = others.find (no);
+        return it != others.end() ? &it->second : nullptr;
+    }
+
     bool parse (juce::String& error)
     {
         unwrapBin (bytes);
@@ -705,10 +759,23 @@ public:
         unsigned count = 0;
         if (tag == '2' || tag == '3')
         {
+            if (bytes.n < (flData + 18) * block) { error = "too small for an S-7xx floppy"; return false; }
             floppy = true;
-            format = "Roland S-7xx floppy (layout not yet checked on real floppies)";
-            count = le16 (bytes, 0x106 + 8);
-            label = le16 (bytes, 0x106) ? ascii (bytes, 9 * block, 16) : juce::String();
+            perDisk = (bytes.n / block - flData) / 18;
+            format = juce::String ("Roland S-7xx floppy, ") + (tag == '2' ? "high" : "low") + " density";
+            count = juce::jmin (flRoomSample, le16 (bytes, 0x106 + 8));
+            label = ascii (bytes, 0x180, 16);
+            if (bytes[0x101] != 0)
+            {
+                findSet();
+                format << ", disk " << (bytes[0x100] + 1) << " of a set";
+                if (! others.empty())
+                {
+                    juce::StringArray found;
+                    for (auto& o : others) found.add (juce::String (o.first + 1));
+                    format << " (disk " << found.joinIntoString (", ") << " found next to it)";
+                }
+            }
         }
         else if (tag == 0)
         {
@@ -730,7 +797,8 @@ public:
             Rec r {};
             if (floppy)
             {
-                o = (199 + i / 10) * block + (i % 10) * 48; nameAt = o;
+                o = (flSample + i / 10) * block + (i % 10) * 48;
+                nameAt = flSampleDir * block + i * 16;                       // the directory name, as on CD
                 r.first = le16 (bytes, o + 0x28); r.count = le16 (bytes, o + 0x2A);
             }
             else
@@ -751,15 +819,23 @@ public:
             if (code >= 0 && code < 8) s.rate = rates[code];
             else { s.rate = 44100; s.note = "unknown rate code " + juce::String (code) + ", played at 44.1 kHz"; }
             s.root = bytes[o + 0x2D];
-            if ((size_t) r.count * cluster > bytes.n)
+            if (! floppy && (size_t) r.count * cluster > bytes.n)
             {
                 r.count = (unsigned) (bytes.n / cluster);
                 notes.add (juce::String (i) + ": claims more clusters than the image holds");
             }
-            if (floppy && (252 + ((size_t) r.first + r.count) * 18) * block > bytes.n)    // floppy audio is contiguous
+            if (floppy)
             {
-                notes.add (s.name + ": audio lies past the end of the image, skipped");
-                continue;
+                std::set<int> missing;
+                for (unsigned k = 0; k < r.count; ++k)
+                    if (const int no = floppyCluster (r, k).first; disk (no) == nullptr) missing.insert (no + 1);
+                if (! missing.empty())
+                {
+                    juce::StringArray m;
+                    for (int no : missing) m.add (juce::String (no));
+                    notes.add (s.name + ": its audio is on disk " + m.joinIntoString (", ") + " of the set, not found next to this file");
+                    continue;
+                }
             }
             const unsigned end = juce::jmax (r.a[2], r.a[3], r.a[4]) + 1;
             const unsigned have = r.count * (unsigned) (cluster / 2);
@@ -772,7 +848,8 @@ public:
             samples.push_back (s);
         }
         addStereoPairs();
-        if (! floppy) { addPatches(); addPerformances(); }
+        addPatches();
+        addPerformances();
         return true;
     }
 
@@ -794,19 +871,32 @@ public:
     // value on the Northstar CD lies in its documented range. Played: sample, key follow, pan (LFO pan plays
     // centred: the LFO's rate units are not documented), coarse + fine tune, velocity range. Read but not
     // played, because neither manual gives their units (seconds, Hz, dB): levels, fade widths, filter,
-    // envelopes, LFO; a patch that uses them says so in its note. Performances (multitimbral setups) are
-    // not read. Floppies are not read: their patch layout is known only from one template disk.
+    // envelopes, LFO; a patch that uses them says so in its note.
+    // Floppies keep the MIDI Implementation's own Table 3 shape: 256-byte patch records from block 71 whose
+    // key map is one byte per key at +0x20 (the partial's number on the disk, 0xFF none), names in the
+    // directory at block 11 (on 2.14 disks the record's own name has 0x80 for ':'). On the 54 real floppies
+    // every key map names partials that exist, and all 982 sample slots they use name a sample of the set
+    // whose name starts as the partial's does.
     std::map<unsigned, size_t> patchAt;          // patch number on the disk -> its program
 
     void addPatches()
     {
         constexpr size_t patchDir = 1324, patchBlk = 2732, partialBlk = 3756;
-        const unsigned npatch = juce::jmin (1024u, (unsigned) le16 (bytes, 0x118)), npart = juce::jmin (4096u, (unsigned) le16 (bytes, 0x11A));
-        if (! bytes.has (partialBlk * block, (size_t) npart * 128) || ! bytes.has (patchBlk * block, (size_t) npatch * 512)) return;
+        const unsigned npatch = floppy ? juce::jmin (flRoomPatch, le16 (bytes, 0x10A)) : juce::jmin (1024u, (unsigned) le16 (bytes, 0x118));
+        const unsigned npart = floppy ? juce::jmin (flRoomPartial, le16 (bytes, 0x10C)) : juce::jmin (4096u, (unsigned) le16 (bytes, 0x11A));
+        const size_t partials = (floppy ? flPartial : partialBlk) * block;
+        if (! floppy && (! bytes.has (partials, (size_t) npart * 128) || ! bytes.has (patchBlk * block, (size_t) npatch * 512))) return;
         for (unsigned pi = 0; pi < npatch; ++pi)
         {
-            const size_t de = patchDir * block + pi * 32, o = patchBlk * block + pi * 512;
-            if (bytes[de + 16] != 0x42) continue;
+            const size_t de = floppy ? flPatchDir * block + pi * 16 : patchDir * block + pi * 32;
+            const size_t o = floppy ? flPatch * block + pi * 256 : patchBlk * block + pi * 512;
+            if (! floppy && bytes[de + 16] != 0x42) continue;
+            auto keyPartial = [&] (int k) -> unsigned
+            {
+                if (! floppy) return le16 (bytes, o + 0x100 + 2 * (size_t) k);
+                const unsigned b = bytes[o + 0x20 + (size_t) k];
+                return b == 0xFF ? 0xFFFFu : b;
+            };
             Program p;
             p.id = "P:" + juce::String (pi);
             p.name = ascii (bytes, de, 16);
@@ -814,12 +904,12 @@ public:
             std::set<juce::String> unplayed;
             for (int k = 0; k < 88;)
             {
-                const unsigned q = le16 (bytes, o + 0x100 + 2 * (size_t) k);
+                const unsigned q = keyPartial (k);
                 int e = k;
-                while (e + 1 < 88 && le16 (bytes, o + 0x100 + 2 * (size_t) (e + 1)) == q) ++e;
+                while (e + 1 < 88 && keyPartial (e + 1) == q) ++e;
                 if (q < npart)
                 {
-                    const size_t po = partialBlk * block + q * 128;
+                    const size_t po = partials + q * 128;
                     auto s8 = [&] (size_t at) { return (int) (signed char) bytes[po + at]; };
                     if (s8 (0x4B) >= 0) unplayed.insert ("filter");
                     if (bytes[po + 0x66] < 127 || bytes[po + 0x6A] != 10 || bytes[po + 0x67] != 0) unplayed.insert ("amp envelope");
@@ -870,15 +960,21 @@ public:
     // The rest of the record is 0xFF: the extended parameters (EQ, part output, part pan) are not stored.
     // A part plays its patch's zones on its own channel, clipped to its key range. Not played: part level
     // (the level curve is not documented), fade widths.
+    // Floppies: 256-byte records (Table 2 only) from block 39, names at block 9; the part's patch byte at
+    // +0x10 is the patch's number on the disk (a floppy loads whole, so slot and disk agree). On the 54 real
+    // floppies all 162 parts name a patch that exists with a key range in 21-108, and the parts read as
+    // the set was meant to play: "MLT:Rock MLT Set" puts its six patches on channels 1-6 and its drum kit
+    // on channel 10.
     void addPerformances()
     {
         constexpr size_t perfDir = 1292, perfBlk = 2220;
-        const unsigned nperf = juce::jmin (512u, (unsigned) le16 (bytes, 0x116));
-        if (! bytes.has (perfBlk * block, (size_t) nperf * 512) || ! bytes.has (perfDir * block, (size_t) nperf * 32)) return;
+        const unsigned nperf = floppy ? juce::jmin (flRoomPerf, le16 (bytes, 0x108)) : juce::jmin (512u, (unsigned) le16 (bytes, 0x116));
+        if (! floppy && (! bytes.has (perfBlk * block, (size_t) nperf * 512) || ! bytes.has (perfDir * block, (size_t) nperf * 32))) return;
         for (unsigned fi = 0; fi < nperf; ++fi)
         {
-            const size_t de = perfDir * block + fi * 32, o = perfBlk * block + fi * 512;
-            if (bytes[de + 16] != 0x41) continue;
+            const size_t de = floppy ? flPerfDir * block + fi * 16 : perfDir * block + fi * 32;
+            const size_t o = floppy ? flPerf * block + fi * 256 : perfBlk * block + fi * 512;
+            if (! floppy && bytes[de + 16] != 0x41) continue;
             Program p;
             p.id = "F:" + juce::String (fi);
             p.name = ascii (bytes, de, 16);
@@ -887,7 +983,8 @@ public:
             int parts = 0;
             for (int part = 0; part < 32; ++part)
             {
-                const unsigned ref = le16 (bytes, o + 0x100 + 2 * (size_t) part);
+                const unsigned ref = floppy ? (bytes[o + 0x10 + (size_t) part] == 0xFF ? 0xFFFFu : bytes[o + 0x10 + (size_t) part])
+                                            : le16 (bytes, o + 0x100 + 2 * (size_t) part);
                 const auto it = patchAt.find (ref);
                 if (ref == 0xFFFF || it == patchAt.end()) continue;
                 if ((bytes[o + 0x40 + (size_t) part] & 0x80) == 0) continue;                 // the part receives no MIDI
@@ -926,9 +1023,15 @@ public:
     bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String& error) const override
     {
         const auto& r = recs[(size_t) s.index];
-        std::vector<size_t> addrs;
+        std::vector<std::pair<const Bytes*, size_t>> addrs;           // each cluster: its disk, its offset
         if (floppy)
-            for (unsigned k = 0; k < r.count; ++k) addrs.push_back ((252 + (r.first + k) * 18) * block);
+            for (unsigned k = 0; k < r.count; ++k)
+            {
+                const auto [no, at] = floppyCluster (r, k);
+                const auto* d = disk (no);
+                if (d == nullptr) { error = "its audio is on disk " + juce::String (no + 1) + " of the set, not found"; return false; }
+                addrs.push_back ({ d, at });
+            }
         else
         {
             const unsigned top = (unsigned) ((fsBlocks - dataBlk) / 18 + 2);
@@ -936,14 +1039,14 @@ public:
             for (unsigned c = r.first; addrs.size() < r.count; c = le16 (bytes, fatBlk * block + 2 * (size_t) c))
             {
                 if (c < 2 || c >= 0xFFF6 || c >= top || ! seen.insert (c).second) { error = "broken cluster chain"; return false; }
-                addrs.push_back (dataBlk * block + (c - 2) * cluster);
+                addrs.push_back ({ &bytes, dataBlk * block + (c - 2) * cluster });
             }
         }
         out.resize ((size_t) s.frames);
         for (size_t i = 0; i < out.size(); ++i)
         {
-            const size_t a = addrs[i * 2 / cluster] + (i * 2) % cluster;
-            out[i] = (juce::int16) le16 (bytes, a);
+            const auto& [d, at] = addrs[i * 2 / cluster];
+            out[i] = (juce::int16) le16 (*d, at + (i * 2) % cluster);
         }
         return true;
     }
@@ -1168,11 +1271,13 @@ void Image::addStereoPairs()
 namespace
 {
     // Tries each format on a fresh copy of the bytes (readers may unwrap them in place).
-    std::unique_ptr<Image> detect (std::function<bool (Bytes&)> load, const juce::String& name, juce::String& error)
+    std::unique_ptr<Image> detect (std::function<bool (Bytes&)> load, const juce::String& name, juce::String& error,
+                                   const juce::File& source = {})
     {
         auto attempt = [&] (auto img) -> std::unique_ptr<Image>
         {
             if (! load (img->bytes)) { error = "could not read the file"; return nullptr; }
+            img->source = source;
             juce::String why;
             if (img->parse (why))
             {
@@ -1330,7 +1435,7 @@ std::unique_ptr<Image> open (const juce::File& file, juce::String& error)
         if (! file.loadFileAsData (m)) { error = "could not read the file"; return nullptr; }
         return open (m, file.getFileNameWithoutExtension(), error);
     }
-    return detect ([&] (Bytes& b) { return b.openFile (file); }, file.getFileNameWithoutExtension(), error);
+    return detect ([&] (Bytes& b) { return b.openFile (file); }, file.getFileNameWithoutExtension(), error, file);
 }
 
 juce::uint64 fnv1a (const std::vector<juce::int16>& pcm)

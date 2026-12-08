@@ -37,8 +37,9 @@ Verification status:
   (archive.org, HFE capture plus a separately made sector image; our HFE decoder reproduces the image
   byte for byte) carries 9 instruments: all 45 samples decode identically in Python and C++.
 - Roland S-7xx: CD/hard-disk layout from samplerdisc (verified there on nine real CD-ROMs);
-  rate code, loop mode and root key from the S-760 Emulator's firmware work. Floppies follow
-  the emulator's map only. Real disc: Northstar "Drumscapes" (archive.org): all 1391 samples decode
+  rate code, loop mode and root key from the S-760 Emulator's firmware work. Floppies measured on 54
+  real ones (Roland's S-770 library RSB-L701..L711 from the sgroup.ca archive; one more, L705_3, is a
+  broken zip there, and L703_4 / L703_5 are the same disk twice). Real disc: Northstar "Drumscapes" (archive.org): all 1391 samples decode
   identically in Python and C++ and look like audio (median neighbour correlation 0.93; the low ones are
   hi-hats and cymbals).
 - Akai: cross-checked against samplerdisc's notes from 44 real CD-ROMs (partition table, deleted
@@ -128,7 +129,20 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   Python and C++ build the same zones, channels included, for all 171 performances on the CD. Edited and
   added zones keep their part's channel in a saved session (each is rebuilt from its disk zone); tested by
   reopening and playing.
-  Not read: floppy patches and performances (their layout is known from one template disk only).
+- Roland S-7xx floppies (measured on those 54): the samples' records were where the emulator put them,
+  but Roland's library spreads one volume over a set of two floppies. Header +0x100 is the disk's number
+  in its set and +0x101 says it has others; every disk repeats all the records; a sample's first cluster
+  is disk << 8 | cluster (146 clusters of 18 blocks from block 252 on a disk) and runs on into the next disk
+  at cluster 0 (sound disk version 2.14 starts numbering at 5). On all 40 sets the clusters add up to the
+  header's total, and audio crossing to the next disk joins without a jump. Mount either disk: the others
+  are found next to it (same size and records); without them, the samples on them are left out and the
+  disk's notes say which disk is missing. Patches (256-byte records, block 71) and performances (256 bytes,
+  block 39) keep the MIDI Implementation's own byte layout: a byte per key at +0x20 names the partial,
+  a byte per part at +0x10 names the patch, both by number on the disk; partials are as on CD. On the 54:
+  all 167 patch and 661 partial names match their directories, every key map and all 982 sample slots name
+  what exists (each sample's name starts as its partial's), and all 162 parts name a patch; "MLT:Rock MLT
+  Set" puts six patches on channels 1-6 and its drum kit on 10. Python and C++ read the same zones for all
+  of them. Not checked: low-density (720 KB) S-7xx floppies (none found; the reader assumes the same map).
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
 only. No code was copied from them.

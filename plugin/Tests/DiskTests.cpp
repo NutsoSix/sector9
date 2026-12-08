@@ -229,6 +229,36 @@ int main (int argc, char** argv)
             check (perfs == 171 && bad == 0, "northstar.iso: all " + juce::String (perfs) + " performances list their parts (" + juce::String (partCount)
                                                  + " in all), in range, covering every zone's channel; problems: " + juce::String (bad));
         }
+        {
+            // S-7xx floppies: a set of two read from either disk (BS:Low runs from disk 1 into disk 2), its
+            // performance on channels 1 and 10; disk 2 alone reads what it holds and names the disk it lacks.
+            auto one = disk::open (dir.getChildFile ("roland_set_1.out"), error);
+            auto two = disk::open (dir.getChildFile ("roland_set_2.out"), error);
+            const auto* band = one != nullptr ? one->findProgram ("F:0") : nullptr;
+            juce::String parts;
+            if (band != nullptr) for (auto& part : band->parts) parts << part.patch << "/" << part.channel << "/" << part.loKey << "-" << part.hiKey << ";";
+            const auto* low = one != nullptr ? one->find ("0000") : nullptr;
+            std::vector<juce::int16> a, b;
+            const bool same = low != nullptr && two != nullptr && two->find ("0000") != nullptr
+                              && one->pcm (*low, a, error) && two->pcm (*two->find ("0000"), b, error) && a == b && a.size() == 30000;
+            check (one != nullptr && two != nullptr && one->format.contains ("disk 1 of a set (disk 2 found") && one->label == "MLT:Band Set"
+                     && same && parts == "BS:Bass/1/36-108;DRM:Kit/10/21-108;",
+                   "roland_set_1/2.out: an S-7xx floppy set read from either disk, a sample across both; performance parts " + parts);
+            const auto alone = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9-set-alone");
+            alone.deleteRecursively();
+            alone.createDirectory();
+            dir.getChildFile ("roland_set_2.out").copyFileTo (alone.getChildFile ("roland_set_2.out"));
+            juce::StringArray ids;
+            {
+                auto lone = disk::open (alone.getChildFile ("roland_set_2.out"), error);
+                if (lone != nullptr) for (auto& s : lone->samples) ids.add (s.id);
+                check (lone != nullptr && ids.joinIntoString (",") == "0001" && lone->notes.size() == 4
+                         && lone->notes[0] == "BS:Low: its audio is on disk 1 of the set, not found next to this file"
+                         && lone->findProgram ("P:1") == nullptr && lone->findProgram ("P:0") != nullptr && lone->findProgram ("P:0")->zones.size() == 1,
+                       "roland_set_2.out alone: only BS:High (" + ids.joinIntoString (",") + "), the rest noted; the kit, all on disk 1, is left out");
+            }
+            alone.deleteRecursively();
+        }
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;
         check (patch != nullptr && patch->zones.size() == 2 && patch->zones[0].sampleId == "I11" && patch->zones[0].loKey == 12

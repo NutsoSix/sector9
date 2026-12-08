@@ -88,6 +88,8 @@ public:
     const Program* findProgram (const juce::String& id) const;
 
     Bytes bytes;               // the image itself (readers only)
+    juce::File source;         // the file it was opened from (none when opened from memory): a reader may
+                               // look next to it, as the S-7xx floppy reader does for the other disks of a set
 
 protected:
     void addStereoPairs();     // "NAME-L"/"NAME-R" (Akai), "NAME~L"/"NAME~R" (Roland): one stereo entry more
