@@ -1372,6 +1372,7 @@ void Sector9Processor::zonesChanged()
         zonesEdited = zoneFrom[k] != (int) k || ! sameZone (liveZones[k], diskZones[k]);
     ++zoneVersion;
     rebuildKeymap();
+    releaseExtras();
 }
 
 void Sector9Processor::editZone (int i, disk::Zone z)
@@ -1409,10 +1410,8 @@ int Sector9Processor::addZoneForSample (int d)
 int Sector9Processor::extraFor (const juce::String& origin)
 {
     for (size_t n = 0; n < extraOrigins.size(); ++n) if (extraOrigins[n] == origin) return (int) n;
-    int slot = zoneBase;                                         // the first slot after every sample in use
-    for (int s : diskSlots) slot = juce::jmax (slot, s + 1);
-    for (int s : extraSlots) slot = juce::jmax (slot, s + 1);
-    if (slot >= slotCount) return -1;
+    const int slot = freeZoneSlot();
+    if (slot < 0) return -1;
     Source src;
     juce::String error;
     const auto id = origin.fromFirstOccurrenceOf ("|", false, false);
@@ -1422,9 +1421,54 @@ int Sector9Processor::extraFor (const juce::String& origin)
     if (src.empty()) src.name = "MISSING " + id;                  // silent until relink finds its disk
     src.origin = origin;
     setPad (slot, std::move (src));
+    for (size_t n = 0; n < extraOrigins.size(); ++n)             // a freed entry is used again
+        if (extraOrigins[n].isEmpty()) { extraOrigins[n] = origin; extraSlots[n] = slot; return (int) n; }
     extraOrigins.push_back (origin);
     extraSlots.push_back (slot);
     return (int) extraOrigins.size() - 1;
+}
+
+int Sector9Processor::freeZoneSlot() const
+{
+    for (int s = zoneBase; s < slotCount; ++s)
+        if (std::find (diskSlots.begin(), diskSlots.end(), s) == diskSlots.end()
+            && std::find (extraSlots.begin(), extraSlots.end(), s) == extraSlots.end())
+            return s;
+    return -1;
+}
+
+int Sector9Processor::freeZoneSlots() const
+{
+    int n = 0;
+    for (int s = zoneBase; s < slotCount; ++s)
+        n += std::find (diskSlots.begin(), diskSlots.end(), s) == diskSlots.end()
+             && std::find (extraSlots.begin(), extraSlots.end(), s) == extraSlots.end() ? 1 : 0;
+    return n;
+}
+
+int Sector9Processor::zoneSamplesLoaded() const
+{
+    int n = 0;
+    for (int s = zoneBase; s < slotCount; ++s) n += ! sources[(size_t) s].empty() || sources[(size_t) s].origin.isNotEmpty() ? 1 : 0;
+    return n;
+}
+
+void Sector9Processor::releaseExtras()
+{
+    // The keymap was rebuilt before this: nothing plays a freed slot (a voice still sounding keeps its sample
+    // until the audio thread has moved on, as for any replaced sample).
+    const int first = (int) diskZones.size();
+    std::vector<bool> used (extraOrigins.size(), false);
+    auto mark = [&] (const std::vector<int>& from) { for (int f : from) if (f >= first && f - first < (int) used.size()) used[(size_t) (f - first)] = true; };
+    mark (zoneFrom);
+    for (auto& s : undoSteps) if (s.zones.has_value()) mark (s.zones->from);
+    for (size_t n = 0; n < extraOrigins.size(); ++n)
+        if (! used[n] && extraOrigins[n].isNotEmpty())
+        {
+            setPad (extraSlots[n], {});
+            extraOrigins[n].clear();
+            extraSlots[n] = -1;
+        }
 }
 
 std::vector<int> Sector9Processor::usedExtras() const
@@ -1549,11 +1593,9 @@ bool Sector9Processor::applyZoneEdits (const juce::String& text, const juce::Str
         line.push_back (x);
     }
     {
-        int slot = zoneBase, fresh = 0;                                  // room for the outside samples not loaded yet?
-        for (int s : diskSlots) slot = juce::jmax (slot, s + 1);
-        for (int s : extraSlots) slot = juce::jmax (slot, s + 1);
+        int fresh = 0;                                                   // room for the outside samples not loaded yet?
         for (auto& o : outside) fresh += std::find (extraOrigins.begin(), extraOrigins.end(), o) == extraOrigins.end() ? 1 : 0;
-        if (slot + fresh > slotCount) return false;                      // too many: nothing is loaded, the zones stay
+        if (fresh > freeZoneSlots()) return false;                       // too many: nothing is loaded, the zones stay
     }
     std::vector<int> extra;                                              // each outside sample's extras index
     for (auto& o : outside)

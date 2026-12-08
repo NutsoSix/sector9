@@ -110,6 +110,7 @@ public:
     // Its index, or -1 with `error` saying why (no program loaded, the sample unreadable, every zone slot used).
     int addZoneFromDisk (const disk::Image&, const disk::SampleInfo&, juce::String& error);
     int missingZoneSamples() const;                            // outside samples whose disk was not found on reopen
+    int zoneSamplesLoaded() const;                             // zone slots holding a sample (or a MISSING one) now
     bool deleteZone (int i);                                   // false for the last zone: a program keeps one
     void revertProgram();
     void beginZoneGesture (const juce::String& what);
@@ -331,13 +332,17 @@ private:
     std::vector<int> zoneSlots;                                 // each zone's sample slot
     std::vector<int> diskSlots, zoneFrom;                       // each disk zone's slot; each live zone's disk zone
     // Samples from outside the program: zoneFrom diskZones.size() + n plays extraOrigins[n] from extraSlots[n].
-    // They only grow while a program is loaded (undo steps may still name them); a new program drops them.
-    // One whose disk is missing keeps its slot empty (its zones are silent, shown as MISSING) and its origin.
+    // One no zone and no undo step uses any more is freed after the next zone change (origin "", slot -1) and
+    // its entry and slot are used again; a new program drops them all. One whose disk is missing keeps its
+    // slot empty (its zones are silent, shown as MISSING) and its origin.
     std::vector<juce::String> extraOrigins;
     std::vector<int> extraSlots;
     int slotOf (int from) const { return from < (int) diskSlots.size() ? diskSlots[(size_t) from] : extraSlots[(size_t) from - diskSlots.size()]; }
     int extraFor (const juce::String& origin);                  // its extras index (loaded now if new); -1 when no slot is free
     std::vector<int> usedExtras() const;                        // extras the live zones play, in first-use order
+    void releaseExtras();                                       // free the extras nothing refers to
+    int freeZoneSlot() const;                                   // a zone slot no sample uses, or -1
+    int freeZoneSlots() const;
     bool zonesEdited = false, zoneGesture = false;
     int zoneVersion = 0;
     void recordZones (const juce::String& what);                // keep the zones as they are now for undo

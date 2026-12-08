@@ -682,4 +682,63 @@ void testProgram (int argc, char** argv)
                                               + juce::String (free) + " fit, and then + ZONE IN LAYERS says: " + full);
         }
     }
+
+    // 47. Outside samples are freed when nothing uses them. 200 rounds of: a sample that can't be read (it takes
+    //     a slot while it is tried), a real one added and its add undone. Without freeing, the slots would run
+    //     out after 125 rounds; with it, only KIT's 3 samples stay. A deleted outside zone keeps its sample while
+    //     its delete can still be undone, and undoing it plays again.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* akai = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        auto* ens = p.mount (fixtures.getChildFile ("ensoniq.img"), error);
+        const auto* kit = akai != nullptr ? akai->findProgram ("P:A/LIVE/KIT") : nullptr;
+        if (kit == nullptr || ens == nullptr || ens->samples.empty() || ! p.loadProgram (*akai, *kit, error))
+            check (false, "freeing outside samples: setup failed " + error);
+        else
+        {
+            const int base = p.zoneSamplesLoaded();
+            const size_t n = p.zoneList().size();
+            int addedAll = 0, most = 0;
+            for (int round = 0; round < 200; ++round)
+            {
+                disk::SampleInfo fake = ens->samples[0];
+                fake.id = "/NOWHERE/" + juce::String (round);
+                juce::String e1, e2;
+                p.addZoneFromDisk (*ens, fake, e1);                             // refused: could not read it
+                const auto& real = ens->samples[(size_t) round % ens->samples.size()];
+                if (p.addZoneFromDisk (*ens, real, e2) >= 0) ++addedAll;
+                most = juce::jmax (most, p.zoneSamplesLoaded());
+                p.undo();
+            }
+            check (base == 3 && addedAll == 200 && p.zoneSamplesLoaded() == base && p.zoneList().size() == n && most <= base + 2,
+                   "200 rounds of unreadable + added + undone outside samples: all 200 added, at most " + juce::String (most)
+                       + " zone samples loaded at once, " + juce::String (p.zoneSamplesLoaded()) + " after (KIT's " + juce::String (base) + ")");
+
+            juce::String e3;
+            const int z = p.addZoneFromDisk (*ens, ens->samples[0], e3);
+            auto y = p.zoneList()[(size_t) z];
+            y.loKey = y.hiKey = 100;
+            p.editZone (z, y);
+            auto sounds = [&] (int note)
+            {
+                const auto r = render (p, 48000.0, 4800, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, on (note) }, { 4799, off (note) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-4f || peak (r, 0, 1, 0, 4800) > 1e-4f;
+            };
+            const bool plays = sounds (100);
+            p.deleteZone (z);
+            const bool kept = ! sounds (100) && p.zoneSamplesLoaded() == base + 1;           // its delete can be undone
+            const bool back = p.undo() && sounds (100);
+            for (int k = 0; k < 20; ++k) { auto w = p.zoneList()[0]; w.tune = k % 2; p.editZone (0, w); }   // 20 steps push the add out
+            p.deleteZone (z);
+            for (int k = 0; k < 20; ++k) { auto w = p.zoneList()[0]; w.tune = k % 2; p.editZone (0, w); }   // and the delete
+            check (plays && kept && back && p.zoneSamplesLoaded() == base,
+                   "a deleted outside zone keeps its sample while undo can bring it back (and plays again when it does); "
+                   "once no undo step names it, it is freed: " + juce::String (p.zoneSamplesLoaded()) + " zone samples");
+        }
+    }
 }

@@ -247,8 +247,8 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   engine plays for Roland X-Fade and Akai S900 crossfades (two straight lines through 50 % at the midpoint):
   a soft and a hard snare can blend instead of switching. Zone slots: a program and its outside samples share
   128; a session naming more outside samples than fit loads none of them, and + ZONE IN LAYERS says when
-  every slot is in use. Outside samples stay loaded until another program is loaded, also when their zones
-  are deleted or undone.
+  every slot is in use. An outside sample is freed once no zone and no undo step uses it (after the next
+  zone change), so adding and undoing never fills the slots; loading another program frees them all.
 - OUTPUTS page: click a cell to route a pad (Auto or Out 1-16), click CHOKE to step its group.
 - PREFS page (shared by every instance, saved in the user folder): crate folders whose disk images mount
   on open, print folder, machine for new instances.
