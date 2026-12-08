@@ -24,12 +24,15 @@ still for steps 3-5.
 Already checked without a DAW (`Sector9HostTest`, see the README): the built VST3 scanned and loaded through
 JUCE's VST3 hosting; sound at 44.1-192 kHz with blocks of 16-4096 samples, whole and uneven; its saved state
 read into a second copy saves and sounds the same; the editor opened and closed during playback; SECTOR-9's
-220 parameters automated from another thread; bypass; copies loaded and freed. Not checked that way: any
+220 parameters automated from another thread; bypass; copies loaded and freed, and the DLL unloaded
+after. Not checked that way: any
 DAW's own behaviour, CLAP, and the window inside a DAW.
 
-Known from that test, not understood: the test program sometimes doesn't finish exiting (Windows can't end
-it for many minutes and it keeps SECTOR-9.vst3 open). It looks like a thread waiting in a driver, not
-SECTOR-9's code, but if your DAW stays in Task Manager after you quit it with SECTOR-9 in a project, say so.
+Found by that test and fixed (2026-12-08): after SECTOR-9's last copy in a host was closed and a new one
+opened while its DLL stayed loaded (as DAWs keep it), its timer thread could no longer be stopped, and the
+host then hung when quitting (in Task Manager, not responding, until ended there). Cause: the preferences,
+kept in a static juce::PropertiesFile, which is a juce::Timer. The test now checks the DLL unloads in that
+case too (steps 10-11), and step 10 below checks it in your DAW.
 
 ## 1. pluginval (5 min, no DAW)
 
@@ -107,6 +110,15 @@ the same at every rate and buffer size.
 - Bounce/export a few bars that use pads and a program.
 
 You should see: the render sounds the same as playback.
+
+## 10. Remove, add again, quit (2 min)
+
+- In a new project, add SECTOR-9 to a track and open its window; close the window.
+- Delete that track (no SECTOR-9 left in the project). Add SECTOR-9 to a new track and open its window again.
+- Quit the DAW (don't save).
+
+You should see: the DAW quits within a few seconds and is gone from Task Manager. Before the fix of 2026-12-08
+it could stay there, not responding.
 
 ## Report
 

@@ -7,8 +7,15 @@
 //   build/Sector9HostTest_artefacts/Release/Sector9HostTest.exe [PLUGIN.vst3] [FIXTURES] [SESSION.xml]
 // The plugin reads a temporary preferences file (SECTOR9_PREFS_FILE), never the user's own.
 // The editor shows in a window for a moment each time it opens.
+// It loads a copy of PLUGIN.vst3 from a temporary folder, never the built one: if this program ever gets
+// stuck while exiting (see the end of main), the build can still relink the plugin.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#if JUCE_WINDOWS
+ #define NOMINMAX
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
+#endif
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
@@ -189,15 +196,27 @@ int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI gui;
     const auto cwd = juce::File::getCurrentWorkingDirectory();
-    const auto pluginFile = cwd.getChildFile (argc > 1 ? argv[1] : "build/Sector9_artefacts/Release/VST3/SECTOR-9.vst3");
+    const auto builtPlugin = cwd.getChildFile (argc > 1 ? argv[1] : "build/Sector9_artefacts/Release/VST3/SECTOR-9.vst3");
     const auto fixtures   = cwd.getChildFile (argc > 2 ? argv[2] : "../out/fixtures");
     const auto session    = cwd.getChildFile (argc > 3 ? argv[3] : "Tests/sessions/session_v10.xml");
-    if (! pluginFile.exists() || ! fixtures.isDirectory() || ! session.existsAsFile())
+    if (! builtPlugin.exists() || ! fixtures.isDirectory() || ! session.existsAsFile())
     {
         std::cout << "usage: Sector9HostTest [PLUGIN.vst3] [FIXTURES] [SESSION.xml]   (missing: "
-                  << (! pluginFile.exists() ? pluginFile : ! fixtures.isDirectory() ? fixtures : session).getFullPathName() << ")" << std::endl;
+                  << (! builtPlugin.exists() ? builtPlugin : ! fixtures.isDirectory() ? fixtures : session).getFullPathName() << ")" << std::endl;
         return 2;
     }
+
+    // The copy that is loaded (a bundle folder, or a single .vst3 file), and the DLL inside it.
+    const auto copyDir = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("Sector9HostTest", "");
+    const auto pluginFile = copyDir.getChildFile (builtPlugin.getFileName());
+    if (! copyDir.createDirectory()
+        || ! (builtPlugin.isDirectory() ? builtPlugin.copyDirectoryTo (pluginFile) : builtPlugin.copyFileTo (pluginFile)))
+    {
+        std::cout << "can't copy " << builtPlugin.getFullPathName() << " to " << copyDir.getFullPathName() << std::endl;
+        return 2;
+    }
+    const auto pluginDll = pluginFile.isDirectory() ? pluginFile.getChildFile ("Contents/x86_64-win/" + pluginFile.getFileName()) : pluginFile;
+    std::cout << "loading a copy: " << pluginFile.getFullPathName() << std::endl;
 
     // The plugin's preferences: a fresh temporary file, set before its DLL is loaded.
     const auto prefs = juce::File::createTempFile (".settings");
@@ -417,14 +436,42 @@ int main (int argc, char* argv[])
         check (ok, "three rounds of two copies loaded, played, given an editor and unloaded");
     }
 
-    // As a DAW does, let the message loop finish what the plugin left queued before quitting.
-    // Known, not understood (2026-12-08): after all checks this program sometimes doesn't finish exiting.
-    // Windows can't end it (the kill is refused, it holds SECTOR-9.vst3 open for many minutes, so the
-    // plugin can't be relinked meanwhile), which points to a thread waiting in a driver rather than in
-    // SECTOR-9's code. Seen after step 5 (editor during playback); not when the plugin's DLL was unloaded
-    // before exit. See docs/HOST_CHECK.md.
+   #if JUCE_WINDOWS
+    // 10. With every copy freed (and the message loop run, as a DAW's goes on), Windows has unloaded the
+    //     plugin's DLL: nothing of SECTOR-9's (a thread, a window, a timer) keeps it in memory. Step 9 loads
+    //     each round right after the last one freed, while the DLL is still finishing its unload, so
+    //     a round may get the old DLL back half shut down; that must leave nothing running either.
+    const auto dllLoaded = [&] { return GetModuleHandleW (pluginDll.getFullPathName().toWideCharPointer()) != nullptr; };
     pump (500);
+    check (! dllLoaded(), "with every copy freed, Windows has unloaded the plugin's DLL");
+
+    // 11. As a DAW does: the DLL stays loaded while the last copy is closed and a new one opened (with its
+    //     editor), twice; once the DAW lets go of it, it unloads. Before 2026-12-08 it didn't: a juce::Timer
+    //     in a static (Prefs) restarted JUCE's timer thread after JUCE's shutdown with nothing to stop it,
+    //     and this program then hung when exiting, as a DAW would when quitting.
+    if (! dllLoaded())
+    {
+        const auto held = LoadLibraryW (pluginDll.getFullPathName().toWideCharPointer());
+        bool ok = held != nullptr;
+        for (int i = 0; i < 2 && ok; ++i)
+        {
+            auto x = load();
+            ok = x != nullptr && ! openEditor (*x, 150).isEmpty() && play (*x, 48000.0, 512, 0.2, { 36 }).finite;
+            x.reset();
+            pump (300);
+        }
+        if (held != nullptr) FreeLibrary (held);
+        pump (500);
+        check (ok && ! dllLoaded(), "a DLL kept loaded, the plugin closed and opened again twice: once let go, it unloads");
+    }
+   #endif
+
+    // If the DLL is still loaded now, this program may not finish exiting (see step 11): Windows ends its
+    // threads first, then the DLL's statics wait for them. It loads a copy of the plugin, so the build can
+    // still relink; end it with: Get-CimInstance Win32_Process -Filter "Name='Sector9HostTest.exe'" |
+    // Invoke-CimMethod -MethodName Terminate
     prefs.deleteFile();
+    copyDir.deleteRecursively();                            // fails, harmlessly, if the DLL is still loaded
     std::cout << passed << " passed, " << failed << " failed" << std::endl;
     return failed == 0 ? 0 : 1;
 }

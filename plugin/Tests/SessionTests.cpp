@@ -311,4 +311,37 @@ void testSession (int argc, char** argv)
                "and relinked; crates mount on opening although the session mounted disks, once per instance");
         tmp.deleteRecursively();
     }
+
+    // 51. Preferences share their file with the standalone app (its audio and MIDI setup, window position):
+    //     what SECTOR-9 saves or resets leaves those as they are, also the nested <DEVICESETUP>, and keeps
+    //     what the app wrote after SECTOR-9 read the file. Then the test's own preferences file again.
+    {
+        const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9-tests-shared.settings");
+        f.replaceWithText ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PROPERTIES>\n"
+                           "  <VALUE name=\"startMachine\" val=\"4\"/>\n  <VALUE name=\"windowX\" val=\"640\"/>\n"
+                           "  <VALUE name=\"audioSetup\">\n    <DEVICESETUP deviceType=\"ASIO\" audioDeviceRate=\"48000.0\">\n"
+                           "      <MIDIINPUT name=\"Keys\" identifier=\"a&amp;b\"/>\n    </DEVICESETUP>\n  </VALUE>\n</PROPERTIES>\n");
+        Prefs::useFile (f);
+        const bool read = Prefs::get().startMachine() == 4;
+        // The app saves its window position after SECTOR-9 read the file.
+        f.replaceWithText (f.loadFileAsString().replace ("val=\"640\"", "val=\"700\""));
+        Prefs::get().setAutoAudition (true);
+        auto xml = juce::parseXML (f);
+        auto value = [&] (const char* name) -> juce::XmlElement* { if (xml != nullptr) for (auto* e : xml->getChildWithTagNameIterator ("VALUE"))
+                                                                       if (e->getStringAttribute ("name") == name) return e; return nullptr; };
+        auto* setup = value ("audioSetup") != nullptr ? value ("audioSetup")->getChildByName ("DEVICESETUP") : nullptr;
+        const bool kept = setup != nullptr && setup->getStringAttribute ("deviceType") == "ASIO"
+                          && setup->getChildByName ("MIDIINPUT") != nullptr && setup->getChildByName ("MIDIINPUT")->getStringAttribute ("identifier") == "a&b"
+                          && value ("windowX") != nullptr && value ("windowX")->getStringAttribute ("val") == "700"
+                          && value ("autoAudition") != nullptr && value ("autoAudition")->getStringAttribute ("val") == "1";
+        Prefs::get().reset();
+        xml = juce::parseXML (f);
+        const bool reset = value ("startMachine") == nullptr && value ("autoAudition") == nullptr && value ("windowX") != nullptr
+                           && value ("audioSetup") != nullptr && value ("audioSetup")->getChildByName ("DEVICESETUP") != nullptr
+                           && Prefs::get().startMachine() == -1 && ! Prefs::get().autoAudition();
+        check (read && kept && reset, "preferences share the standalone app's file: a save keeps its audio setup (nested XML) and what it "
+                                      "wrote since; RESET clears only SECTOR-9's own");
+        f.deleteFile();
+        useTestPrefs();
+    }
 }

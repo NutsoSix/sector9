@@ -304,7 +304,9 @@ plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --write-session out
 cd plugin && build/Sector9HostTest_artefacts/Release/Sector9HostTest.exe   # the built SECTOR-9.vst3 loaded as a DAW
                                                                       # does: sound at 44.1-192 kHz and blocks 16-4096,
                                                                       # state into a second copy, editor during playback,
-                                                                      # automation, bypass, unloading
+                                                                      # automation, bypass, unloading (the DLL
+                                                                      # unloads, also when a host keeps it loaded);
+                                                                      # loads a copy, so a stuck run never blocks a build
 ```
 
 What only a host shows (scanning, a real window, transport, automation, saving the project, several
