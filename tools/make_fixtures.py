@@ -364,7 +364,11 @@ def build(out, efe_dir=None, real_dir=None):
     d.add_file(er.ROOT_DIR, 'STRINGS', 0x03, i1)
     d.add_file(sub, 'BELLS', 0x03, i2, scatter=True)
     img = d.finish()
-    for fn, data in (('ensoniq.img', img), ('ensoniq.ede', te.to_giebler(img, 1600))):
+    # .gkh as Ensoniq's EPS-16 Plus factory disks have it: "TDDFI", tag count, geometry tag 0x0A (80 tracks,
+    # 2 sides, 10 sectors of 512 bytes), data-offset tag 0x0B, then the image
+    gkh = (b'TDDFI' + struct.pack('<H', 2) + bytes([0x0A, 0x05]) + struct.pack('<4H', 80, 2, 10, 512)
+           + bytes([0x0B, 0x0B, 0x00, 0x80, 0x0C, 0x00]) + struct.pack('<I', 28) + img)
+    for fn, data in (('ensoniq.img', img), ('ensoniq.ede', te.to_giebler(img, 1600)), ('ensoniq.gkh', gkh)):
         open(os.path.join(out, fn), 'wb').write(data)
         man[fn] = ensoniq_manifest(os.path.join(out, fn))
     efe = bytearray(512); efe[:2] = b'\r\n'; efe[0x31], efe[0x32] = 0x1A, 0x03

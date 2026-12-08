@@ -12,7 +12,7 @@ using Shared = Sector9Editor::Shared;
 namespace
 {
 const juce::String dragPrefix = "S9SAMPLE|";
-const juce::StringArray imageExtensions { ".iso", ".bin", ".img", ".efe", ".ede", ".eda", ".out", ".s50", ".s55", ".s33", ".w30", ".hfe" };
+const juce::StringArray imageExtensions { ".iso", ".bin", ".img", ".efe", ".ede", ".eda", ".gkh", ".out", ".s50", ".s55", ".s33", ".w30", ".hfe" };
 const juce::StringArray audioExtensions { ".wav", ".aif", ".aiff", ".flac" };
 
 juce::String noteName (int n) { return juce::MidiMessage::getMidiNoteName (n, true, true, 3); }

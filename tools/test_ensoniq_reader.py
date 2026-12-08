@@ -139,6 +139,16 @@ def run():
     d = open(wp, 'rb').read(); i = d.index(b'smpl')
     check(struct.unpack_from('<III', d, i + 44 + 4) == (1, 1000, 2499), 'bidirectional loop, inclusive end')
 
+    # .gkh: geometry and offset tags read; a missing tag, another sector size or a short file is not a .gkh
+    body = bytes(range(256)) * (1600 * B // 256)
+    def gkh(tracks=80, size=512, off=28, tags=(0x0A, 0x0B), cut=0):
+        g = {0x0A: bytes([0x0A, 5]) + struct.pack('<4H', tracks, 2, 10, size),
+             0x0B: bytes([0x0B, 0x0B, 0, 0x80, 0x0C, 0]) + struct.pack('<I', off)}
+        raw = b'TDDFI' + struct.pack('<H', len(tags)) + b''.join(g[t] for t in tags) + body
+        return raw[:len(raw) - cut]
+    check(er.gkh_body(gkh()) == body and er.gkh_body(gkh(tags=(0x0B, 0x0A))) == body, 'gkh: tags in either order')
+    check(all(er.gkh_body(x) is None for x in (gkh(tags=(0x0A,)), gkh(size=1024), gkh(cut=1), gkh(off=40), b'TDDF')),
+          'gkh: no offset tag, 1024-byte sectors, a short file, an offset past the data: not read')
     junk = os.path.join(tmp, 'junk.img'); open(junk, 'wb').write(bytes(1600 * B))
     try: er.EnsoniqImage(junk); check(False, 'junk rejected')
     except ValueError: check(True, '')

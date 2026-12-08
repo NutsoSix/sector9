@@ -36,7 +36,9 @@ Verification status:
   against the 30 EPS factory instruments (all 41 wavesamples). ASR-10: the real OS 3.53 disk
   (archive.org, HFE capture plus a separately made sector image; our HFE decoder reproduces the image
   byte for byte) carries 9 instruments: all 45 samples decode identically in Python and C++.
-  EPS-16 Plus: Ensoniq's 15 factory disks (archive.org, the .IMG set; the .GKH copies are not read).
+  EPS-16 Plus: Ensoniq's 15 factory disks (archive.org, as .IMG and as Giebler .GKH: the .GKH
+  container has no published description; its tags are read as those 15 files show them, and each one's
+  disk is its .IMG byte for byte, so both read the same samples in Python and C++).
   245 of their 295 wavesamples decode identically in Python and C++. The other 50 store a sample period
   of 0 (35) or 1 (15), which is no rate (12 = 52.1 kHz is the family's highest); their audio is present
   and looks like audio, but where the EPS-16 Plus keeps their rate is not documented, so they are left
@@ -179,7 +181,7 @@ place it is set: hosts' plugin info, file properties, PREFS > ABOUT, the footer)
 built from, written by `plugin/cmake/BuildInfo.cmake` at each build. "+" in the footer ("+ local changes"
 in ABOUT) means the plugin's files differed from that commit. Quote the footer when reporting a problem.
 
-- **Reads disks directly**: Akai S900/S950 floppies and S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.bin/.efe), Roland S-7xx and
+- **Reads disks directly**: Akai S900/S950 floppies and S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.gkh/.bin/.efe), Roland S-7xx and
   Roland S-50/S-550/S-330/W-30, and HFE floppy captures of any of the floppy formats. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
 - **ENGINE page** (design/Main.dc.html): disk browser, loop view, machine (DAC) picker, drive /
   release / output, Pads or Keys mode, 16 pads. Drag a sample from the browser or library onto a

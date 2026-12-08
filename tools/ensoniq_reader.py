@@ -9,7 +9,7 @@ only; this file shares no code with it.
   python ensoniq_reader.py wav      SOURCE OUTDIR          instruments -> WAV with root key and loops
 SOURCE is a disk image or a single .efe instrument file.
 
-Images: raw .img/.iso (512-byte blocks), CD .bin (2352-byte Mode 1 sectors), Giebler .ede/.eda.
+Images: raw .img/.iso (512-byte blocks), CD .bin (2352-byte Mode 1 sectors), Giebler .ede/.eda and .gkh.
 
 Instrument parameters follow Ensoniq's "EPS External Command Specification" (MKB2, June 1989):
 every value sits in the high byte of a big-endian 16-bit word. On disk each parameter block is a
@@ -50,6 +50,24 @@ class Entry:
     def kind(self): return TYPES.get(self.type, 'type 0x%02X' % self.type)
 
 
+def gkh_body(raw):
+    """Giebler .gkh: "TDDFI", a u16 tag count at 6, then 10-byte tags from 8; tag 0x0A holds the geometry (u16
+    tracks, sides, sectors, sector size from +2), tag 0x0B the image data's offset (u32 at +6); the disk follows
+    as a plain image. No published description was found: this is what Ensoniq's 15 EPS-16 Plus factory disks
+    in .gkh show, each one's data identical to the same disk as .img. None when it is not such a file."""
+    if raw[:5] != b'TDDFI' or len(raw) < 8: return None
+    geo = off = None
+    for t in range(int.from_bytes(raw[6:8], 'little')):
+        e = raw[8 + 10 * t:18 + 10 * t]
+        if len(e) < 10: return None
+        if e[0] == 0x0A: geo = [int.from_bytes(e[k:k + 2], 'little') for k in (2, 4, 6, 8)]
+        if e[0] == 0x0B: off = int.from_bytes(e[6:10], 'little')
+    if geo is None or off is None: return None
+    size = geo[0] * geo[1] * geo[2] * geo[3]
+    if geo[3] != BLOCK or size == 0 or off + size > len(raw): return None
+    return raw[off:off + size]
+
+
 class EnsoniqImage:
     def __init__(self, path):
         with open(path, 'rb') as f:
@@ -67,6 +85,9 @@ class EnsoniqImage:
 
     # ---------- image containers ----------
     def _unwrap(self, raw):
+        gkh = gkh_body(raw)
+        if gkh is not None:
+            return gkh, 'Giebler .gkh disk image, %d blocks' % (len(gkh) // BLOCK)
         if raw[:2] == b'\r\n' and len(raw) > 0x200 and raw[0x4E:0x50] == b'\r\n':
             kind = raw[0x1FF]
             mo, n = {0x03: (0xA0, 1600), 0x07: (0xA0, 1600), 0xCB: (0x60, 3200), 0xCC: (0x60, 3200)}.get(kind, (0, 0))

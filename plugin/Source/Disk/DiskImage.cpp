@@ -526,6 +526,7 @@ public:
             return true;
         }
         unwrapGiebler();
+        unwrapGkh();
         if (format.isEmpty()) format = unwrapBin (bytes) ? "Ensoniq CD-ROM (.bin)" : "Ensoniq disk image";
         auto sig = [&] (size_t blk, size_t o, const char* s) { return bytes[blk * block + o] == (u8) s[0] && bytes[blk * block + o + 1] == (u8) s[1]; };
         if (! (sig (1, 38, "ID") && sig (2, 28, "OS") && sig (4, 510, "DR") && sig (5, 510, "FB")))
@@ -534,6 +535,31 @@ public:
         std::set<unsigned> seen;
         walk (3, "", seen, 0);
         return true;
+    }
+
+    // Giebler .gkh: "TDDFI", a u16 tag count at 6, 10-byte tags from 8; tag 0x0A the geometry (u16 tracks,
+    // sides, sectors, sector size from +2), tag 0x0B the data offset (u32 at +6); the disk follows as a plain
+    // image. Not published: what Ensoniq's 15 EPS-16 Plus factory disks in .gkh show (each one's data is the
+    // same disk's .img byte for byte); tools/ensoniq_reader.py gkh_body() has the same rules.
+    void unwrapGkh()
+    {
+        if (! (bytes.n >= 8 && std::memcmp (bytes.p, "TDDFI", 5) == 0)) return;
+        auto u16le = [&] (size_t o) { return (size_t) (bytes[o] | bytes[o + 1] << 8); };
+        size_t geo[4] = {}, off = 0;
+        bool hasGeo = false, hasOff = false;
+        const size_t tags = u16le (6);
+        for (size_t t = 0; t < tags; ++t)
+        {
+            const size_t e = 8 + 10 * t;
+            if (e + 10 > bytes.n) return;
+            if (bytes[e] == 0x0A) { for (int k = 0; k < 4; ++k) geo[k] = u16le (e + 2 + 2 * (size_t) k); hasGeo = true; }
+            if (bytes[e] == 0x0B) { off = (size_t) le32 (bytes, e + 6); hasOff = true; }
+        }
+        const size_t size = geo[0] * geo[1] * geo[2] * geo[3];
+        if (! hasGeo || ! hasOff || geo[3] != block || size == 0 || off > bytes.n || size > bytes.n - off) return;
+        juce::MemoryBlock m (bytes.p + off, size);
+        bytes.own (std::move (m));
+        format = "Ensoniq Giebler .gkh disk image";
     }
 
     void unwrapGiebler()
