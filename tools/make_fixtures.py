@@ -9,7 +9,7 @@ implementations must agree sample for sample.
       --real DIR: real disk images (any supported format; .HFE floppy captures first go through
                   hfe_to_img.py). They stay where they are: the manifest only points at them.
 """
-import json, os, struct, sys
+import json, math, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import akai_reader as ar, ensoniq_reader as er, roland_reader as r7, roland12_reader as r12
 import test_akai_reader as ta, test_ensoniq_reader as te, test_roland_reader as t7, test_roland12_reader as t12
@@ -40,6 +40,41 @@ def akai_manifest(path):
                 timed = [l for l in s.loops if 0 < l[3] < 9999]
                 loop = s.held[0][:2] if s.held else (timed[0][:2] if timed else None)
                 out.append(entry(f'{p.letter}/{v.name}/{f.name}', s.rate, s.root, loop, s.pcm))
+    return out
+
+
+def akai900_zones(path):
+    """Every S900 program's zones, from akai_reader.parse_program900: per keygroup the soft sample, then the
+    loud one. Velocity switch: soft below it, loud from it; with the crossfade flag both cover every velocity
+    and fade (soft out, loud in) through the 50 % velocity (64 unless flag bit 5 sets one). Loudness is capped at
+    +12 dB (a gain of 4), as the plugin caps every zone's level. The C++ reader
+    must build the same zones. A zone whose sample is not on the disk (or does not read) is left out; a program
+    left with none is listed empty (the plugin lists no such program)."""
+    img, out = ar.AkaiImage(path), {}
+    on_disk = {e['id'] for e in akai_manifest(path)}
+    for p in img.partitions:
+        for v in p.volumes:
+            for f in v.files:
+                if f.type != ord('P') or v.type != 'S900': continue
+                try: groups = ar.parse_program900(img.read_file(p, f))
+                except ValueError: continue
+                zones = []
+                for g in groups:
+                    fade = bool(g['flags'] & 0x02)
+                    mid = min(max(g['mid'], 1), 126) if g['flags'] & 0x20 else 64
+                    for which, s in (('soft', g['soft']), ('loud', g['loud'])):
+                        if s is None or f'{p.letter}/{v.name}/{s[0]}' not in on_disk: continue
+                        if fade: vlo, vhi, vf = 1, 127, (2 if which == 'soft' else 1)
+                        elif which == 'soft':
+                            if g['switch'] == 0: continue
+                            vlo, vhi, vf = 1, min(127, g['switch'] - 1), 0
+                        else:
+                            if g['switch'] >= 128: continue
+                            vlo, vhi, vf = max(1, g['switch']), 127, 0
+                        zones.append({'id': '/' + s[0], 'lo': g['lo'], 'hi': g['hi'], 'up': False, 'vlo': vlo, 'vhi': vhi,
+                                      's9': {'tune': s[1], 'db': min(s[2], 20 * math.log10(4)), 'fix': bool(g['flags'] & 1),
+                                             'pm': 4 if g['flags'] & 0x08 else 0, 'vf': vf, 'mid': mid if fade else None}})
+                out[f'P:{p.letter}/{v.name}/{f.name}'] = zones
     return out
 
 
@@ -475,6 +510,7 @@ def build(out, efe_dir=None, real_dir=None):
             (60, 96, 0, 0x22, 80, ('FLUTE C3', 0, 0), ('ZAP', -8, 0)),
             (97, 108, 0, 0x09, 64, None, ('ZAP', 0, 0))]), 0)])
     man['s900.img'] = akai_manifest(p)
+    man['s900.img#zones'] = akai900_zones(p)
 
     # The Akai floppy again as an HFE capture (MFM, 80 tracks x 2 sides x 5 or 10 x 1024 bytes): the plugin
     # must read the same samples from it.
@@ -494,6 +530,11 @@ def build(out, efe_dir=None, real_dir=None):
             man['real/' + fn + '#path'] = os.path.abspath(src)
             if open(src, 'rb').read(16)[4:14] == b'S770 MR25A' and open(src, 'rb').read(16)[15] in (0, ord('2'), ord('3')):
                 man['real/' + fn + '#zones'] = roland7_zones(src)             # S-7xx patches, performances
+            try:                                            # S900 / S950 disks: every program's zones
+                z9 = akai900_zones(src)
+                if z9: man['real/' + fn + '#zones'] = z9
+            except Exception:
+                pass
             try:                                            # Ensoniq disks: every instrument's patch-0 zones
                 img = er.EnsoniqImage(src)
                 zones = {'P:' + e.path + '/': ensoniq_patch0(img.read(e)) for e in img.walk() if e.type == 0x03 and not e.multi}

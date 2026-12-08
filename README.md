@@ -91,8 +91,13 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   (median neighbour correlation 0.96). The C++ reader's 511 programs (2346 zones): every zone names a
   sample on its disk with valid key and velocity ranges; 89 % play their sample within an octave of its
   own pitch, and the rest are drum kits and deliberate re-uses (FL BASS plays its E, A and D samples again
-  above the split). Not checked on real disks: the compressed data format (none of the 181 uses it) and
-  the program fields against a second reader (the Python reader lists S900 programs only by name).
+  above the split). The Python reader now reads S900 programs too (akai_reader.parse_program900, from the
+  field list): on all 512 programs on those disks, 2351 zones, it and C++ give the same keys, velocities,
+  tune, loudness, transpose-off, one-shot and crossfade. Loudness reads as a signed step centred on 0 (1361
+  zones at 0, from -32 to +50); 96 zones (4 %) ask for more than +12 dB (up to +18.75), and SECTOR-9 caps
+  every zone at +12 dB, so those play quieter than asked. The 0.375 dB step is from the documentation and
+  is not checked against a real S900. Not checked on real disks: the compressed data format (none of the
+  181 uses it).
 - Ensoniq instruments, by their patch settings (EPS External Command Specification, MKB2, 7.1-7.2):
   patch 0 (no patch button held) is the program; patches 1-3, when they select other layers, are offered
   too, as "NAME [P1]" etc. A patch plays its layers that sound on key-down (word 21); each layer adds its

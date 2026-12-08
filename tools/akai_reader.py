@@ -335,6 +335,30 @@ def parse_sample900(raw, compressed, entry_name=None):
                   alternate=mode == ord('A'), reverse=raw[43] == ord('R'))
 
 
+def parse_program900(raw):
+    """S900 / S950 program (akaiutil_file.h; Akai's S900 SysEx specification has the same fields): a 38-byte
+    header with the keygroup count at byte 23, then 70-byte keygroups. In a keygroup: 0 high key, 1 low key,
+    2 velocity switch (a velocity at or above it plays the loud sample: 0 means every velocity, 128 none),
+    18 flags (bit 0 transpose off, bit 1 velocity crossfade, bit 3 one-shot trigger, bit 5 the crossfade's
+    50 % velocity is set), 38 that velocity; the soft sample: name 24-33, tune 42-43 (signed, 1/16 semitone),
+    loudness 45 (signed, 0.375 dB steps); the loud sample: name 46-55, tune 64-65, loudness 67.
+    Returns a list of keygroups: dict(lo, hi, switch, flags, mid, soft, loud), each sample (name, tune in
+    semitones, loudness in dB) or None when its name is blank."""
+    if len(raw) < 38: raise ValueError('too short for an S900 program')
+    n = raw[23]
+    if len(raw) < 38 + 70 * n: raise ValueError(f'shorter than its {n} keygroups')
+    groups = []
+    for k in range(n):
+        g = raw[38 + 70 * k:38 + 70 * (k + 1)]
+        def smp(name_at, tune_at, loud_at):
+            nm = s900_name(g[name_at:name_at + 10])
+            if not nm: return None
+            return nm, struct.unpack_from('<h', g, tune_at)[0] / 16, struct.unpack_from('b', g, loud_at)[0] * 0.375
+        groups.append(dict(lo=min(g[0], g[1]), hi=max(g[0], g[1]), switch=min(g[2], 128), flags=g[18], mid=g[38],
+                           soft=smp(24, 42, 45), loud=smp(46, 64, 67)))
+    return groups
+
+
 def read_sample(img, p, f):
     """Any Akai sample file: S900 ('S') or S1000/S3000 ('s')."""
     raw = img.read_file(p, f)

@@ -60,8 +60,10 @@ int main (int argc, char** argv)
                 const auto* prog = img != nullptr ? img->findProgram (entry.name.toString()) : nullptr;
                 if (want->isEmpty()) { check (prog == nullptr, key + " " + entry.name.toString() + ": no sounding layers, no program"); continue; }
                 bool same = prog != nullptr && (int) prog->zones.size() == want->size();
+                juce::String where = prog == nullptr ? " - no such program" : (same ? "" : " - C++ has " + juce::String ((int) prog->zones.size()));
                 for (int i = 0; same && i < want->size(); ++i)
                 {
+                    where = " - first difference at zone " + juce::String (i);
                     const auto& z = prog->zones[(size_t) i];
                     const auto& w = (*want)[i];
                     same = z.sampleId.endsWith (w["id"].toString()) && z.loKey == (int) w["lo"] && z.hiKey == (int) w["hi"]
@@ -70,8 +72,26 @@ int main (int argc, char** argv)
                         && (! w.hasProperty ("kt") || (std::abs (z.keyTrack - (double) w["kt"]) < 1e-9 && z.panMode == (int) w["pm"]
                                                        && std::abs (z.tune - (double) w["tune"]) < 1e-9))
                         && z.channel == (w.hasProperty ("ch") ? (int) w["ch"] : 0);
+                    if (same && w.hasProperty ("s9"))                // S900: tune, loudness, transpose off, one-shot, crossfade
+                    {
+                        const auto& s9 = w["s9"];
+                        same = std::abs (z.tune - (double) s9["tune"]) < 1e-9
+                               && std::abs (juce::Decibels::gainToDecibels (z.level, -200.0f) - (float) (double) s9["db"]) < 1e-3f
+                               && z.fixedPitch == (bool) s9["fix"] && z.playMode == (int) s9["pm"] && z.velFade == (int) s9["vf"]
+                               && (s9["mid"].isVoid() || z.fadeMid == (int) s9["mid"]);
+                    }
                 }
-                check (same, key + " " + entry.name.toString() + ": zones agree with the Python reader (" + juce::String (want->size()) + " zones)");
+                if (same) where.clear();
+                else if (prog != nullptr && where.contains ("zone "))
+                {
+                    const int i = where.fromLastOccurrenceOf (" ", false, false).getIntValue();
+                    const auto& z = prog->zones[(size_t) i];
+                    where << " (C++: " << z.sampleId << " " << z.loKey << "-" << z.hiKey << " vel " << z.loVel << "-" << z.hiVel
+                          << " tune " << z.tune << " dB " << juce::Decibels::gainToDecibels (z.level, -200.0f) << " fix " << (int) z.fixedPitch
+                          << " pm " << z.playMode << " vf " << z.velFade << " mid " << z.fadeMid << "; Python: "
+                          << juce::JSON::toString ((*want)[i], true) << ")";
+                }
+                check (same, key + " " + entry.name.toString() + ": zones agree with the Python reader (" + juce::String (want->size()) + " zones)" + where);
                 ++zonesChecked;
             }
             continue;
