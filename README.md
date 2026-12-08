@@ -44,9 +44,12 @@ Verification status:
   and looks like audio, but where the EPS-16 Plus keeps their rate is not documented, so they are left
   out with a note ("no usable sample rate stored") rather than played at a wrong speed (period 1 read
   as 625 kHz before). This loses most of NYLON GUITAR and ROCK STEEL, and all of OB-8*, HIP ORCH HIT,
-  DEMO OB and DIST DEMO. Unverified lead: pitch against root key puts the period-20 samples (read as
-  31,250 Hz) nearer the EPS-16 Plus's 29.8 kHz playback rate, period 1 near 42 kHz and period 0 near
-  46 kHz; if the 29.8 kHz reading holds, EPS-16 Plus samples play about 0.8 semitone sharp. Not changed.
+  DEMO OB and DIST DEMO. The rate formula itself holds on the EPS-16 Plus: its manual's lowest and
+  highest rates, 11.2 and 44.6 kHz, are exactly periods 56 and 14, and these disks store 14 too; period
+  20 (31,250 Hz) is an original-EPS rate, as most of this library was. (A pitch-against-root-key estimate
+  had suggested 29.8 kHz for period 20; it is too coarse to stand against that, so nothing was changed.)
+  Where the rate of the period 0 / 1 wavesamples is kept would be in Ensoniq's EPS16+ External Command
+  Specification v1.30, which was not found in a public copy.
 - Roland S-7xx: CD/hard-disk layout from samplerdisc (verified there on nine real CD-ROMs);
   rate code, loop mode and root key from the S-760 Emulator's firmware work. Floppies measured on 54
   real ones (Roland's S-770 library RSB-L701..L711 from the sgroup.ca archive; one more, L705_3, is a
