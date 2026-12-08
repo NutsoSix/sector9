@@ -2,6 +2,7 @@
 // Fixtures and manifest come from tools/make_fixtures.py:
 //   python tools/make_fixtures.py out/fixtures [folder of real .efe files]
 //   Sector9DiskTests out/fixtures
+#include <set>
 #include "../Source/Disk/DiskImage.h"
 #include <cstdio>
 
@@ -198,6 +199,36 @@ int main (int argc, char** argv)
                  && strP->zones[0].panMode == 1 && kitP->zones[2].panMode == 0 && kitP->zones[0].keyTrack == 0.0 && kitP->zones[1].keyTrack == 1.0,
                "roland_cd.iso: S-7xx patches: stereo slots panned -32 / +32 play hard left / right; pan 33 is random per hit; "
                "slot tune; pitch key follow 0/8 (fixed) and 8/8");
+        const auto* perf = r7 != nullptr ? r7->findProgram ("F:0") : nullptr;
+        juce::String partsText;
+        if (perf != nullptr)
+            for (auto& part : perf->parts)
+                partsText << part.patch << "/" << part.channel << "/" << part.loKey << "-" << part.hiKey << ";";
+        check (perf != nullptr && partsText == "DRM:Kit/1/21-108;STR:Strings/2/60-108;",
+               "roland_cd.iso: performance CMB:Split lists the parts that play (" + partsText + "), not the part that receives no MIDI");
+        if (const auto real = images->getProperty ("real/northstar.iso#path").toString(); real.isNotEmpty() && juce::File (real).existsAsFile())
+        {
+            // On the Drumscapes CD every performance lists its parts, each within the documented ranges, and every
+            // zone is on one of its parts' channels.
+            auto cd = disk::open (juce::File (real), error);
+            int perfs = 0, bad = 0, partCount = 0;
+            for (auto& pr : cd != nullptr ? cd->programs : std::vector<disk::Program>())
+            {
+                if (! pr.id.startsWith ("F:")) continue;
+                ++perfs;
+                partCount += (int) pr.parts.size();
+                std::set<int> chans;
+                for (auto& part : pr.parts)
+                {
+                    chans.insert (part.channel);
+                    bad += (part.channel < 1 || part.channel > 16 || part.loKey < 21 || part.hiKey > 108 || part.loKey > part.hiKey || part.patch.isEmpty()) ? 1 : 0;
+                }
+                bad += pr.parts.empty() ? 1 : 0;
+                for (auto& z : pr.zones) bad += chans.count (z.channel) == 0 ? 1 : 0;
+            }
+            check (perfs == 171 && bad == 0, "northstar.iso: all " + juce::String (perfs) + " performances list their parts (" + juce::String (partCount)
+                                                 + " in all), in range, covering every zone's channel; problems: " + juce::String (bad));
+        }
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;
         check (patch != nullptr && patch->zones.size() == 2 && patch->zones[0].sampleId == "I11" && patch->zones[0].loKey == 12

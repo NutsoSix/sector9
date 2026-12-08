@@ -1112,7 +1112,8 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         loadB.setButtonText (prog ? juce::String ("LOAD PROGRAM -> KEYS") : "LOAD TO PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2));
         folderB.setButtonText (prog ? "CLEAR PROGRAM" : "LOAD FOLDER -> PADS 1-16");
         auditionB.setEnabled (! prog);
-        wave.emptyText = prog ? "PROGRAM: PLAY IT IN KEYS MODE" : "SELECT A SAMPLE";
+        const bool parts = prog && ! sh.program()->parts.empty();          // a performance: its parts are listed there instead
+        wave.emptyText = parts ? juce::String() : prog ? "PROGRAM: PLAY IT IN KEYS MODE" : "SELECT A SAMPLE";
         const auto* s = sh.sample();
         juce::String error;
         if (s != nullptr && sh.image->load (*s, previewAudio, error)) wave.set (&previewAudio, s->loopStart, s->loopEnd);
@@ -1129,6 +1130,24 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         lcdText (g, "MOUNTED " + juce::String (sh.proc.mounted().size()) + " IMAGES - " + juce::String (total) + " SAMPLES - "
                       + juce::String (rows.size()) + " SHOWN", stat, col::titleBar, 18.0f, juce::Justification::centredRight);
 
+        if (const auto* pr = sh.program(); pr != nullptr && ! pr->parts.empty())
+        {
+            // A performance: each part that plays, with its patch, MIDI channel and key range
+            auto r = getLocalArea (&preview, wave.getBoundsInParent()).reduced (8, 6);
+            const int rowsFit = r.getHeight() / 16;
+            const int n = (int) pr->parts.size();
+            const int shown = n <= rowsFit ? n : rowsFit - 1;
+            for (int i = 0; i < shown; ++i)
+            {
+                const auto& part = pr->parts[(size_t) i];
+                auto row = r.removeFromTop (16);
+                lcdText (g, "CH" + juce::String (part.channel) + " " + noteName (part.loKey) + ".." + noteName (part.hiKey),
+                         row.removeFromRight (110), col::dim, 15.0f, juce::Justification::centredRight);
+                lcdText (g, part.patch.toUpperCase(), row, col::cyan, 15.0f);
+            }
+            if (shown < n) lcdText (g, "+" + juce::String (n - shown) + " MORE PARTS - ALL ON LAYERS", r.removeFromTop (16), col::dim, 15.0f);
+        }
+
         auto lcd = previewInfoArea();
         lcdBox (g, lcd.toFloat());
         auto r = lcd.reduced (10, 6);
@@ -1139,7 +1158,17 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
             for (auto& z : pr->zones) { lo = juce::jmin (lo, z.loKey); hi = juce::jmax (hi, z.hiKey); vsplit += (z.loVel > 1 || z.hiVel < 127) ? 1 : 0; }
             line ("PROGRAM " + pr->name.toUpperCase(), col::amber);
             line (sh.imageFile (sh.image).getFileName().toUpperCase() + " - " + family (*sh.image), col::cyan);
-            line (juce::String ((int) pr->zones.size()) + " ZONES - " + noteName (lo) + " TO " + noteName (hi), col::cyan);
+            if (! pr->parts.empty())
+            {
+                juce::Array<int> chans;
+                for (auto& part : pr->parts) chans.addIfNotAlreadyThere (part.channel);
+                chans.sort();
+                juce::StringArray cs;
+                for (int c : chans) cs.add (juce::String (c));
+                line (juce::String ((int) pr->parts.size()) + " PARTS ON CH " + cs.joinIntoString (",") + " - " + juce::String ((int) pr->zones.size()) + " ZONES",
+                      col::cyan);
+            }
+            else line (juce::String ((int) pr->zones.size()) + " ZONES - " + noteName (lo) + " TO " + noteName (hi), col::cyan);
             line (vsplit > 0 ? juce::String (vsplit) + " VELOCITY-SPLIT ZONES" : juce::String ("NO VELOCITY SPLITS"), col::cyan);
             if (pr->note.isNotEmpty()) line (pr->note.toUpperCase(), col::dim);
         }

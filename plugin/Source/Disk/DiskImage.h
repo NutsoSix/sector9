@@ -49,6 +49,8 @@ struct Program
 {
     juce::String id, name, folder, note;
     std::vector<Zone> zones;
+    struct Part { juce::String patch; int channel = 0, loKey = 0, hiKey = 127; };
+    std::vector<Part> parts;     // a multitimbral setup's parts that play (Roland S-7xx performances), in part order
 };
 
 // The image's bytes: memory-mapped when they can be read as they are, decoded into memory when

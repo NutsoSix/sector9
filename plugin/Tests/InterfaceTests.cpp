@@ -64,6 +64,15 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
     // LAYERS with a Roland performance: zones on two MIDI channels, the channel button and the CHANNEL row
     if (const auto* perf = p.mounted()[2].image->findProgram ("F:0"); perf != nullptr && p.loadProgram (*p.mounted()[2].image, *perf, error))
     {
+        st.image = p.mounted()[2].image.get(); st.sampleId = {}; st.programId = perf->id;
+        st.notify();
+        e->showPage (1);
+        {
+            auto shot = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+            juce::FileOutputStream ls (outDir.getChildFile ("library_performance.png"));
+            ls.setPosition (0); ls.truncate();
+            juce::PNGImageFormat().writeImageToStream (shot, ls);
+        }
         e->showPage (0);
         e->showPage (6);                                        // shown afresh: the page refits to the new program
         auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);

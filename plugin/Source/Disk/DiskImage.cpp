@@ -911,6 +911,7 @@ public:
                     any = true;
                 }
                 parts += any ? 1 : 0;
+                if (any) p.parts.push_back ({ patch.name, channel, lo, hi });
             }
             if (! unplayed.empty())
             {

@@ -122,6 +122,9 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   The rest of the record is 0xFF: the extended parameters (EQ, part output, part pan) are not on the disk.
   Each part that receives MIDI plays its patch's zones on its own MIDI channel, clipped to its key range;
   parts set not to receive are left out. Not played: part level (no documented curve) and part fades.
+  In LIBRARY a selected performance lists its parts that play (patch, MIDI channel, key range) and the
+  channels used; on the CD every performance's parts are within the documented ranges and cover every
+  zone's channel.
   Python and C++ build the same zones, channels included, for all 171 performances on the CD. Edited and
   added zones keep their part's channel in a saved session (each is rebuilt from its disk zone); tested by
   reopening and playing.
