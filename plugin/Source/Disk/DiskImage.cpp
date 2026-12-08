@@ -857,6 +857,10 @@ public:
             s.folder = label.isNotEmpty() ? label : juce::String ("Samples");
             const int code = bytes[o + 0x2C];
             if (code >= 0 && code < 8) s.rate = rates[code];
+            // Code 16 is undocumented; 221 samples of the real L7xx floppies use it. Measured: their pitched
+            // percussion (kalimba, marimba, gamelan, vibes, xylophone, glockenspiel, tubular bells; 4 sets)
+            // sounds on its patch keys within 6 cents at 48 kHz, 1.47 semitones flat at 44.1 kHz.
+            else if (code == 16) s.rate = 48000;
             else { s.rate = 44100; s.note = "unknown rate code " + juce::String (code) + ", played at 44.1 kHz"; }
             s.root = bytes[o + 0x2D];
             if (! floppy && (size_t) r.count * cluster > bytes.n)

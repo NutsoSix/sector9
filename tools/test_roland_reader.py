@@ -110,7 +110,7 @@ def run():
     img_bytes, pcms = build_hd([
         ('STR:Vln Mt1 G_4', 30000, (20000, 29990), 0, 1, 67, 0, False),
         ('PAD:Wide Pad\x7fL', 12000, (4000, 11990), 0, 3, 60, 0, True),     # scattered chain, 22.05 kHz
-        ('KIK:TV Kik 2', 3000, (0, 2999), 2, 0, 60, 0, False),              # one-shot, 48 kHz
+        ('KIK:TV Kik 2', 3000, (0, 2999), 2, 16, 60, 0, False),             # one-shot, code 16 (48 kHz, measured)
         ('BRS:Cut Short', 15000, (100, 14990), 0, 6, 58, 1, False),         # declares more than 1 cluster
         ('PAD:Wide PadR', 12000, (4000, 11990), 0, 3, 60, 0, False),    # right side of the pair
     ])

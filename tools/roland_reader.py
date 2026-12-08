@@ -28,7 +28,11 @@ import stereo_join
 MAGIC = b'S770 MR25A'
 BLOCK = 512
 CLUSTER = 9216                                     # 18 blocks
-RATES = {0: 48000, 1: 44100, 2: 24000, 3: 22050, 4: 30000, 5: 15000, 6: 32000, 7: 16000}
+RATES = {0: 48000, 1: 44100, 2: 24000, 3: 22050, 4: 30000, 5: 15000, 6: 32000, 7: 16000,
+         # 16: undocumented; on 221 samples of the real L7xx floppies. Measured: their pitched percussion
+         # (kalimba, marimba, gamelan, vibes, xylophone, glockenspiel, tubular bells; 4 sets) plays on its
+         # patch keys within 6 cents at 48 kHz, 1.47 semitones flat at 44.1 kHz.
+         16: 48000}
 LOOP_MODES = {0: 'forward loop', 2: 'one-shot'}   # 1, 3-6 exist but are not yet named
 HD = dict(fat=1028, sdir=1644, sparm=4780, data=5548)
 FL = dict(perf_dir=9, patch_dir=11, partial_dir=15, sdir=23, perf=39, patch=71, partial=135, sparm=199, data=252)

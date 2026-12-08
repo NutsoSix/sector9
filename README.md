@@ -53,7 +53,12 @@ Verification status:
 - Roland S-7xx: CD/hard-disk layout from samplerdisc (verified there on nine real CD-ROMs);
   rate code, loop mode and root key from the S-760 Emulator's firmware work. Floppies measured on 54
   real ones (Roland's S-770 library RSB-L701..L711 from the sgroup.ca archive; one more, L705_3, is a
-  broken zip there, and L703_4 / L703_5 are the same disk twice). Real disc: Northstar "Drumscapes" (archive.org): all 1391 samples decode
+  broken zip there, and L703_4 / L703_5 are the same disk twice). Rate code 16, which no source names, is on 221
+  of their samples; read as 48 kHz because it is measured: the pitched percussion among them (kalimba,
+  marimba, gamelan, vibes, xylophone, glockenspiel, tubular bells, on 4 sets) sounds on its patch keys
+  within 6 cents at 48 kHz and 1.47 semitones flat at 44.1 kHz, the rate played before. As a control,
+  samples with documented codes measure on their keys (medians within 0.07 semitones). The same set's
+  strings sound 20-50 cents sharp at 48 kHz (as recorded, presumably: one library, every note alike). Real disc: Northstar "Drumscapes" (archive.org): all 1391 samples decode
   identically in Python and C++ and look like audio (median neighbour correlation 0.93; the low ones are
   hi-hats and cymbals).
 - Akai: cross-checked against samplerdisc's notes from 44 real CD-ROMs (partition table, deleted
@@ -173,11 +178,12 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   a byte per part at +0x10 names the patch, both by number on the disk; partials are as on CD. On the 54:
   all 167 patch and 661 partial names match their directories, every key map and all 982 sample slots name
   what exists (each sample's name starts as its partial's), and all 162 parts name a patch; "MLT:Rock MLT
-  Set" puts six patches on channels 1-6 and its drum kit on 10. Its guitar patch "Rc E GT" stacks E2,
-  A2 and E3 samples by velocity, all with root C4, at +18.50, +20.39 and +18.36: together a power chord
-  E2-B2-E3, as its fourth sample (a recorded chord) is, so the semitone fields read right; the whole stack
-  sits about 1.5 semitones above the samples' names, which depends on the fine byte's unit (read as cents,
-  not checked). Python and C++ read the same zones for all
+  Set" puts six patches on channels 1-6 and its drum kit on 10. Its guitar patch "Rc E GT" checks the
+  tune bytes: its E2, A2 and E3 samples (24 kHz, root C4) measure F1 +52, A#1 +64 and F2 +61 cents
+  (spectral peaks of their harmonics), and with the patch's +18.50, +20.39 and +18.36 (semitones, then
+  the fine byte as cents) key C4 sounds C3 +2, G3 +3 and C4 -2 cents: a power chord in tune within 3
+  cents, an octave below the key as guitar is written. Without the fine byte all three are 36-48 cents
+  flat, so the fine byte is cents. Python and C++ read the same zones for all
   of them. Not checked: low-density (720 KB) S-7xx floppies (none found; the reader assumes the same map).
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
