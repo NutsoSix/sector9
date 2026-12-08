@@ -36,6 +36,15 @@ Verification status:
   against the 30 EPS factory instruments (all 41 wavesamples). ASR-10: the real OS 3.53 disk
   (archive.org, HFE capture plus a separately made sector image; our HFE decoder reproduces the image
   byte for byte) carries 9 instruments: all 45 samples decode identically in Python and C++.
+  EPS-16 Plus: Ensoniq's 15 factory disks (archive.org, the .IMG set; the .GKH copies are not read).
+  245 of their 295 wavesamples decode identically in Python and C++. The other 50 store a sample period
+  of 0 (35) or 1 (15), which is no rate (12 = 52.1 kHz is the family's highest); their audio is present
+  and looks like audio, but where the EPS-16 Plus keeps their rate is not documented, so they are left
+  out with a note ("no usable sample rate stored") rather than played at a wrong speed (period 1 read
+  as 625 kHz before). This loses most of NYLON GUITAR and ROCK STEEL, and all of OB-8*, HIP ORCH HIT,
+  DEMO OB and DIST DEMO. Unverified lead: pitch against root key puts the period-20 samples (read as
+  31,250 Hz) nearer the EPS-16 Plus's 29.8 kHz playback rate, period 1 near 42 kHz and period 0 near
+  46 kHz; if the 29.8 kHz reading holds, EPS-16 Plus samples play about 0.8 semitone sharp. Not changed.
 - Roland S-7xx: CD/hard-disk layout from samplerdisc (verified there on nine real CD-ROMs);
   rate code, loop mode and root key from the S-760 Emulator's firmware work. Floppies measured on 54
   real ones (Roland's S-770 library RSB-L701..L711 from the sgroup.ca archive; one more, L705_3, is a

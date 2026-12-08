@@ -146,6 +146,8 @@ class EnsoniqImage:
 
 
 # ---------- instruments (EPS External Command Specification, MKB2 1989) ----------
+MIN_PERIOD = 12                       # sample period in 1.6 us units: 12 = 52.1 kHz, the EPS family's
+                                      # highest rate; less (0 and 1 on EPS-16 Plus factory disks) is no rate
 BLK_HDR = 10                          # disk-only header before each RAM parameter block
 INST_WORDS, LAYER_WORDS, WS_WORDS = 323, 107, 139
 LOOP_MODES = {0: 'forward, no loop', 1: 'backward, no loop', 2: 'loop forward', 3: 'loop bidirectional', 4: 'loop and release'}
@@ -193,7 +195,7 @@ def parse_instrument(b: bytes):
         if not o or o + BLK_HDR + 2 * WS_WORDS > len(b): continue
         period = _hi(b, o, 131)
         ws = Wavesample(k, layer_of.get(k, 0), _name(b, o), _hi(b, o, 80), _hi(b, o, 132), _hi(b, o, 133),
-                        round(1 / (period * 1.6e-6)) if period else 0, _hi(b, o, 114),
+                        round(1 / (period * 1.6e-6)) if period >= MIN_PERIOD else 0, _hi(b, o, 114),
                         _hi32(b, o, 115) >> 9, _hi32(b, o, 119) >> 9, _hi32(b, o, 123) >> 9, _hi32(b, o, 127) >> 9,
                         _hi(b, o, 12))
         if not ws.copy_of:
@@ -221,7 +223,9 @@ def export_instrument(data, outdir, label):
     for ws in wss:
         if ws.copy_of:
             continue                                       # shares audio with another wavesample
-        if not ws.rate or not ws.pcm or len(ws.pcm) < 2 * ws.end:
+        if not ws.rate:
+            print(f'  skip WS{ws.number}: no usable sample rate stored (its audio is there)'); continue
+        if not ws.pcm or len(ws.pcm) < 2 * ws.end:
             print(f'  skip WS{ws.number}: audio missing (multi-disk part or damaged file)'); continue
         os.makedirs(d, exist_ok=True)
         fn = f'WS{ws.number:03d} {note(ws.key_lo)}-{note(ws.key_hi)} root {note(ws.root)}.wav'.replace('#', 's')

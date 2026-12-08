@@ -654,7 +654,12 @@ public:
             if (hi (b, o, 12) != 0) continue;                         // copy: shares another wavesample's audio
             const int period = hi (b, o, 131), end = (int) (hi32 (b, o, 119) >> 9);
             const size_t audio = o + blkHdr + 2 * (size_t) wsWords;
-            if (period == 0 || end <= 0 || audio + 2 * (size_t) end > b.size()) { notes.add (prefix + "WS" + juce::String (k) + ": audio missing"); continue; }
+            // A period under 12 (1.6 us units; 12 = 52.1 kHz, the EPS family's highest rate) is no rate:
+            // Ensoniq's own EPS-16 Plus factory disks store 0 or 1 on 50 of their 295 wavesamples, audio
+            // present. Where their rate is kept is not documented, so they are left out rather than played
+            // at a wrong speed.
+            if (period < 12) { notes.add (prefix + "WS" + juce::String (k) + ": no usable sample rate stored (sample period " + juce::String (period) + "), left out"); continue; }
+            if (end <= 0 || audio + 2 * (size_t) end > b.size()) { notes.add (prefix + "WS" + juce::String (k) + ": audio missing"); continue; }
             SampleInfo s;
             s.id = prefix + "WS" + juce::String (k).paddedLeft ('0', 3);
             s.folder = folder.isEmpty() ? inst : folder;

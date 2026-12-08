@@ -224,6 +224,12 @@ def ensoniq_patch0(b):
             lo, hi = max(first, lo_key), min(last, hi_key)
             if hi < lo: continue
             copy = er._hi(b, wo, 12)
+            # the readers leave out a wavesample with no sample period (no rate) or whose audio runs past the
+            # file, and so its zones: seen on Ensoniq's EPS-16 Plus factory disks (period 0 or 1, audio present)
+            so = er._ptr(b, 61 + 2 * copy) if copy else wo
+            if not so or so + er.BLK_HDR + 2 * er.WS_WORDS > len(b): continue
+            s_end = er._hi32(b, so, 119) >> 9
+            if er._hi(b, so, 131) < er.MIN_PERIOD or s_end <= 0 or so + er.BLK_HDR + 2 * er.WS_WORDS + 2 * s_end > len(b): continue
             out.append({'id': 'WS%03d' % (copy or w), 'lo': lo, 'hi': hi, 'up': up})
     return out
 
