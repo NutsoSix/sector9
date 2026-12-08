@@ -62,7 +62,9 @@ with the transport running and stopped both work. No clicks at note starts beyon
 
 ## 4. A program on the keys
 
-- In LIBRARY select a program (the Akai kit, P:A/LIVE/KIT) and click LOAD PROGRAM -> KEYS.
+- In LIBRARY click the program row `[P] KIT` (amber, at the top of the list; folder A / LIVE, 4 ZN; type KIT
+  in the search box if the list is long). The button under the preview, which reads LOAD TO PAD 01 while a
+  sample is selected, now reads LOAD PROGRAM -> KEYS: click it.
 - Play across the keyboard; open LAYERS, drag a zone, play again; click UNDO.
 
 You should see: the mode switches to KEYS; the zones on LAYERS play where they are drawn; the drag is
@@ -70,7 +72,7 @@ heard at once and UNDO puts it back.
 
 ## 5. A Roland performance
 
-- Drag `roland_cd.iso` in; in LIBRARY, folder "Performances / CMB", select CMB:Split and click LOAD PROGRAM -> KEYS.
+- Drag `roland_cd.iso` in; in LIBRARY, folder "Performances / CMB", click the row `[P] CMB:SPLIT` and click LOAD PROGRAM -> KEYS.
 - On channel 1 play C1 (kit) and C4 (nothing: the strings are on channel 2).
 - On LAYERS click PARTS: OWN CHANNEL so it reads PARTS: ANY CHANNEL; play C4 on channel 1 again.
 
