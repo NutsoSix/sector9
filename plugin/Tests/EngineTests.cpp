@@ -284,6 +284,17 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
             juce::PNGImageFormat().writeImageToStream (img, os);
         }
     }
+    // LAYERS with a Roland performance: zones on two MIDI channels, the channel button and the CHANNEL row
+    if (const auto* perf = p.mounted()[2].image->findProgram ("F:0"); perf != nullptr && p.loadProgram (*p.mounted()[2].image, *perf, error))
+    {
+        e->showPage (0);
+        e->showPage (6);                                        // shown afresh: the page refits to the new program
+        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream os (outDir.getChildFile ("layers_performance.png"));
+        os.setPosition (0); os.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, os);
+        if (const auto* kit = akai.findProgram ("P:A/LIVE/KIT"); kit != nullptr) p.loadProgram (akai, *kit, error);   // as the pages after expect
+    }
     // MIDI learn: OUTPUT follows CC 7, KEYS PAD waits for a controller (label and status bar say so)
     p.setMidiMap ("1:7=output;1:20=machine/rel64;1:22=mode/soft;1:23=" + Sector9Processor::padParam (st.pad, "out") + "/rel2c;1:24="
                   + Sector9Processor::padParam (st.pad, "choke"));
@@ -1877,6 +1888,63 @@ int main (int argc, char** argv)
                 knob = std::abs (p.params.getRawParameterValue ("macro1")->load() - 0.5f) < 1e-3f;
             }
             check (step && fr && bar && src && knob, "MOD by click: step 3 on, FREE RUNNING, ON BAR, slot 1 source MACRO 1, the MACRO 1 knob at 50 %");
+        }
+    }
+
+    // 39b. LAYERS and MIDI channels, by mouse, on the CMB:Split performance (kit on channel 1, strings on 2): the
+    //      channel button steps ALL -> 1 -> 2 -> ALL; with channel 1 shown a drag on the strings zone does nothing;
+    //      the CHANNEL row's + moves the strings zone to channel 3, which then plays there only and is saved.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* perf = img != nullptr ? img->findProgram ("F:0") : nullptr;
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+        int strings = -1;
+        if (perf != nullptr && e != nullptr && p.loadProgram (*img, *perf, error))
+            for (size_t i = 0; i < p.zoneList().size(); ++i) if (p.zoneList()[i].channel == 2) strings = (int) i;
+        if (strings < 0) check (false, "LAYERS channel test: setup failed " + error);
+        else
+        {
+            e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+            e->setVisible (true);
+            e->showPage (6);
+            juce::String seen;
+            for (int k = 0; k < 4; ++k)
+            {
+                auto* b = buttonNamed (e, k == 0 || k == 3 ? "ALL CHANNELS" : "CHANNEL " + juce::String (k));
+                seen << (b != nullptr ? "y" : "n");
+                if (k < 3) press (e, b);
+            }
+            press (e, buttonNamed (e, "ALL CHANNELS"));                           // channel 1 shown
+            const auto before = p.zoneList()[(size_t) strings];
+            const auto box = e->layersZoneBox (strings);
+            drag (e, box.getCentre(), box.getCentre() + juce::Point<int> (60, 0));
+            const bool ignored = p.zoneList()[(size_t) strings].loKey == before.loKey && p.undoName().isEmpty();
+            press (e, buttonNamed (e, "CHANNEL 1"));                              // channel 2
+            press (e, buttonNamed (e, "CHANNEL 2"));                              // all
+            drag (e, box.getCentre(), box.getCentre());                           // select the strings zone
+            const bool plus = press (e, buttonNamed (e, "+", 9)) && p.zoneList()[(size_t) strings].channel == 3;
+            auto sounds = [&] (Sector9Processor& q, int ch, int note)
+            {
+                const auto r = render (q, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (ch, note, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (ch) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-3f || peak (r, 0, 1, 0, 4800) > 1e-3f;
+            };
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const bool saved = q.zoneList().size() > (size_t) strings && q.zoneList()[(size_t) strings].channel == 3
+                               && sounds (q, 3, 72) && ! sounds (q, 2, 72);
+            check (seen == "yyyy" && ignored && plus && saved,
+                   "LAYERS by mouse: channel button ALL/1/2/ALL (" + seen + "), a zone of a hidden channel ignores drags, CHANNEL + moves "
+                   "the strings to channel 3, which plays there after reopening the session");
         }
     }
 

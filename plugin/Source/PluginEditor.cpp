@@ -1811,20 +1811,26 @@ struct LayersPage : juce::Component, private juce::Timer
     Shared& sh;
     Panel gridP { "KEY x VELOCITY - DRAG EDGES TO RESIZE, MIDDLE TO MOVE" }, side { "ZONE" };
     juce::TextButton revertB { "REVERT TO DISK" }, auditionB { "> AUDITION" }, prevB { "<" }, nextB { ">" },
-                     addB { "+ ZONE" }, deleteB { "DELETE" }, undoB { "UNDO" };
+                     addB { "+ ZONE" }, deleteB { "DELETE" }, undoB { "UNDO" }, chanB { "ALL CHANNELS" };
     juce::OwnedArray<juce::TextButton> steps;
+    int showChannel = 0;                          // 0 all zones; else only zones on this MIDI channel (and on any)
     int sel = 0, drag = 0, lastCount = -1, lastVersion = -1;       // drag: 0 none, 1 lo key, 2 hi key, 3 lo vel, 4 hi vel, 5 move
+    juce::String lastProgram;                                      // another program with as many zones also refits the view
     disk::Zone dragFrom;
     juce::Point<int> dragAt;
     struct Row { const char* name; int field; double step; };
     static constexpr Row rows[] = { { "LO KEY", 0, 1 }, { "HI KEY", 1, 1 }, { "LO VEL", 2, 1 }, { "HI VEL", 3, 1 },
-                                    { "ROOT", 4, 1 }, { "TUNE", 5, 1 }, { "FINE", 5, 0.01 }, { "PAN", 6, 0.1 }, { "LEVEL", 7, 1 } };
+                                    { "ROOT", 4, 1 }, { "TUNE", 5, 1 }, { "FINE", 5, 0.01 }, { "PAN", 6, 0.1 }, { "LEVEL", 7, 1 },
+                                    { "CHANNEL", 8, 1 } };
 
     explicit LayersPage (Shared& s) : sh (s)
     {
         for (auto* c : { (juce::Component*) &gridP, (juce::Component*) &side }) { addAndMakeVisible (c); c->setInterceptsMouseClicks (false, true); }
         gridP.setInterceptsMouseClicks (false, false);
         for (auto* b : { &revertB, &auditionB, &prevB, &nextB, &addB, &deleteB, &undoB }) side.addAndMakeVisible (b);
+        addChildComponent (chanB);
+        chanB.setTooltip ("Show the zones of one MIDI channel (a Roland performance plays each part on its own channel)");
+        chanB.onClick = [this] { nextChannel(); };
         revertB.onClick = [this] { sh.proc.revertProgram(); sh.say ("zones back as on the disk (undo brings the edits back)"); update(); };
         addB.setTooltip ("Add a zone: a copy of the selected one, or one for any sample of the program");
         addB.onClick = [this] { addMenu(); };
@@ -1838,8 +1844,8 @@ struct LayersPage : juce::Component, private juce::Timer
         undoB.setTooltip ("Undo the last change (zones and pads share one undo list; Ctrl+Z)");
         undoB.onClick = [this] { PadWave::undo (sh); update(); };
         auditionB.onClick = [this] { audition(); };
-        prevB.onClick = [this] { select (sel - 1); };
-        nextB.onClick = [this] { select (sel + 1); };
+        prevB.onClick = [this] { selectShown (-1); };
+        nextB.onClick = [this] { selectShown (1); };
         for (int r = 0; r < (int) std::size (rows); ++r)
             for (int d : { -1, 1 })
             {
@@ -1850,12 +1856,47 @@ struct LayersPage : juce::Component, private juce::Timer
         startTimerHz (10);
     }
     int count() const { return (int) sh.proc.zoneList().size(); }
+    std::vector<int> channelsUsed() const                     // the channels zones are set to, in order (0 = any)
+    {
+        std::vector<int> c;
+        for (auto& z : sh.proc.zoneList()) if (std::find (c.begin(), c.end(), z.channel) == c.end()) c.push_back (z.channel);
+        std::sort (c.begin(), c.end());
+        return c;
+    }
+    bool shown (const disk::Zone& z) const { return showChannel == 0 || z.channel == 0 || z.channel == showChannel; }
+    void showChannels()                                       // the channel button, when any zone is on its own channel
+    {
+        const auto used = channelsUsed();
+        const bool any = used.size() > 1 || (! used.empty() && used[0] != 0);
+        if (std::find (used.begin(), used.end(), showChannel) == used.end() && showChannel != 0)
+        { showChannel = 0; chanB.setButtonText ("ALL CHANNELS"); }
+        chanB.setVisible (any);
+    }
+    void nextChannel()
+    {
+        std::vector<int> c;
+        for (int ch : channelsUsed()) if (ch > 0) c.push_back (ch);
+        const auto it = std::upper_bound (c.begin(), c.end(), showChannel);
+        showChannel = it == c.end() ? 0 : *it;
+        chanB.setButtonText (showChannel == 0 ? juce::String ("ALL CHANNELS") : "CHANNEL " + juce::String (showChannel));
+        if (sel < count() && ! shown (sh.proc.zoneList()[(size_t) sel]))
+            for (int i = 0; i < count(); ++i) if (shown (sh.proc.zoneList()[(size_t) i])) { sel = i; break; }
+        repaint();
+    }
     void select (int i) { if (count() > 0) { sel = (i + count()) % count(); repaint(); } }
+    void selectShown (int d)
+    {
+        for (int k = 1; k <= count(); ++k)
+        {
+            const int i = ((sel + d * k) % count() + count()) % count();
+            if (shown (sh.proc.zoneList()[(size_t) i])) { select (i); return; }
+        }
+    }
     void timerCallback() override
     {
         if (! isShowing()) return;
-        if (count() != lastCount) update();
-        else if (sh.proc.zonesVersion() != lastVersion) { lastVersion = sh.proc.zonesVersion(); repaint(); }
+        if (count() != lastCount || sh.proc.programName() != lastProgram) update();
+        else if (sh.proc.zonesVersion() != lastVersion) { lastVersion = sh.proc.zonesVersion(); showChannels(); repaint(); }
         undoB.setEnabled (sh.proc.undoName().isNotEmpty());
         deleteB.setEnabled (count() > 1);
     }
@@ -1888,9 +1929,11 @@ struct LayersPage : juce::Component, private juce::Timer
     {
         lastCount = count();
         lastVersion = sh.proc.zonesVersion();
+        lastProgram = sh.proc.programName();
         sel = juce::jlimit (0, juce::jmax (0, count() - 1), sel);
         fitView();
         for (auto* c : side.getChildren()) c->setVisible (count() > 0);
+        showChannels();
         repaint();
     }
     void visibilityChanged() override { if (isVisible()) update(); }
@@ -1926,6 +1969,7 @@ struct LayersPage : juce::Component, private juce::Timer
         side.setBounds (b.removeFromRight (300));
         b.removeFromRight (10);
         gridP.setBounds (b);
+        chanB.setBounds (gridP.getBounds().reduced (12).removeFromTop (20).removeFromRight (150));
         auto c = side.content().withTrimmedTop (92);
         auto nav = side.content().removeFromTop (24);
         prevB.setBounds (nav.removeFromLeft (28)); nextB.setBounds (nav.removeFromRight (28));
@@ -1963,7 +2007,8 @@ struct LayersPage : juce::Component, private juce::Timer
             case 5: return (z.tune >= 0 ? "+" : "") + juce::String ((int) std::trunc (z.tune)) + " ST";
             case 6: return (z.tune >= 0 ? "+" : "-") + juce::String (juce::roundToInt (std::abs (z.tune - std::trunc (z.tune)) * 100.0)) + " CT";
             case 7: return std::abs (z.pan) < 0.005f ? juce::String ("C") : (z.pan < 0 ? "L" : "R") + juce::String (juce::roundToInt (std::abs (z.pan) * 100));
-            default: return z.level <= 0.0f ? juce::String ("-INF") : juce::String (juce::Decibels::gainToDecibels (z.level), 1) + " DB";
+            case 8: return z.level <= 0.0f ? juce::String ("-INF") : juce::String (juce::Decibels::gainToDecibels (z.level), 1) + " DB";
+            default: return z.channel == 0 ? juce::String ("ANY") : juce::String (z.channel);
         }
     }
     void step (int r, int d)
@@ -1980,6 +2025,7 @@ struct LayersPage : juce::Component, private juce::Timer
             case 4: z.root = (z.root < 0 ? sh.proc.zoneSource (sel).root : z.root) + d; break;
             case 5: z.tune = std::round ((z.tune + s) * 100.0) / 100.0; break;
             case 6: z.pan = (float) (std::round ((z.pan + s) * 10.0) / 10.0); break;
+            case 8: z.channel = juce::jlimit (0, 16, z.channel + d); break;
             default: z.level = juce::Decibels::decibelsToGain (std::round (juce::Decibels::gainToDecibels (z.level, -60.0f)) + (float) s, -60.0f); break;
         }
         sh.proc.editZone (sel, z);
@@ -1991,10 +2037,11 @@ struct LayersPage : juce::Component, private juce::Timer
         const auto& z = sh.proc.zoneList()[(size_t) sel];
         const int note = juce::jlimit (z.loKey, z.hiKey, z.root >= 0 ? z.root : sh.proc.zoneSource (sel).root);
         const int vel = (z.loVel + z.hiVel) / 2;
-        sh.proc.keyboard.noteOn (1, note, (float) vel / 127.0f);
+        const int ch = z.channel > 0 ? z.channel : 1;                       // a performance part sounds on its own channel
+        sh.proc.keyboard.noteOn (ch, note, (float) vel / 127.0f);
         auto alive = sh.alive;
         auto* proc = &sh.proc;
-        juce::Timer::callAfterDelay (1200, [alive, proc, note] { if (*alive) proc->keyboard.noteOff (1, note, 0.0f); });
+        juce::Timer::callAfterDelay (1200, [alive, proc, note, ch] { if (*alive) proc->keyboard.noteOff (ch, note, 0.0f); });
     }
 
     void paintOverChildren (juce::Graphics& g) override
@@ -2031,10 +2078,16 @@ struct LayersPage : juce::Component, private juce::Timer
         {
             const auto r = box (zs[(size_t) i]);
             const auto c = zs[(size_t) i].onRelease ? col::amber : col::cyan;
+            if (! shown (zs[(size_t) i])) { g.setColour (col::dim.withAlpha (0.3f)); g.drawRect (r, 1.0f); continue; }   // another channel
             g.setColour (c.withAlpha (i == sel ? 0.45f : 0.16f));
             g.fillRect (r);
             g.setColour (c.withAlpha (i == sel ? 1.0f : 0.5f));
             g.drawRect (r, i == sel ? 2.0f : 1.0f);
+            if (chanB.isVisible() && zs[(size_t) i].channel > 0 && r.getWidth() > 18 && r.getHeight() > 14 && i != sel)
+            {
+                g.setFont (Fonts::text (9.0f));
+                g.drawText ("CH" + juce::String (zs[(size_t) i].channel), r.toNearestInt().reduced (2), juce::Justification::bottomRight, false);
+            }
         }
         if (sel < (int) zs.size())
         {
@@ -2086,7 +2139,7 @@ struct LayersPage : juce::Component, private juce::Timer
         for (int i = 0; i < (int) zs.size(); ++i)            // the smallest box under the mouse, the selected one first
         {
             const auto r = box (zs[(size_t) i]);
-            if (! r.expanded (e).contains (p.toFloat())) continue;
+            if (! shown (zs[(size_t) i]) || ! r.expanded (e).contains (p.toFloat())) continue;
             const float area = r.getWidth() * r.getHeight() * (i == sel ? 0.0f : 1.0f);
             if (area < best) { best = area; zone = i; }
         }

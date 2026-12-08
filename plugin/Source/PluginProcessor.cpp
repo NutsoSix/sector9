@@ -1263,7 +1263,7 @@ void Sector9Processor::rebuildKeymap()
 static bool sameZone (const disk::Zone& a, const disk::Zone& b)
 {
     return a.loKey == b.loKey && a.hiKey == b.hiKey && a.loVel == b.loVel && a.hiVel == b.hiVel && a.root == b.root
-        && std::abs (a.tune - b.tune) < 1e-9 && a.pan == b.pan && a.level == b.level;
+        && std::abs (a.tune - b.tune) < 1e-9 && a.pan == b.pan && a.level == b.level && a.channel == b.channel;
 }
 
 static disk::Zone clampZone (disk::Zone z)
@@ -1272,6 +1272,7 @@ static disk::Zone clampZone (disk::Zone z)
     z.loVel = juce::jlimit (1, 127, z.loVel);   z.hiVel = juce::jlimit (z.loVel, 127, z.hiVel);
     z.root = juce::jlimit (-1, 127, z.root);    z.tune = juce::jlimit (-96.0, 96.0, z.tune);
     z.pan = juce::jlimit (-1.0f, 1.0f, z.pan);  z.level = juce::jlimit (0.0f, 4.0f, z.level);
+    z.channel = juce::jlimit (0, 16, z.channel);
     return z;
 }
 
@@ -1377,7 +1378,7 @@ juce::String Sector9Processor::zoneEditsText() const
         const auto& z = liveZones[i];
         rows.add (juce::String (zoneFrom[i]) + "|" + juce::String (z.loKey) + "," + juce::String (z.hiKey) + "," + juce::String (z.loVel) + ","
                   + juce::String (z.hiVel) + "," + juce::String (z.root) + "," + juce::String (z.tune, 4) + "," + juce::String (z.pan, 4) + ","
-                  + juce::String (z.level, 5));
+                  + juce::String (z.level, 5) + "," + juce::String (z.channel));
     }
     return rows.joinIntoString (";");
 }
@@ -1401,10 +1402,11 @@ bool Sector9Processor::applyZoneEdits (const juce::String& text)
         else if (rows.size() != (int) diskZones.size()) return false;    // old rows: one per disk zone
         if (d < 0 || d >= (int) diskZones.size()) return false;          // made for another version of the program
         const auto f = juce::StringArray::fromTokens (body, ",", {});
-        if (f.size() != 8) return false;
+        if (f.size() != 8 && f.size() != 9) return false;                 // 8: before version 5, no channel
         auto z = diskZones[(size_t) d];
         z.loKey = f[0].getIntValue(); z.hiKey = f[1].getIntValue(); z.loVel = f[2].getIntValue(); z.hiVel = f[3].getIntValue();
         z.root = f[4].getIntValue(); z.tune = f[5].getDoubleValue(); z.pan = f[6].getFloatValue(); z.level = f[7].getFloatValue();
+        if (f.size() == 9) z.channel = f[8].getIntValue();
         zones.push_back (clampZone (z));
         from.push_back (d);
     }
