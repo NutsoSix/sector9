@@ -65,9 +65,10 @@ public:
     // Sessions carry a version: 1 = saved before versions (no "version" property), 2 = numbered,
     // 3 = MACRO 1-4 parameters, free LFO and bar-locked steps in the MOD text, 4 = pad names ("name0".."name15";
     // before, a reopened slice was named by its range, "STR LONG 1250-2500" for "STR LONG S02"), 5 = a zone's MIDI
-    // channel as a ninth field of the zone text (before, a zone always kept its disk zone's channel). A session from a
+    // channel as a ninth field of the zone text (before, a zone always kept its disk zone's channel), 6 = the
+    // "partchannels" parameter (play channel-set zones on any channel; older sessions get its default, own channel). A session from a
     // newer version loads what this one knows and ignores the rest; loadedSessionVersion() says which it was.
-    static constexpr int sessionVersion = 5;
+    static constexpr int sessionVersion = 6;
     int loadedSessionVersion() const { return loadedVersion; }
 
     // Message thread only.

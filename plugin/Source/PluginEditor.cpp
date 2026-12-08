@@ -1811,7 +1811,8 @@ struct LayersPage : juce::Component, private juce::Timer
     Shared& sh;
     Panel gridP { "KEY x VELOCITY - DRAG EDGES TO RESIZE, MIDDLE TO MOVE" }, side { "ZONE" };
     juce::TextButton revertB { "REVERT TO DISK" }, auditionB { "> AUDITION" }, prevB { "<" }, nextB { ">" },
-                     addB { "+ ZONE" }, deleteB { "DELETE" }, undoB { "UNDO" }, chanB { "ALL CHANNELS" };
+                     addB { "+ ZONE" }, deleteB { "DELETE" }, undoB { "UNDO" }, chanB { "ALL CHANNELS" },
+                     anyB { "PARTS: OWN CHANNEL" };
     juce::OwnedArray<juce::TextButton> steps;
     int showChannel = 0;                          // 0 all zones; else only zones on this MIDI channel (and on any)
     int sel = 0, drag = 0, lastCount = -1, lastVersion = -1;       // drag: 0 none, 1 lo key, 2 hi key, 3 lo vel, 4 hi vel, 5 move
@@ -1829,6 +1830,15 @@ struct LayersPage : juce::Component, private juce::Timer
         gridP.setInterceptsMouseClicks (false, false);
         for (auto* b : { &revertB, &auditionB, &prevB, &nextB, &addB, &deleteB, &undoB }) side.addAndMakeVisible (b);
         addChildComponent (chanB);
+        addChildComponent (anyB);
+        anyB.setTooltip ("Parts play on their own MIDI channels, or all of them on any channel (one keyboard plays the whole performance). Saved with the session.");
+        anyB.onClick = [this]
+        {
+            auto* prm = sh.proc.params.getParameter ("partchannels");
+            prm->setValueNotifyingHost (prm->getValue() > 0.5f ? 0.0f : 1.0f);
+            showChannels();
+            sh.say (anyChannel() ? "every part plays on any MIDI channel" : "each part plays on its own MIDI channel");
+        };
         chanB.setTooltip ("Show the zones of one MIDI channel (a Roland performance plays each part on its own channel)");
         chanB.onClick = [this] { nextChannel(); };
         revertB.onClick = [this] { sh.proc.revertProgram(); sh.say ("zones back as on the disk (undo brings the edits back)"); update(); };
@@ -1871,7 +1881,10 @@ struct LayersPage : juce::Component, private juce::Timer
         if (std::find (used.begin(), used.end(), showChannel) == used.end() && showChannel != 0)
         { showChannel = 0; chanB.setButtonText ("ALL CHANNELS"); }
         chanB.setVisible (any);
+        anyB.setVisible (any);
+        anyB.setButtonText (anyChannel() ? "PARTS: ANY CHANNEL" : "PARTS: OWN CHANNEL");
     }
+    bool anyChannel() const { return sh.proc.params.getRawParameterValue ("partchannels")->load() > 0.5f; }
     void nextChannel()
     {
         std::vector<int> c;
@@ -1899,6 +1912,7 @@ struct LayersPage : juce::Component, private juce::Timer
         else if (sh.proc.zonesVersion() != lastVersion) { lastVersion = sh.proc.zonesVersion(); showChannels(); repaint(); }
         undoB.setEnabled (sh.proc.undoName().isNotEmpty());
         deleteB.setEnabled (count() > 1);
+        if (anyB.isVisible() && anyB.getButtonText().endsWith ("ANY CHANNEL") != anyChannel()) showChannels();
     }
     void addMenu()
     {
@@ -1969,7 +1983,12 @@ struct LayersPage : juce::Component, private juce::Timer
         side.setBounds (b.removeFromRight (300));
         b.removeFromRight (10);
         gridP.setBounds (b);
-        chanB.setBounds (gridP.getBounds().reduced (12).removeFromTop (20).removeFromRight (150));
+        {
+            auto top = gridP.getBounds().reduced (12).removeFromTop (20);
+            chanB.setBounds (top.removeFromRight (150));
+            top.removeFromRight (6);
+            anyB.setBounds (top.removeFromRight (170));
+        }
         auto c = side.content().withTrimmedTop (92);
         auto nav = side.content().removeFromTop (24);
         prevB.setBounds (nav.removeFromLeft (28)); nextB.setBounds (nav.removeFromRight (28));

@@ -218,7 +218,9 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   level and MIDI channel (ANY or 1-16), and AUDITION plays it (on its channel). When zones are on their
   own channels (a Roland performance), each is labelled CHn where it fits and a button steps the grid
   through ALL CHANNELS and each channel used; zones of other channels are outlined faintly and can't be
-  dragged or picked with < >. Edits play at once (the keymap is rebuilt and swapped, as on load), are
+  dragged or picked with < >. PARTS: OWN CHANNEL / ANY CHANNEL (the "Part channels" parameter, saved)
+  switches between each part answering only its channel and every part playing from any channel, so one
+  keyboard plays a whole performance layered. Edits play at once (the keymap is rebuilt and swapped, as on load), are
   saved with the session and applied again when the program is reopened or relinked, and are never
   written to the disk; REVERT TO DISK restores the zones as read. + ZONE adds a copy of the selected
   zone, or a zone for any of the program's samples (as the disk maps it); DELETE removes one (a program
@@ -283,13 +285,14 @@ Engine robustness, in the engine tests:
   and the engine's state is checked after each. A control only counts if it is the topmost component at its
   centre, where a real click would land. Not driven: the + ZONE popup menu (it needs a real window); its two
   actions are tested directly.
-- Session versions: sessions are saved with `version="5"`; sessions with no number are version 1.
+- Session versions: sessions are saved with `version="6"`; sessions with no number are version 1.
   Version 2 added the number; version 3 the four macro parameters and the FREE RUNNING / ON BAR fields in
   the MOD text (a version 2 MOD text reads as per hit); version 4 pad names (a pad from an older session
   keeps the name it gets on loading: a slice is named by its range); version 5 a zone's MIDI channel, as a
-  ninth field of the zone text (an older zone text keeps each zone's channel from the disk).
+  ninth field of the zone text (an older zone text keeps each zone's channel from the disk); version 6
+  the Part channels parameter (older sessions: own channel).
   `plugin/Tests/sessions/session_vN.xml` were saved by each earlier version (v1: commit 4335193; v2:
-  1384d14; v3: fe67903; v4: 14836ab; fixture paths written
+  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; fixture paths written
   as `$FIXTURES`) and each must load to exactly the state the same steps build now (names aside before v4).
   A pad's name also survives its disk going missing: it is saved again while missing and comes back with
   RELINK. Parameters newer than a session are

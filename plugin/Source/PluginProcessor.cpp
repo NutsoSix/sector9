@@ -68,6 +68,10 @@ namespace
         for (int m = 1; m <= Sector9Processor::numMacros; ++m)          // MOD sources; last, so earlier parameters keep their places
             l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "macro" + juce::String (m), 1 }, "Macro " + juce::String (m),
                                                                 juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f));
+        // Zones set to a MIDI channel (Roland performance parts): play only on it, or on any channel (one keyboard
+        // plays every part, layered). Session version 6.
+        l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "partchannels", 1 }, "Part channels",
+                                                             juce::StringArray { "Own channel", "Any channel" }, 0));
         return l;
     }
 
@@ -653,6 +657,7 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     const float outGain = juce::Decibels::decibelsToGain (params.getRawParameterValue ("output")->load());
     const float release = params.getRawParameterValue ("release")->load();
     const bool keysMode = params.getRawParameterValue ("mode")->load() > 0.5f;
+    const bool anyChannel = params.getRawParameterValue ("partchannels")->load() > 0.5f;     // every part from one channel
     const int keysPad = juce::jlimit (0, numPads - 1, (int) params.getRawParameterValue ("keyspad")->load() - 1);
 
     keyboard.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);   // pads clicked on screen
@@ -686,7 +691,7 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 if (const auto* km = keymap.load())          // a program: every zone the key and velocity fall in
                 {
                     noteVelocity[(size_t) note] = (juce::uint8) msg.getVelocity();
-                    startZones (*km, note, msg.getVelocity(), false, spec.voices, keysPad, msg.getChannel());
+                    startZones (*km, note, msg.getVelocity(), false, spec.voices, keysPad, anyChannel ? 0 : msg.getChannel());
                 }
                 else if (const auto* ps = pads[(size_t) keysPad].load())
                     startNote (keysPad, note, msg.getFloatVelocity(), std::pow (2.0, (note - ps->rootNote) / 12.0), spec.voices);
@@ -722,7 +727,7 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 }
             if (const auto* km = keymap.load(); km != nullptr && keysMode && km->hasRelease)   // key-up zones sound now
                 startZones (*km, msg.getNoteNumber(), juce::jmax (1, (int) noteVelocity[(size_t) msg.getNoteNumber()]), true, spec.voices, keysPad,
-                            msg.getChannel());
+                            anyChannel ? 0 : msg.getChannel());
         }
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
             for (auto& v : voices) if (v.sample != nullptr) v.fading = true;

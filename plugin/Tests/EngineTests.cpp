@@ -1823,6 +1823,45 @@ int main (int argc, char** argv)
         }
     }
 
+    // 38c. "Part channels: any channel": every part of CMB:Split plays from one channel (strings on channel 1,
+    //      the kit on channel 5), set by the LAYERS button; back to own channel by clicking again; saved.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* perf = img != nullptr ? img->findProgram ("F:0") : nullptr;
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+        if (perf == nullptr || e == nullptr || ! p.loadProgram (*img, *perf, error)) check (false, "part channels test: setup failed " + error);
+        else
+        {
+            e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+            e->setVisible (true);
+            e->showPage (6);
+            auto sounds = [&] (Sector9Processor& q, int ch, int note)
+            {
+                const auto r = render (q, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (ch, note, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (ch) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-3f || peak (r, 0, 1, 0, 4800) > 1e-3f;
+            };
+            const bool own = ! sounds (p, 1, 72) && ! sounds (p, 5, 36);
+            const bool click = press (e, buttonNamed (e, "PARTS: OWN CHANNEL"));
+            const bool any = click && sounds (p, 1, 72) && sounds (p, 5, 36) && buttonNamed (e, "PARTS: ANY CHANNEL") != nullptr;
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const bool saved = sounds (q, 1, 72);
+            const bool back = press (e, buttonNamed (e, "PARTS: ANY CHANNEL")) && ! sounds (p, 1, 72) && sounds (p, 2, 72);
+            check (own && any && saved && back, "part channels: by default parts keep their channels; PARTS: ANY CHANNEL plays the strings from "
+                                                "channel 1 and the kit from channel 5, is saved, and clicking again goes back");
+        }
+    }
+
     // 39. The interface, driven. LAYERS: dragging a zone's middle moves it by whole keys, dragging its right
     //     edge widens it, each drag is one undo step; DELETE, UNDO, the + step button and REVERT do what they
     //     say. MOD: a step button, FREE RUNNING, ON BAR, a source menu and a macro knob reach the engine.
