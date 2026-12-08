@@ -1,0 +1,408 @@
+// Engine tests: disk programs on the keys, LAYERS edits, Roland S-7xx key follow and performances.
+#include "TestHelpers.h"
+
+void testProgram (int argc, char** argv)
+{
+    juce::ignoreUnused (argc, argv);
+    // 24. Programs: the fixture's Akai KIT in Keys mode. C4 is split by velocity: BELL (1002.7 Hz sine,
+    //     tune +2) below 64, AMEN 1 (727.6 Hz, tune -10) above; C3-B3 is STR LONG (1002.7 Hz). C#4 is unmapped.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:A/LIVE/KIT") : nullptr;
+        error.clear();
+        const bool loaded = kit != nullptr && p.loadProgram (*img, *kit, error);
+        check (loaded && p.programZones() == 4 && p.programName() == "KIT", "program KIT loads with 4 zones " + error);
+        auto vel = [] (int note, int v) { return juce::MidiMessage::noteOn (1, note, (juce::uint8) v); };
+        auto hz = [&] (juce::MidiMessage m) { auto r = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, m } }); return frequency (r, 300, 3300, 48000.0); };
+        auto near = [] (double f, double want) { return std::abs (f / want - 1.0) < 0.004; };
+        audioAllocs = 0;
+        const double soft = hz (vel (60, 40)), hard = hz (vel (60, 100)), low = hz (vel (48, 100));
+        check (audioAllocs.load() == 0, "program notes allocate nothing on the audio thread: " + juce::String (audioAllocs.load()));
+        check (near (soft, 1002.7 * std::pow (2.0, 2.0 / 12)), "C4 soft plays BELL up 2 semitones: " + juce::String (soft, 1) + " Hz");
+        check (near (hard, 727.6 * std::pow (2.0, -10.0 / 12)), "C4 hard plays AMEN 1 down 10 semitones: " + juce::String (hard, 1) + " Hz");
+        check (near (low, 1002.7 / 2), "C3 plays STR LONG an octave below its root: " + juce::String (low, 1) + " Hz");
+        auto none = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (61, 100) } });
+        check (peak (none, 0, 0, 2000, 9000) == 0.0f, "C#4 is outside every keygroup: silent");
+
+        // The zone's own settings: BELL is panned hard left; the hard AMEN zone plays to the end through note-off.
+        {
+            auto bell = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (60, 40) } });
+            const float left = peak (bell, 0, 0, 500, 3000), right = peak (bell, 0, 1, 500, 3000);
+            check (left > 0.02f && right < 1e-6f, "an Akai zone panned -50 plays only on the left: L " + juce::String (left, 3) + ", R " + juce::String (right, 6));
+            auto held = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (60, 100) }, { 1000, off (60) } });
+            auto cut  = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (48, 100) }, { 1000, off (48) } });
+            check (peak (held, 0, 0, 6000, 7000) > 0.1f && peak (cut, 0, 0, 6000, 7000) < 0.01f,
+                   "play mode 'to end' ignores note-off (AMEN 1 rings on); a normal zone releases (STR LONG fades)");
+        }
+        // The program follows the keys pad's controls: its tune and its output.
+        {
+            setParam (p, "keyspad", 3.0f);
+            setParam (p, "pad3tune", 12.0f);
+            const double up = hz (vel (48, 100));
+            check (near (up, 1002.7), "keys pad tune +12 raises the whole program an octave: " + juce::String (up, 1) + " Hz");
+            setParam (p, "pad3tune", 0.0f);
+            auto layout = p.getBusesLayout();
+            layout.outputBuses.getReference (2) = juce::AudioChannelSet::stereo();
+            p.setBusesLayout (layout);
+            setParam (p, "pad3out", 3.0f);                 // choice 3 = Out 3
+            auto routed = render (p, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, vel (48, 100) } });
+            check (peak (routed, 2, 0, 500, 5000) > 0.1f && peak (routed, 0, 0, 500, 5000) == 0.0f,
+                   "routing the keys pad to Out 3 moves the program there");
+            setParam (p, "pad3out", 0.0f);
+        }
+
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        Sector9Processor q;
+        q.setStateInformation (state.getData(), (int) state.getSize());
+        check (q.programName() == "KIT" && q.programZones() == 4, "a session reopens with the program loaded");
+
+        // the disk moves: the program comes back missing, survives a save, and LOCATE FOLDER finds it
+        {
+            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9_prog");
+            tmp.deleteRecursively();
+            tmp.getChildFile ("a").createDirectory();
+            tmp.getChildFile ("b").createDirectory();
+            const auto copy = tmp.getChildFile ("a").getChildFile ("kit.iso");
+            fixtures.getChildFile ("akai_hd.iso").copyFileTo (copy);
+            juce::MemoryBlock st1, st2;
+            {
+                Sector9Processor a;
+                juce::String err;
+                auto* im = a.mount (copy, err);
+                const auto* pr = im != nullptr ? im->findProgram ("P:A/LIVE/KIT") : nullptr;
+                if (pr != nullptr) a.loadProgram (*im, *pr, err);
+                a.getStateInformation (st1);
+            }
+            const bool moved = copy.moveFileTo (tmp.getChildFile ("b").getChildFile ("kit.iso"));
+            Sector9Processor b;
+            b.setStateInformation (st1.getData(), (int) st1.getSize());
+            const bool lost = b.programZones() == 0 && b.programMissing().isNotEmpty() && b.missingCount() == 1;
+            b.getStateInformation (st2);
+            Sector9Processor c;
+            c.setStateInformation (st2.getData(), (int) st2.getSize());
+            const int back = c.relink (tmp);
+            check (moved && lost && back == 1 && c.programZones() == 4 && c.programMissing().isEmpty(),
+                   "a moved disk leaves the program missing through a save; relink brings it back: " + juce::String (back));
+            tmp.deleteRecursively();
+        }
+        p.clearProgram();
+        p.setPad (0, sine (1000.0, 48000.0, 1.0));
+        setParam (p, "keyspad", 1.0f);
+        const double back = hz (vel (60, 100));
+        check (p.programZones() == 0 && near (back, 1000.0), "clearing the program gives Keys mode back to the keys pad: " + juce::String (back, 1) + " Hz");
+    }
+
+    // 26. Zone level and velocity fades (Roland X-Fade), Unison's detuned double, key-up zones (Ensoniq
+    //     key-up layers): STR LONG (a 1002.7 Hz sine) in hand-made programs. Velocity-to-level is off, so
+    //     only the zone's own level moves the output.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        setParam (p, "pad1vellevel", 0.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:A/LIVE/KIT") : nullptr;
+        if (kit == nullptr) check (false, "zone test: fixture KIT missing");
+        else
+        {
+            const disk::Zone base = kit->zones[1];          // STR LONG, keys 48-59
+            auto play = [&] (std::vector<disk::Zone> zs, std::vector<std::pair<int, juce::MidiMessage>> ev, int total)
+            {
+                disk::Program prog;
+                prog.id = "P:T"; prog.name = "T"; prog.zones = std::move (zs);
+                juce::String err;
+                p.loadProgram (*img, prog, err);
+                return render (p, 48000.0, total, ev);
+            };
+            auto peak = [] (const Run& r, int from, int to)
+            {
+                float m = 0.0f;
+                for (int i = from; i < to; ++i) m = juce::jmax (m, std::abs (r.sample (0, 0, i)));
+                return m;
+            };
+            auto vel = [] (int v) { return juce::MidiMessage::noteOn (1, 48, (juce::uint8) v); };
+            disk::Zone up = base; up.velFade = 1;
+            const float hard = peak (play ({ up }, { { 0, vel (127) } }, 4800), 1000, 4800);
+            const float soft = peak (play ({ up }, { { 0, vel (32) } }, 4800), 1000, 4800);
+            disk::Zone down = base; down.velFade = 2;
+            const float dHard = peak (play ({ down }, { { 0, vel (127) } }, 4800), 1000, 4800);
+            const float dSoft = peak (play ({ down }, { { 0, vel (1) } }, 4800), 1000, 4800);
+            check (hard > 0.05f && std::abs (soft / hard - 32.0f / 127.0f) < 0.02f && dHard < 1e-6f && std::abs (dSoft / hard - 126.0f / 127.0f) < 0.02f,
+                   "X-Fade: the 2nd tone's level rises with velocity (32/127 -> " + juce::String (soft / hard, 3)
+                     + "), the 1st falls to silence at 127");
+            const float single = peak (play ({ base }, { { 0, vel (127) } }, 4800), 1000, 4800);
+            disk::Zone a = base, b = base;
+            a.level = b.level = 0.7071f; b.tune += 0.20;
+            const auto uni = play ({ a, b }, { { 0, vel (127) } }, 14400);
+            float hi = 0.0f, lo = 10.0f;
+            for (int w = 1000; w + 240 <= 14400; w += 240) { const float pk = peak (uni, w, w + 240); hi = juce::jmax (hi, pk); lo = juce::jmin (lo, pk); }
+            check (hi > 1.3f * single && lo < 0.5f * single,
+                   "Unison: two voices at -3 dB, one 20 cents sharp, beat (window peaks " + juce::String (lo / single, 2) + ".." + juce::String (hi / single, 2) + " of one voice)");
+            disk::Zone rel = base; rel.onRelease = true;
+            const auto r = play ({ rel }, { { 0, vel (100) }, { 4800, juce::MidiMessage::noteOff (1, 48) } }, 9600);
+            check (peak (r, 0, 4800) < 1e-6f && peak (r, 5800, 9600) > 0.3f * single,
+                   "a key-up zone is silent while the key is held and sounds when it is let go");
+            disk::Zone mid = base; mid.velFade = 1; mid.fadeMid = 80;
+            const float at80 = peak (play ({ mid }, { { 0, vel (80) } }, 4800), 1000, 4800);
+            check (std::abs (at80 / hard - 0.5f) < 0.02f, "S900 crossfade: 50 % at its set velocity (80): " + juce::String (at80 / hard, 3));
+            disk::Zone fixed = base; fixed.fixedPitch = true;
+            const auto lowKey = play ({ fixed }, { { 0, juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100) } }, 9600);
+            const auto highKey = play ({ fixed }, { { 0, juce::MidiMessage::noteOn (1, 59, (juce::uint8) 100) } }, 9600);
+            const double f1 = frequency (lowKey, 1000, 4800, 48000.0), f2 = frequency (highKey, 1000, 4800, 48000.0);
+            check (std::abs (f1 - f2) < 0.5 && f1 > 900.0, "S900 transpose off: C3 and B3 play the same pitch: "
+                     + juce::String (f1, 1) + " / " + juce::String (f2, 1) + " Hz");
+        }
+    }
+
+    // 27. LAYERS: editing a program's zones. STR LONG (1002.7 Hz at keys 48-59) widened to 48-70 and tuned
+    //     -12 plays on key 65 an octave down (measured before the loop starts); the edit survives a save and reopen; REVERT gives the disk's zones.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:A/LIVE/KIT") : nullptr;
+        if (kit == nullptr || ! p.loadProgram (*img, *kit, error)) check (false, "layers test: KIT did not load " + error);
+        else
+        {
+            auto key = [] (int note) { return std::vector<std::pair<int, juce::MidiMessage>> { { 0, juce::MidiMessage::noteOn (1, note, (juce::uint8) 100) } }; };
+            const bool silentBefore = peak (render (p, 48000.0, 4800, key (65)), 0, 0, 0, 4800) < 1e-6f;
+            int str = -1;
+            for (int i = 0; i < (int) p.zoneList().size(); ++i) if (p.zoneList()[(size_t) i].sampleId.endsWith ("STR LONG")) str = i;
+            auto z = p.zoneList()[(size_t) str];
+            z.hiKey = 70; z.tune -= 12.0;
+            p.editZone (str, z);
+            const auto r = render (p, 48000.0, 9600, key (65));
+            const double hz = frequency (r, 500, 4000, 48000.0);
+            // key 65 is 5 semitones above the zone's top (59) relative to the root: STR LONG's root plays 1002.7 Hz
+            // at its own root; the zone's root is the sample's, so the pitch is 1002.7 * 2^((65 - root + 12) / 12).
+            const int root = p.zoneSource (str).root;
+            const double want = 1002.7 * std::pow (2.0, (65 - root - 12) / 12.0);
+            check (silentBefore && p.programEdited() && std::abs (hz / want - 1.0) < 0.01,
+                   "LAYERS: a widened, retuned zone plays key 65 at " + juce::String (hz, 1) + " Hz (want " + juce::String (want, 1) + ")");
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const auto& qz = q.zoneList();
+            check (q.programEdited() && qz.size() == p.zoneList().size() && qz[(size_t) str].hiKey == 70 && std::abs (qz[(size_t) str].tune - z.tune) < 1e-6,
+                   "zone edits are saved with the session and applied when the program comes back");
+            q.revertProgram();
+            check (! q.programEdited() && q.zoneList()[(size_t) str].hiKey == 59, "REVERT gives back the zones as read from the disk");
+
+            // 27b. Adding and deleting zones, and undo. A copy of STR LONG moved to key 100 (where the kit is
+            //      silent) plays there; deleting the widened zone silences key 65; both survive a save and reopen
+            //      (in the "from|" rows) and undo walks back through them. A drag is one step.
+            auto sounds = [&] (Sector9Processor& x, int note) { return peak (render (x, 48000.0, 4800, key (note)), 0, 0, 0, 4800) > 1e-4f; };
+            const size_t n = p.zoneList().size();
+            const bool quiet100 = ! sounds (p, 100);
+            const int added = p.addZone (str);
+            auto y = p.zoneList()[(size_t) added];
+            p.beginZoneGesture ("move zone");                              // a drag: many edits, one step
+            for (int k : { 80, 90, 100 }) { y.loKey = y.hiKey = k; p.editZone (added, y); }
+            p.endZoneGesture();
+            const bool plays100 = sounds (p, 100) && p.zoneList().size() == n + 1;
+            p.beginZoneGesture ("click");                                  // a click that moves nothing leaves no step
+            p.endZoneGesture();
+            const bool clickNoStep = p.undoName() == "move zone";
+            const bool deleted = p.deleteZone (str);
+            const bool silent65 = ! sounds (p, 65) && sounds (p, 100) && p.zoneList().size() == n;
+            check (quiet100 && added == (int) n && plays100 && clickNoStep && deleted && silent65,
+                   "LAYERS: an added zone plays where it is dragged; a deleted zone no longer plays");
+            juce::MemoryBlock st2;
+            p.getStateInformation (st2);
+            Sector9Processor r2;
+            r2.setStateInformation (st2.getData(), (int) st2.getSize());
+            check (r2.zoneList().size() == n && r2.programEdited() && sounds (r2, 100) && ! sounds (r2, 65)
+                       && r2.zoneSource ((int) n - 1).name == p.zoneSource ((int) n - 1).name,
+                   "added and deleted zones are saved with the session, each with its own sample");
+            const bool u1 = p.undo() && p.zoneList().size() == n + 1 && sounds (p, 65);            // delete undone
+            const bool u2 = p.undo() && p.zoneList()[(size_t) added].loKey == p.zoneList()[(size_t) str].loKey;   // the whole drag
+            const bool u3 = p.undo() && p.zoneList().size() == n && ! sounds (p, 100);              // add undone
+            const bool u4 = p.undo() && p.zoneList()[(size_t) str].hiKey == 59 && ! p.programEdited(); // the first edit
+            check (u1 && u2 && u3 && u4, "UNDO walks back: delete, the drag (one step), add, the first edit");
+            while (p.zoneList().size() > 1) p.deleteZone (0);
+            check (! p.deleteZone (0) && p.zoneList().size() == 1, "the last zone cannot be deleted");
+            // Old rows (no "from|", one per disk zone) still apply; rows that fit no version of the program change nothing.
+            juce::StringArray oldRows;
+            for (int i = 0; i < r2.diskZoneCount(); ++i) oldRows.add ("0,127,1,127,-1,0,0,1");
+            const bool oldOk = r2.applyZoneEdits (oldRows.joinIntoString (";")) && r2.zoneList().size() == (size_t) r2.diskZoneCount()
+                               && r2.zoneList()[0].hiKey == 127;
+            oldRows.remove (0);
+            const bool shortRefused = ! r2.applyZoneEdits (oldRows.joinIntoString (";")) && r2.zoneList()[0].hiKey == 127;
+            const bool badFrom = ! r2.applyZoneEdits ("9999|0,127,1,127,-1,0,0,1") && r2.zoneList().size() == (size_t) r2.diskZoneCount();
+            check (oldOk && shortRefused && badFrom, "old saved rows still load; rows for another program change nothing");
+            // Loading a program again: the zone steps of the old one are dropped, so undo can't put zones back that no longer fit.
+            p.loadProgram (*img, *kit, error);
+            check (! p.undo() && p.zoneList().size() == n && ! p.programEdited(), "a newly loaded program starts with no zone undo");
+        }
+    }
+
+    // 37. Roland S-7xx key follow and pan per hit (S-760 MIDI Implementation Table 4-1). DRM:Kit's soft
+    //     kick slot has Pitch KF 0/8: keys 35 and 36 play it at the same pitch; its hard slot (8/8) a semitone
+    //     apart. STR:Strings has pan 33 (Rnd): hits on one key land in different places.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:0") : nullptr;
+        const auto* str = img != nullptr ? img->findProgram ("P:1") : nullptr;
+        if (kit == nullptr || str == nullptr || ! p.loadProgram (*img, *kit, error)) check (false, "S-7xx key follow test: programs did not load " + error);
+        else
+        {
+            auto hz = [&] (int note, int vel)
+            {
+                const auto r = render (p, 48000.0, 9600, { { 0, juce::MidiMessage::noteOn (1, note, (juce::uint8) vel) },
+                                                           { 9599, juce::MidiMessage::allNotesOff (1) } });
+                return frequency (r, 200, 2600, 48000.0);
+            };
+            const double soft35 = hz (35, 50), soft36 = hz (36, 50), hard35 = hz (35, 120), hard36 = hz (36, 120);
+            check (soft35 > 0 && std::abs (soft36 / soft35 - 1.0) < 0.003 && std::abs (hard36 / hard35 - std::pow (2.0, 1.0 / 12.0)) < 0.003,
+                   "S-7xx Pitch KF: the 0/8 kick plays " + juce::String (soft35, 1) + " / " + juce::String (soft36, 1)
+                       + " Hz on keys 35 / 36 (fixed); the 8/8 slot moves a semitone (" + juce::String (hard36 / hard35, 4) + ")");
+            p.loadProgram (*img, *str, error);
+            juce::Array<float> places;
+            for (int k = 0; k < 6; ++k)
+            {
+                const auto r = render (p, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (1) } });
+                const float l = r.buses[0].getRMSLevel (0, 1000, 3000), rr = r.buses[0].getRMSLevel (1, 1000, 3000);
+                places.add ((rr - l) / juce::jmax (1e-6f, rr + l));
+            }
+            float lo = 1.0f, hi = -1.0f;
+            for (auto x : places) { lo = juce::jmin (lo, x); hi = juce::jmax (hi, x); }
+            check (hi - lo > 0.3f, "S-7xx pan 33 (Rnd): six hits on one key spread from " + juce::String (lo, 2) + " to " + juce::String (hi, 2) + " (L-R balance)");
+        }
+    }
+
+    // 38. Roland S-7xx performance: CMB:Split has DRM:Kit on channel 1, STR:Strings on channel 2 from C4 up,
+    //     and a part on channel 3 that receives no MIDI. Each channel plays only its own part, in its range.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* perf = img != nullptr ? img->findProgram ("F:0") : nullptr;
+        if (perf == nullptr || ! p.loadProgram (*img, *perf, error)) check (false, "S-7xx performance test: CMB:Split did not load " + error);
+        else
+        {
+            auto sounds = [&] (int ch, int note)
+            {
+                const auto r = render (p, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (ch, note, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (ch) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-3f || peak (r, 0, 1, 0, 4800) > 1e-3f;
+            };
+            const bool kit1 = sounds (1, 36), str2 = sounds (2, 72), str1 = sounds (1, 72), low2 = sounds (2, 50), kit3 = sounds (3, 36), kit2 = sounds (2, 36);
+            check (perf->name == "CMB:Split" && kit1 && str2 && ! str1 && ! low2 && ! kit3 && ! kit2,
+                   "S-7xx performance: channel 1 plays the kit, channel 2 the strings from C4 up only, channel 3 (no MIDI) nothing");
+        }
+    }
+
+    // 38b. A session with an edited performance reopens with every zone on its part's channel: an edited zone
+    //      (strings from E4 instead of C4) and an added one (a copy of the strings zone moved to 50-55) stay on
+    //      channel 2, the kit on channel 1. Checked on the zone list and by playing.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* perf = img != nullptr ? img->findProgram ("F:0") : nullptr;
+        int strings = -1;
+        if (perf != nullptr && p.loadProgram (*img, *perf, error))
+            for (size_t i = 0; i < p.zoneList().size(); ++i) if (p.zoneList()[i].channel == 2) strings = (int) i;
+        if (strings < 0) check (false, "performance session test: setup failed " + error);
+        else
+        {
+            auto z = p.zoneList()[(size_t) strings];
+            z.loKey = 64;
+            p.editZone (strings, z);
+            const int added = p.addZone (strings);
+            auto y = p.zoneList()[(size_t) added];
+            y.loKey = 50; y.hiKey = 55;
+            p.editZone (added, y);
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            juce::String chans;
+            bool same = q.zoneList().size() == p.zoneList().size();
+            for (size_t i = 0; same && i < q.zoneList().size(); ++i)
+            {
+                const auto &a1 = p.zoneList()[i], &b1 = q.zoneList()[i];
+                same = a1.channel == b1.channel && a1.loKey == b1.loKey && a1.hiKey == b1.hiKey;
+                chans << b1.channel;
+            }
+            auto sounds = [&] (int ch, int note)
+            {
+                const auto r = render (q, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (ch, note, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (ch) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-3f || peak (r, 0, 1, 0, 4800) > 1e-3f;
+            };
+            const bool play = sounds (1, 36) && sounds (2, 52) && ! sounds (1, 52) && ! sounds (2, 62) && sounds (2, 72) && ! sounds (1, 72);
+            check (same && play && q.programEdited(), "a session with an edited performance reopens with each zone on its channel (" + chans
+                                                          + "): added strings zone plays on channel 2 only, edited range kept");
+        }
+    }
+
+    // 38c. "Part channels: any channel": every part of CMB:Split plays from one channel (strings on channel 1,
+    //      the kit on channel 5), set by the LAYERS button; back to own channel by clicking again; saved.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* perf = img != nullptr ? img->findProgram ("F:0") : nullptr;
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+        if (perf == nullptr || e == nullptr || ! p.loadProgram (*img, *perf, error)) check (false, "part channels test: setup failed " + error);
+        else
+        {
+            e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+            e->setVisible (true);
+            e->showPage (6);
+            auto sounds = [&] (Sector9Processor& q, int ch, int note)
+            {
+                const auto r = render (q, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (ch, note, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (ch) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-3f || peak (r, 0, 1, 0, 4800) > 1e-3f;
+            };
+            const bool own = ! sounds (p, 1, 72) && ! sounds (p, 5, 36);
+            const bool click = press (e, buttonNamed (e, "PARTS: OWN CHANNEL"));
+            const bool any = click && sounds (p, 1, 72) && sounds (p, 5, 36) && buttonNamed (e, "PARTS: ANY CHANNEL") != nullptr;
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const bool saved = sounds (q, 1, 72);
+            const bool back = press (e, buttonNamed (e, "PARTS: ANY CHANNEL")) && ! sounds (p, 1, 72) && sounds (p, 2, 72);
+            check (own && any && saved && back, "part channels: by default parts keep their channels; PARTS: ANY CHANNEL plays the strings from "
+                                                "channel 1 and the kit from channel 5, is saved, and clicking again goes back");
+        }
+    }
+}

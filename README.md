@@ -261,6 +261,8 @@ Tests:
 
 ```
 plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe          # engine: pitch, loops, release, routing, voices, state
+plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe out/fixtures sessions   # one area: audio tools programs mod
+                                                                      # sessions interface (plugin/Tests/*Tests.cpp)
 python tools/make_fixtures.py out/fixtures [EFE_DIR] [--real DIR]   # synthetic images + manifest; real disks are
                                                                       # only pointed at, never copied into the repo
 plugin/build/Sector9DiskTests_artefacts/Release/Sector9DiskTests.exe --dump DISK   # what the plugin reads on any disk

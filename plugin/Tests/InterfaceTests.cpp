@@ -1,0 +1,245 @@
+// Engine tests: the editor driven by mouse; page snapshots.
+#include "TestHelpers.h"
+
+
+// Renders ENGINE and LIBRARY with fixture disks mounted, so the interface can be looked at.
+int snapshots (const juce::File& fixtures, const juce::File& outDir)
+{
+    Sector9Processor p;
+    juce::String error;
+    for (auto name : { "akai_hd.iso", "ensoniq.img", "roland_cd.iso", "roland12.out" })
+        if (p.mount (fixtures.getChildFile (name), error) == nullptr) { std::printf ("mount %s: %s\n", name, error.toRawUTF8()); return 1; }
+    const auto& akai = *p.mounted()[0].image;
+    p.loadFolderFromDisk (akai, akai.samples[0].folder, 0);
+    p.loadFolderFromDisk (*p.mounted()[2].image, p.mounted()[2].image->samples[0].folder, 4);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+    e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+    auto& st = e->state();
+    st.pad = 4;
+    st.image = p.mounted()[2].image.get();
+    st.sampleId = st.image->samples[0].id;
+    st.notify();
+    // a two-second drum loop on pad 9 for the CHOP page
+    {
+        Sector9Processor::Source br;
+        br.audio.setSize (1, 88200); br.audio.clear();
+        juce::Random rnd (5);
+        for (int k = 0; k < 8; ++k)
+            for (int i = 0; i < 9000 && k * 11025 + i < 88200; ++i)
+                br.audio.addSample (0, k * 11025 + i, (float) ((k % 2 ? 0.35 : 0.8) * std::exp (-i / (k % 2 ? 900.0 : 2500.0))
+                                                            * (k % 2 ? rnd.nextFloat() - 0.5f : std::sin (pi2 * 55.0 * i / 44100.0))));
+        br.rate = 44100.0; br.name = "BREAK 92"; br.origin = "break.wav";
+        p.setPad (8, std::move (br));
+    }
+    outDir.createDirectory();
+    const char* names[] = { "engine.png", "library.png", "chop.png", "print.png", "outputs.png", "prefs.png", "layers_empty.png", "", "", "stretch.png" };
+    for (int page : { 0, 1, 2, 3, 4, 5, 6, 9 })
+    {
+        if (page == 2) { st.pad = 8; st.notify(); }
+        if (page == 9) { st.pad = 8; st.notify(); }
+        e->showPage (page);
+        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream os (outDir.getChildFile (names[page]));
+        os.setPosition (0); os.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, os);
+    }
+    // a program selected and loaded: the library lists it, ENGINE names it under KEYS
+    if (const auto* kit = akai.findProgram ("P:A/LIVE/KIT"))
+    {
+        juce::String err;
+        p.loadProgram (akai, *kit, err);
+        st.image = &akai; st.sampleId = {}; st.programId = kit->id;
+        st.pad = (int) p.params.getRawParameterValue ("keyspad")->load() - 1;
+        st.notify();
+        for (auto [page, file] : { std::pair { 1, "library_program.png" }, { 0, "engine_program.png" }, { 6, "layers.png" } })
+        {
+            e->showPage (page);
+            auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+            juce::FileOutputStream os (outDir.getChildFile (file));
+            os.setPosition (0); os.truncate();
+            juce::PNGImageFormat().writeImageToStream (img, os);
+        }
+    }
+    // LAYERS with a Roland performance: zones on two MIDI channels, the channel button and the CHANNEL row
+    if (const auto* perf = p.mounted()[2].image->findProgram ("F:0"); perf != nullptr && p.loadProgram (*p.mounted()[2].image, *perf, error))
+    {
+        e->showPage (0);
+        e->showPage (6);                                        // shown afresh: the page refits to the new program
+        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream os (outDir.getChildFile ("layers_performance.png"));
+        os.setPosition (0); os.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, os);
+        if (const auto* kit = akai.findProgram ("P:A/LIVE/KIT"); kit != nullptr) p.loadProgram (akai, *kit, error);   // as the pages after expect
+    }
+    // MIDI learn: OUTPUT follows CC 7, KEYS PAD waits for a controller (label and status bar say so)
+    p.setMidiMap ("1:7=output;1:20=machine/rel64;1:22=mode/soft;1:23=" + Sector9Processor::padParam (st.pad, "out") + "/rel2c;1:24="
+                  + Sector9Processor::padParam (st.pad, "choke"));
+    p.learn ("keyspad");
+    e->showPage (0);
+    {
+        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream os (outDir.getChildFile ("engine_midilearn.png"));
+        os.setPosition (0); os.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, os);
+    }
+    p.learn ({});
+    // MOD: pad 1 with an LFO on pitch, steps on level
+    {
+        auto& m = p.padMod (st.pad);
+        m.slots[0].src = (int) Sector9Processor::srcLfo; m.slots[0].dst = (int) Sector9Processor::dstPitch; m.slots[0].amount = 0.1f;
+        m.slots[1].src = (int) Sector9Processor::srcStep; m.slots[1].dst = (int) Sector9Processor::dstLevel; m.slots[1].amount = -0.5f;
+        m.lfoShape = 1; m.lfoSync = 3; m.steps = 0xB5AD;
+        e->showPage (10);
+        auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+        juce::FileOutputStream os (outDir.getChildFile ("mod.png"));
+        os.setPosition (0); os.truncate();
+        juce::PNGImageFormat().writeImageToStream (img, os);
+        p.setModText ({});
+    }
+    // PREAMP: DIODE at +12 dB
+    {
+        auto set = [&] (const char* id, float v) { auto* q = p.params.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+        set ("drive", 12.0f); set ("clip", 2.0f);
+        for (auto [page, file] : { std::pair { 7, "preamp.png" }, { 8, "dac.png" } })
+        {
+            e->showPage (page);
+            auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
+            juce::FileOutputStream os (outDir.getChildFile (file));
+            os.setPosition (0); os.truncate();
+            juce::PNGImageFormat().writeImageToStream (img, os);
+        }
+        set ("drive", 0.0f); set ("clip", 0.0f);
+    }
+    std::printf ("snapshots written to %s\n", outDir.getFullPathName().toRawUTF8());
+    return 0;
+}
+
+void testInterface (int argc, char** argv)
+{
+    juce::ignoreUnused (argc, argv);
+    // 39. The interface, driven. LAYERS: dragging a zone's middle moves it by whole keys, dragging its right
+    //     edge widens it, each drag is one undo step; DELETE, UNDO, the + step button and REVERT do what they
+    //     say. MOD: a step button, FREE RUNNING, ON BAR, a source menu and a macro knob reach the engine.
+    //     Not driven: the + ZONE menu (a popup menu needs a real window); its two actions are tested in 27b.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:A/LIVE/KIT") : nullptr;
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+        if (kit == nullptr || e == nullptr || ! p.loadProgram (*img, *kit, error)) check (false, "interface test: setup failed " + error);
+        else
+        {
+            e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+            e->setVisible (true);                                   // as a host window shows it
+            e->showPage (6);
+            const auto z0 = p.zoneList()[0];
+            const auto box = e->layersZoneBox (0);
+            const int keyW = box.getWidth() / (z0.hiKey - z0.loKey + 1);
+            drag (e, box.getCentre(), box.getCentre() + juce::Point<int> (keyW * 3, 0));      // three keys right
+            const auto moved = p.zoneList()[0];
+            const bool move = keyW > 4 && moved.loKey == z0.loKey + 3 && moved.hiKey == z0.hiKey + 3 && moved.loVel == z0.loVel
+                              && p.undoName() == "move zone 1";
+            const auto b2 = e->layersZoneBox (0);
+            drag (e, { b2.getRight() - 1, b2.getCentreY() }, { b2.getRight() - 1 + keyW * 2, b2.getCentreY() });   // right edge, two keys
+            const auto wide = p.zoneList()[0];
+            const bool edge = wide.loKey == moved.loKey && wide.hiKey == moved.hiKey + 2 && p.undoName() == "resize zone 1";
+            const bool undone = p.undo() && p.zoneList()[0].hiKey == moved.hiKey && p.undo() && p.zoneList()[0].loKey == z0.loKey;
+            check (move && edge && undone, "LAYERS by mouse: a drag moves zone 1 three keys (" + juce::String (moved.loKey) + "-" + juce::String (moved.hiKey)
+                                               + "), its right edge widens it, each drag undoes in one step");
+            const size_t n = p.zoneList().size();
+            const bool del = press (e, buttonNamed (e, "DELETE")) && p.zoneList().size() == n - 1;
+            const bool und = press (e, buttonNamed (e, "UNDO")) && p.zoneList().size() == n;
+            const int lo = p.zoneList()[0].loKey;
+            const bool plus = press (e, buttonNamed (e, "+")) && p.zoneList()[0].loKey == lo + 1;    // the first +: LO KEY
+            const bool rev = press (e, buttonNamed (e, "REVERT TO DISK")) && ! p.programEdited();
+            check (del && und && plus && rev, "LAYERS buttons by click: DELETE, UNDO, LO KEY +, REVERT TO DISK (each the topmost control at its centre)");
+
+            e->showPage (10);
+            auto& m = p.padMod (e->state().pad);
+            const bool step = press (e, buttonNamed (e, "3")) && ((m.steps.load() >> 2) & 1) == 1;
+            const bool fr = press (e, buttonNamed (e, "FREE RUNNING")) && m.lfoFree.load() == 1;
+            const bool bar = press (e, buttonNamed (e, "ON BAR")) && m.stepBar.load() == 1;
+            std::vector<juce::ComboBox*> boxes;
+            collect (e, e, boxes);
+            bool src = false;
+            if (! boxes.empty() && hittable (e, boxes[0]))
+            {
+                boxes[0]->setSelectedId (Sector9Processor::srcMacro1 + 1, juce::sendNotificationSync);
+                src = m.slots[0].src.load() == Sector9Processor::srcMacro1;
+            }
+            std::vector<juce::Slider*> sliders;
+            collect (e, e, sliders);
+            juce::Slider* macro = nullptr;
+            for (auto* s : sliders) if (s->getSliderStyle() == juce::Slider::RotaryVerticalDrag && macro == nullptr) macro = s;
+            bool knob = false;
+            if (macro != nullptr && hittable (e, macro))
+            {
+                macro->setValue (0.5, juce::sendNotificationSync);
+                knob = std::abs (p.params.getRawParameterValue ("macro1")->load() - 0.5f) < 1e-3f;
+            }
+            check (step && fr && bar && src && knob, "MOD by click: step 3 on, FREE RUNNING, ON BAR, slot 1 source MACRO 1, the MACRO 1 knob at 50 %");
+        }
+    }
+
+    // 39b. LAYERS and MIDI channels, by mouse, on the CMB:Split performance (kit on channel 1, strings on 2): the
+    //      channel button steps ALL -> 1 -> 2 -> ALL; with channel 1 shown a drag on the strings zone does nothing;
+    //      the CHANNEL row's + moves the strings zone to channel 3, which then plays there only and is saved.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("roland_cd.iso"), error);
+        const auto* perf = img != nullptr ? img->findProgram ("F:0") : nullptr;
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+        int strings = -1;
+        if (perf != nullptr && e != nullptr && p.loadProgram (*img, *perf, error))
+            for (size_t i = 0; i < p.zoneList().size(); ++i) if (p.zoneList()[i].channel == 2) strings = (int) i;
+        if (strings < 0) check (false, "LAYERS channel test: setup failed " + error);
+        else
+        {
+            e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+            e->setVisible (true);
+            e->showPage (6);
+            juce::String seen;
+            for (int k = 0; k < 4; ++k)
+            {
+                auto* b = buttonNamed (e, k == 0 || k == 3 ? "ALL CHANNELS" : "CHANNEL " + juce::String (k));
+                seen << (b != nullptr ? "y" : "n");
+                if (k < 3) press (e, b);
+            }
+            press (e, buttonNamed (e, "ALL CHANNELS"));                           // channel 1 shown
+            const auto before = p.zoneList()[(size_t) strings];
+            const auto box = e->layersZoneBox (strings);
+            drag (e, box.getCentre(), box.getCentre() + juce::Point<int> (60, 0));
+            const bool ignored = p.zoneList()[(size_t) strings].loKey == before.loKey && p.undoName().isEmpty();
+            press (e, buttonNamed (e, "CHANNEL 1"));                              // channel 2
+            press (e, buttonNamed (e, "CHANNEL 2"));                              // all
+            drag (e, box.getCentre(), box.getCentre());                           // select the strings zone
+            const bool plus = press (e, buttonNamed (e, "+", 9)) && p.zoneList()[(size_t) strings].channel == 3;
+            auto sounds = [&] (Sector9Processor& q, int ch, int note)
+            {
+                const auto r = render (q, 48000.0, 4800, { { 0, juce::MidiMessage::noteOn (ch, note, (juce::uint8) 100) },
+                                                           { 4799, juce::MidiMessage::allNotesOff (ch) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-3f || peak (r, 0, 1, 0, 4800) > 1e-3f;
+            };
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const bool saved = q.zoneList().size() > (size_t) strings && q.zoneList()[(size_t) strings].channel == 3
+                               && sounds (q, 3, 72) && ! sounds (q, 2, 72);
+            check (seen == "yyyy" && ignored && plus && saved,
+                   "LAYERS by mouse: channel button ALL/1/2/ALL (" + seen + "), a zone of a hidden channel ignores drags, CHANNEL + moves "
+                   "the strings to channel 3, which plays there after reopening the session");
+        }
+    }
+}

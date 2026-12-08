@@ -64,7 +64,8 @@ clap_juce_extensions_plugin(TARGET Sector9
 
 # Engine tests: run the processor offline and measure its output (build/Release/Sector9Tests.exe).
 juce_add_console_app(Sector9Tests PRODUCT_NAME "Sector9Tests")
-target_sources(Sector9Tests PRIVATE Tests/EngineTests.cpp
+target_sources(Sector9Tests PRIVATE Tests/EngineTests.cpp Tests/TestHelpers.cpp
+    Tests/AudioTests.cpp Tests/ToolTests.cpp Tests/ProgramTests.cpp Tests/ModMidiTests.cpp Tests/SessionTests.cpp Tests/InterfaceTests.cpp
     Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Machines.cpp Source/Chop.cpp Source/Stretch.cpp Source/Disk/DiskImage.cpp)
 target_compile_definitions(Sector9Tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
 # The test program keeps many engines alive in one main(); an 8 MB stack leaves room for JUCE's FFT scratch.
