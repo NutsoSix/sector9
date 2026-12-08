@@ -2959,11 +2959,16 @@ struct PrefsPage : juce::Component, juce::ListBoxModel
         resetB.onClick = [this] { Prefs::get().reset(); refresh(); };
         refresh();
     }
-    static void mountCrates (Shared& sh)
+    static void mountCrates (Shared& sh)          // the folders are listed on the disk thread, not here
     {
-        const auto images = Prefs::get().crateImages (imageExtensions);
-        if (images.isEmpty()) { sh.say ("no disk images in the crate folders"); return; }
-        mountFiles (sh, images, true);
+        sh.say ("scanning the crate folders...");
+        sh.proc.mountFoldersAsync (Prefs::get().crateFolders(), imageExtensions, [&sh, editorAlive = sh.alive] (int mounted, juce::StringArray failed)
+        {
+            if (! *editorAlive) return;
+            sh.say (! failed.isEmpty() ? failed.joinIntoString ("  ")
+                    : mounted > 0 ? juce::String (mounted) + " crate image(s) mounted" : juce::String ("no new disk images in the crate folders"));
+            sh.notify();
+        }, true);
     }
     void refresh()
     {

@@ -168,6 +168,11 @@ public:
     // Reads the images on a background thread so the interface never freezes on a large disk;
     // `done` runs on the message thread with the failures ("name: reason"), unless the plugin has gone.
     void mountAsync (const juce::StringArray& paths, std::function<void (int mounted, juce::StringArray failed)> done, bool fromCrate = false);
+    // The disk images in `folders` and one level of their subfolders, found and read on the disk thread (a crate
+    // folder of CD collections on a slow drive never stalls the interface).
+    void mountFoldersAsync (const juce::StringArray& folders, const juce::StringArray& extensions,
+                            std::function<void (int mounted, juce::StringArray failed)> done, bool fromCrate = false);
+    static juce::StringArray imagesIn (const juce::StringArray& folders, const juce::StringArray& extensions);
     bool cratesMounted = false;                  // PREFS crate folders mount once per instance, when its window first opens
     const juce::StringArray& missingDisks() const { return missingMounts; }   // saved mounts not found on load (kept, saved again)
     bool mounting() const { return pendingMounts > 0; }
@@ -364,6 +369,7 @@ private:
 
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     int pendingMounts = 0;
+    void startMount (std::function<juce::StringArray()> paths, std::function<void (int, juce::StringArray)> done, bool fromCrate);
     juce::ThreadPool loader { juce::ThreadPoolOptions{}.withThreadName ("SECTOR-9 disk").withNumberOfThreads (1) };   // destroyed first
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Sector9Processor)

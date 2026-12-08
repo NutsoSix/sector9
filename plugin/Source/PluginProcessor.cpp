@@ -1,3 +1,4 @@
+#include <set>
 #include <numeric>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
@@ -1142,17 +1143,46 @@ disk::Image* Sector9Processor::mount (const juce::File& image, juce::String& err
 
 void Sector9Processor::mountAsync (const juce::StringArray& wanted, std::function<void (int, juce::StringArray)> done, bool fromCrate)
 {
-    juce::StringArray paths;                     // already mounted: not read again
-    for (auto& w : wanted)
-        if (std::none_of (disks.begin(), disks.end(), [&] (const Mounted& m) { return m.file == juce::File (w); })) paths.add (w);
+    startMount ([wanted] { return wanted; }, std::move (done), fromCrate);
+}
+
+void Sector9Processor::mountFoldersAsync (const juce::StringArray& folders, const juce::StringArray& extensions,
+                                          std::function<void (int, juce::StringArray)> done, bool fromCrate)
+{
+    startMount ([folders, extensions] { return imagesIn (folders, extensions); }, std::move (done), fromCrate);
+}
+
+juce::StringArray Sector9Processor::imagesIn (const juce::StringArray& folders, const juce::StringArray& extensions)
+{
+    juce::StringArray out;
+    auto scan = [&] (const juce::File& dir)
+    {
+        for (auto& f : dir.findChildFiles (juce::File::findFiles, false))
+            if (extensions.contains (f.getFileExtension().toLowerCase())) out.add (f.getFullPathName());
+    };
+    for (auto& folder : folders)
+    {
+        const juce::File dir (folder);
+        scan (dir);
+        for (auto& sub : dir.findChildFiles (juce::File::findDirectories, false)) scan (sub);
+    }
+    return out;
+}
+
+// `paths` runs on the disk thread (it may scan folders); images already mounted are not read again.
+void Sector9Processor::startMount (std::function<juce::StringArray()> listPaths, std::function<void (int, juce::StringArray)> done, bool fromCrate)
+{
+    std::set<juce::String> already;
+    for (auto& m : disks) already.insert (m.file.getFullPathName());
     ++pendingMounts;
-    loader.addJob ([this, paths, done = std::move (done), token = alive, fromCrate]
+    loader.addJob ([this, listPaths = std::move (listPaths), already = std::move (already), done = std::move (done), token = alive, fromCrate]
     {
         struct Result { juce::File file; std::unique_ptr<disk::Image> image; juce::String error; };
         auto results = std::make_shared<std::vector<Result>>();
-        for (auto& p : paths)
+        for (auto& p : listPaths())
         {
             if (! *token) return;
+            if (already.count (juce::File (p).getFullPathName()) > 0) continue;
             const juce::File f (p);
             juce::String error;
             auto img = disk::open (f, error);

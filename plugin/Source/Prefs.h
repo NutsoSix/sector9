@@ -26,24 +26,6 @@ public:
     void setStartMachine (int m)             { file->setValue ("startMachine", m); save(); }
     void reset()                             { file->clear(); save(); }
 
-    // Disk images in the crate folders (and one level of subfolders).
-    juce::StringArray crateImages (const juce::StringArray& extensions) const
-    {
-        juce::StringArray out;
-        auto scan = [&] (const juce::File& dir)
-        {
-            for (auto& f : dir.findChildFiles (juce::File::findFiles, false))
-                if (extensions.contains (f.getFileExtension().toLowerCase())) out.add (f.getFullPathName());
-        };
-        for (auto& folder : crateFolders())
-        {
-            const juce::File dir (folder);
-            scan (dir);
-            for (auto& sub : dir.findChildFiles (juce::File::findDirectories, false)) scan (sub);
-        }
-        return out;
-    }
-
 private:
     Prefs() { file = std::make_unique<juce::PropertiesFile> (options()); }
     static juce::PropertiesFile::Options options()

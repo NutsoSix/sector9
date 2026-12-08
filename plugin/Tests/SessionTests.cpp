@@ -239,6 +239,30 @@ void testSession (int argc, char** argv)
             once = ! has (e, "roland_cd.iso");
         }
         Prefs::get().setCrateFolders ({});
+        {
+            // The crate scan: images in the folder and one level of subfolders (not deeper, not other files).
+            const auto c2 = tmp.getChildFile ("crate2");
+            c2.getChildFile ("sub").getChildFile ("deeper").createDirectory();
+            fixtures.getChildFile ("ensoniq.img").copyFileTo (c2.getChildFile ("top.img"));
+            fixtures.getChildFile ("ensoniq.img").copyFileTo (c2.getChildFile ("sub").getChildFile ("one.img"));
+            fixtures.getChildFile ("ensoniq.img").copyFileTo (c2.getChildFile ("sub").getChildFile ("deeper").getChildFile ("two.img"));
+            c2.getChildFile ("notes.txt").replaceWithText ("x");
+            auto found = Sector9Processor::imagesIn ({ c2.getFullPathName() }, { ".img" });
+            juce::StringArray names;
+            for (auto& f : found) names.add (juce::File (f).getFileName());
+            names.sort (true);
+            Sector9Processor f;
+            int mountedN = -1;
+            f.mountFoldersAsync ({ c2.getFullPathName() }, { ".img" }, [&] (int m, juce::StringArray) { mountedN = m; }, true);
+            const bool waited = waitFor ([&] { return mountedN >= 0; });
+            int again = -1;                                                     // a rescan reads nothing already mounted
+            f.mountFoldersAsync ({ c2.getFullPathName() }, { ".img" }, [&] (int m, juce::StringArray) { again = m; }, true);
+            waitFor ([&] { return again >= 0; });
+            check (names.joinIntoString (",") == "one.img,top.img" && waited && mountedN == 2 && again == 0 && f.mounted().size() == 2
+                       && f.mounted()[0].fromCrate,
+                   "crate scan on the disk thread: images in the folder and one level down (" + names.joinIntoString (",")
+                       + "), mounted as crate disks; a rescan reads nothing already mounted");
+        }
         check (saved && missing && crates && once,
                "mounted disks: one mounted by hand comes back with the session, a crate disk is not saved; a missing one is kept "
                "and relinked; crates mount on opening although the session mounted disks, once per instance");
