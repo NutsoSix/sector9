@@ -33,6 +33,7 @@ juce_add_plugin(Sector9
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    ICON_BIG Resources/icon.png              # drawn by Sector9Tests --icon (Tests/EngineTests.cpp)
     VST3_CATEGORIES Instrument Sampler)
 
 juce_add_binary_data(Sector9Data SOURCES
@@ -48,11 +49,15 @@ target_sources(Sector9 PRIVATE
     Source/Stretch.cpp
     Source/Disk/DiskImage.cpp)
 
+# JUCE_ASIO: ASIO drivers in the standalone's audio settings (plugins use the host's audio). The ASIO SDK
+# headers come with JUCE 8.0.11+ under GPLv3 (Steinberg's dual licence): a build given to others must follow
+# GPLv3, or use the SDK under a proprietary licence from Steinberg instead. Chosen by the owner, 2026-12-08.
 target_compile_definitions(Sector9 PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0)
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    JUCE_ASIO=1)
 
 target_link_libraries(Sector9
     PRIVATE juce::juce_audio_utils juce::juce_dsp Sector9Data
@@ -68,7 +73,8 @@ target_sources(Sector9Tests PRIVATE Tests/EngineTests.cpp Tests/TestHelpers.cpp
     Tests/AudioTests.cpp Tests/ToolTests.cpp Tests/ProgramTests.cpp Tests/ModMidiTests.cpp Tests/SessionTests.cpp Tests/InterfaceTests.cpp
     Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Machines.cpp Source/Chop.cpp Source/Stretch.cpp Source/Disk/DiskImage.cpp)
 target_compile_definitions(Sector9Tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
-    JUCE_MODAL_LOOPS_PERMITTED=1)   # tests wait for background mounting with runDispatchLoopUntil
+    JUCE_MODAL_LOOPS_PERMITTED=1    # tests wait for background mounting with runDispatchLoopUntil
+    JUCE_ASIO=1)                    # as the standalone: the device types it offers are checked
 # The test program keeps many engines alive in one main(); an 8 MB stack leaves room for JUCE's FFT scratch.
 if(MSVC)
     target_link_options(Sector9Tests PRIVATE /STACK:8388608)

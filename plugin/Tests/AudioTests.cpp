@@ -456,4 +456,21 @@ void testAudio (int argc, char** argv)
         worker.join();
         check (ended && ! subnormal, "a resonant tail ends within its release (voices back to 0) and leaves no subnormal samples");
     }
+
+    // 48. The standalone's audio settings offer ASIO (JUCE_ASIO=1, as the standalone is built), next to the
+    //     Windows device types. The drivers found on this machine are listed, not required.
+    {
+        juce::AudioDeviceManager dm;
+        juce::OwnedArray<juce::AudioIODeviceType> types;
+        dm.createAudioDeviceTypes (types);
+        juce::StringArray names, drivers;
+        for (auto* t : types)
+        {
+            names.add (t->getTypeName());
+            if (t->getTypeName() == "ASIO") { t->scanForDevices(); drivers = t->getDeviceNames(); }
+        }
+        check (names.contains ("ASIO") && names.contains ("Windows Audio"),
+               "audio device types: " + names.joinIntoString (", ") + "; ASIO drivers on this machine: "
+                   + (drivers.isEmpty() ? juce::String ("none installed") : drivers.joinIntoString (", ")));
+    }
 }

@@ -12,8 +12,10 @@ powershell -ExecutionPolicy Bypass -File tools\install.ps1
 
 It builds the VST3 and CLAP plugins (Release) and replaces them in `C:\Program Files\Common Files\VST3\`
 and `...\CLAP\`, then says which commit it installed. Rescan plugins in the DAW afterwards. (`-NoBuild`
-installs the last build; `-NoClap` the VST3 only.) The standalone app is
-`plugin/build/Sector9_artefacts/Release/Standalone/SECTOR-9.exe`.
+installs the last build; `-NoClap` the VST3 only.) It also installs the standalone app to
+`%LOCALAPPDATA%\Programs\SECTOR-9\SECTOR-9.exe` with a SECTOR-9 shortcut in the Start menu (`-NoStandalone`
+leaves it out; close a running SECTOR-9 first). Its audio settings (OPTIONS > Audio/MIDI Settings) list ASIO
+drivers next to the Windows ones.
 
 Disks to use: `out/fixtures/akai_hd.iso` (an Akai hard disk with programs) and `out/fixtures/roland_cd.iso`
 (a Roland S-7xx CD with a performance), made by `tools/make_fixtures.py`. A real disk of your own is better

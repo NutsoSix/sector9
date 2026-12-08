@@ -136,6 +136,10 @@ only. No code was copied from them.
 ## Plugin (`plugin/`)
 
 JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standalone; AU on macOS.
+The standalone offers ASIO drivers on Windows (`JUCE_ASIO=1`, with the ASIO SDK headers JUCE ships under
+GPLv3: a build given to others must follow GPLv3, or use Steinberg's proprietary SDK licence instead). Its
+icon, `plugin/Resources/icon.png`, is drawn by `Sector9Tests --icon plugin/Resources/icon.png [sizes.png]`
+from the theme (the orange 9 in Chakra Petch on the LCD), so it can be redrawn after a style change.
 
 - **Reads disks directly**: Akai S900/S950 floppies and S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.bin/.efe), Roland S-7xx and
   Roland S-50/S-550/S-330/W-30, and HFE floppy captures of any of the floppy formats. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
@@ -293,7 +297,8 @@ plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --write-session out
 
 What only a host shows (scanning, a real window, transport, automation, saving the project, several
 instances) is checked by hand: `docs/HOST_CHECK.md`, with pluginval first. `tools/install.ps1` (from an
-administrator PowerShell, DAW closed) builds the plugins and installs the VST3 and CLAP where hosts look.
+administrator PowerShell, DAW closed) builds the plugins and installs the VST3 and CLAP where hosts look,
+and the standalone app in `%LOCALAPPDATA%\Programs\SECTOR-9` with a Start menu shortcut.
 
 Engine robustness, in the engine tests:
 - No heap allocation or free on the audio thread in any test render (counted by replacing `operator new`
