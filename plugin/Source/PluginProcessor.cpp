@@ -822,7 +822,7 @@ bool Sector9Processor::undo()
         liveZones = std::move (step.zones->zones);
         zoneFrom = std::move (step.zones->from);
         zoneSlots.clear();
-        for (int f : zoneFrom) zoneSlots.push_back (diskSlots[(size_t) f]);
+        for (int f : zoneFrom) zoneSlots.push_back (slotOf (f));
         zoneGesture = false;
         zonesChanged();
     }
@@ -1261,7 +1261,8 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
         zones.push_back (z);
         slots.push_back (at);
     }
-    for (int p = slot; p < slotCount; ++p) if (! sources[(size_t) p].empty()) setPad (p, {});
+    for (int p = slot; p < slotCount; ++p) if (! sources[(size_t) p].empty() || sources[(size_t) p].origin.isNotEmpty()) setPad (p, {});
+    extraOrigins.clear(); extraSlots.clear();                  // the last program's outside samples were in those slots
     if (km->zones.empty()) { if (error.isEmpty()) error = "none of its samples could be read"; return false; }
     for (auto& m : disks) if (m.image.get() == &img) programOrigin = m.file.getFullPathName() + "|" + prog.id;
     programTitle = prog.name;
@@ -1276,9 +1277,10 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
     if (ownedKeymap != nullptr) retired.push_back ({ nullptr, blocksDone.load(), samplesDone.load(), std::move (ownedKeymap) });
     ownedKeymap = std::move (km);
     if (pendingZoneEdits.isNotEmpty() && pendingZoneProgram == prog.id)      // edits saved with the session
-        applyZoneEdits (pendingZoneEdits);
+        applyZoneEdits (pendingZoneEdits, pendingZoneSamples);
     pendingZoneEdits.clear();
     pendingZoneProgram.clear();
+    pendingZoneSamples.clear();
     return true;
 }
 
@@ -1386,6 +1388,64 @@ int Sector9Processor::addZoneForSample (int d)
     return (int) liveZones.size() - 1;
 }
 
+int Sector9Processor::extraFor (const juce::String& origin)
+{
+    for (size_t n = 0; n < extraOrigins.size(); ++n) if (extraOrigins[n] == origin) return (int) n;
+    int slot = zoneBase;                                         // the first slot after every sample in use
+    for (int s : diskSlots) slot = juce::jmax (slot, s + 1);
+    for (int s : extraSlots) slot = juce::jmax (slot, s + 1);
+    if (slot >= slotCount) return -1;
+    Source src;
+    juce::String error;
+    const auto id = origin.fromFirstOccurrenceOf ("|", false, false);
+    auto* img = mount (originFile (origin), error);
+    const auto* s = img != nullptr ? img->find (id) : nullptr;
+    if (s == nullptr || ! sourceFromDisk (*img, *s, src, error)) src = {};
+    if (src.empty()) src.name = "MISSING " + id;                  // silent until relink finds its disk
+    src.origin = origin;
+    setPad (slot, std::move (src));
+    extraOrigins.push_back (origin);
+    extraSlots.push_back (slot);
+    return (int) extraOrigins.size() - 1;
+}
+
+std::vector<int> Sector9Processor::usedExtras() const
+{
+    std::vector<int> used;
+    for (int f : zoneFrom)
+        if (const int n = f - (int) diskZones.size(); n >= 0 && std::find (used.begin(), used.end(), n) == used.end()) used.push_back (n);
+    return used;
+}
+
+int Sector9Processor::missingZoneSamples() const
+{
+    int n = 0;
+    for (int e : usedExtras()) n += sources[(size_t) extraSlots[(size_t) e]].empty() ? 1 : 0;
+    return n;
+}
+
+int Sector9Processor::addZoneFromDisk (const disk::Image& img, const disk::SampleInfo& s, juce::String& error)
+{
+    if (liveZones.empty()) { error = "load a program first: LAYERS edits the program on the keys"; return -1; }
+    juce::String origin;
+    for (auto& m : disks) if (m.image.get() == &img) origin = m.file.getFullPathName() + "|" + s.id;
+    if (origin.isEmpty()) { error = "that disk is no longer mounted"; return -1; }
+    for (size_t d = 0; d < diskSlots.size(); ++d)                // the program's own sample: as on its disk
+        if (sources[(size_t) diskSlots[d]].origin == origin) return addZoneForSample ((int) d);
+    const int n = extraFor (origin);
+    if (n < 0) { error = "every zone slot is in use (" + juce::String (maxZones) + " samples)"; return -1; }
+    if (sources[(size_t) extraSlots[(size_t) n]].empty()) { error = "could not read " + s.name; return -1; }
+    disk::Zone z;
+    z.sampleId = s.id;
+    z.loKey = z.hiKey = juce::jlimit (0, 127, s.root);
+    recordZones ("add zone");
+    liveZones.push_back (z);
+    zoneFrom.push_back ((int) diskZones.size() + n);
+    zoneSlots.push_back (extraSlots[(size_t) n]);
+    zonesChanged();
+    return (int) liveZones.size() - 1;
+}
+
 bool Sector9Processor::deleteZone (int i)
 {
     if (i < 0 || i >= (int) liveZones.size() || liveZones.size() < 2) return false;
@@ -1411,47 +1471,74 @@ void Sector9Processor::revertProgram()
 juce::String Sector9Processor::zoneEditsText() const
 {
     juce::StringArray rows;
+    const auto used = usedExtras();
     for (size_t i = 0; i < liveZones.size(); ++i)
     {
         const auto& z = liveZones[i];
-        rows.add (juce::String (zoneFrom[i]) + "|" + juce::String (z.loKey) + "," + juce::String (z.hiKey) + "," + juce::String (z.loVel) + ","
+        const int n = zoneFrom[i] - (int) diskZones.size();
+        const auto from = n < 0 ? juce::String (zoneFrom[i]) : "x" + juce::String ((int) (std::find (used.begin(), used.end(), n) - used.begin()));
+        rows.add (from + "|" + juce::String (z.loKey) + "," + juce::String (z.hiKey) + "," + juce::String (z.loVel) + ","
                   + juce::String (z.hiVel) + "," + juce::String (z.root) + "," + juce::String (z.tune, 4) + "," + juce::String (z.pan, 4) + ","
                   + juce::String (z.level, 5) + "," + juce::String (z.channel));
     }
     return rows.joinIntoString (";");
 }
 
-bool Sector9Processor::applyZoneEdits (const juce::String& text)
+juce::String Sector9Processor::zoneSamplesText() const
+{
+    juce::StringArray lines;
+    for (int n : usedExtras()) lines.add (extraOrigins[(size_t) n]);
+    return lines.joinIntoString ("\n");
+}
+
+bool Sector9Processor::applyZoneEdits (const juce::String& text, const juce::String& samples)
 {
     // Parse everything first: a text that doesn't fit changes nothing.
     const auto rows = juce::StringArray::fromTokens (text, ";", {});
     if (rows.isEmpty()) return false;
+    juce::StringArray outside;
+    for (auto& l : juce::StringArray::fromLines (samples)) if (l.isNotEmpty()) outside.add (l);
     std::vector<disk::Zone> zones;
-    std::vector<int> from;
+    std::vector<int> from, line;                                         // line: the outside sample, or -1
     for (int i = 0; i < rows.size(); ++i)
     {
-        int d = i;
+        int d = i, x = -1;
         auto body = rows[i];
         if (body.contains ("|"))
         {
-            d = body.upToFirstOccurrenceOf ("|", false, false).getIntValue();
+            const auto head = body.upToFirstOccurrenceOf ("|", false, false);
+            if (head.startsWith ("x")) x = head.substring (1).getIntValue();
+            else d = head.getIntValue();
             body = body.fromFirstOccurrenceOf ("|", false, false);
         }
         else if (rows.size() != (int) diskZones.size()) return false;    // old rows: one per disk zone
-        if (d < 0 || d >= (int) diskZones.size()) return false;          // made for another version of the program
+        if (x >= outside.size()) return false;                           // names an outside sample the session doesn't list
+        if (x < 0 && (d < 0 || d >= (int) diskZones.size())) return false;   // made for another version of the program
         const auto f = juce::StringArray::fromTokens (body, ",", {});
         if (f.size() != 8 && f.size() != 9) return false;                 // 8: before version 5, no channel
-        auto z = diskZones[(size_t) d];
+        disk::Zone z;
+        if (x < 0) z = diskZones[(size_t) d];
+        else z.sampleId = outside[x].fromFirstOccurrenceOf ("|", false, false);
         z.loKey = f[0].getIntValue(); z.hiKey = f[1].getIntValue(); z.loVel = f[2].getIntValue(); z.hiVel = f[3].getIntValue();
         z.root = f[4].getIntValue(); z.tune = f[5].getDoubleValue(); z.pan = f[6].getFloatValue(); z.level = f[7].getFloatValue();
         if (f.size() == 9) z.channel = f[8].getIntValue();
         zones.push_back (clampZone (z));
         from.push_back (d);
+        line.push_back (x);
     }
+    std::vector<int> extra;                                              // each outside sample's extras index
+    for (auto& o : outside)
+    {
+        const int n = extraFor (o);
+        if (n < 0) return false;                                         // no free slot: the zones stay as they are
+        extra.push_back (n);
+    }
+    for (size_t k = 0; k < from.size(); ++k)
+        if (line[k] >= 0) from[k] = (int) diskZones.size() + extra[(size_t) line[k]];
     liveZones = std::move (zones);
     zoneFrom = std::move (from);
     zoneSlots.clear();
-    for (int d : zoneFrom) zoneSlots.push_back (diskSlots[(size_t) d]);
+    for (int d : zoneFrom) zoneSlots.push_back (slotOf (d));
     zonesChanged();
     return true;
 }
@@ -1460,7 +1547,8 @@ void Sector9Processor::clearProgram()
 {
     keymap.store (nullptr);
     if (ownedKeymap != nullptr) retired.push_back ({ nullptr, blocksDone.load(), samplesDone.load(), std::move (ownedKeymap) });
-    for (int p = zoneBase; p < slotCount; ++p) if (! sources[(size_t) p].empty()) setPad (p, {});
+    for (int p = zoneBase; p < slotCount; ++p) if (! sources[(size_t) p].empty() || sources[(size_t) p].origin.isNotEmpty()) setPad (p, {});
+    extraOrigins.clear(); extraSlots.clear();
     programOrigin.clear();
     programTitle.clear();
     missingProgram.clear();
@@ -1538,6 +1626,20 @@ int Sector9Processor::relink (const juce::File& folder)
             const auto* prog = img != nullptr ? img->findProgram (fresh.fromFirstOccurrenceOf ("|", false, false)) : nullptr;
             if (prog != nullptr && loadProgram (*img, *prog, error)) ++found;
         }
+    for (int n : usedExtras())                   // outside samples of zones whose disk was missing
+    {
+        const auto slot = extraSlots[(size_t) n];
+        if (! sources[(size_t) slot].empty()) continue;
+        const auto fresh = moved (extraOrigins[(size_t) n]);
+        juce::String error;
+        auto* img = fresh.isNotEmpty() ? mount (originFile (fresh), error) : nullptr;
+        const auto* s = img != nullptr ? img->find (fresh.fromFirstOccurrenceOf ("|", false, false)) : nullptr;
+        Source src;
+        if (s == nullptr || ! sourceFromDisk (*img, *s, src, error)) continue;
+        src.origin = extraOrigins[(size_t) n] = fresh;
+        setPad (slot, std::move (src));
+        ++found;
+    }
     for (int p = 0; p < numPads; ++p)
     {
         const auto origin = missing[(size_t) p];
@@ -1625,6 +1727,7 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("modmatrix", modText(), nullptr);
     // Zone edits: the live program's, or those still waiting for a missing program
     state.setProperty ("programzones", zonesEdited ? zoneEditsText() : pendingZoneEdits, nullptr);
+    state.setProperty ("programsamples", zonesEdited ? zoneSamplesText() : pendingZoneSamples, nullptr);
     juce::StringArray mounts;                    // mounted by hand, in mount order; ones not found on load are kept
     for (auto& m : disks) if (! m.fromCrate) mounts.add (m.file.getFullPathName());
     for (auto& m : missingMounts) mounts.addIfNotAlreadyThere (m);
@@ -1680,6 +1783,7 @@ void Sector9Processor::setStateInformation (const void* data, int size)
     }
     clearProgram();
     pendingZoneEdits = state.getProperty ("programzones").toString();
+    pendingZoneSamples = state.getProperty ("programsamples").toString();
     pendingZoneProgram = state.getProperty ("program").toString().fromFirstOccurrenceOf ("|", false, false);
     if (const auto prog = state.getProperty ("program").toString(); prog.isNotEmpty())
     {

@@ -30,6 +30,7 @@ public:
         juce::String programId;                   // a program selected in the library instead of a sample
         std::function<void()> changed;            // selection or library changed: refresh views
         std::function<void (const juce::String&)> say;   // status-line message
+        std::function<void (int)> showPage;              // as Sector9Editor::showPage
         std::shared_ptr<bool> alive = std::make_shared<bool> (true);   // false once the editor closes
         const disk::SampleInfo* sample() const { return image != nullptr ? image->find (sampleId) : nullptr; }
         const disk::Program* program() const { return image != nullptr && programId.isNotEmpty() ? image->findProgram (programId) : nullptr; }

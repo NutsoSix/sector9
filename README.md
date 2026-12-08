@@ -231,8 +231,13 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   keeps at least one). Every zone change is an undo step on the shared undo list (a drag is one step);
   loading another program drops the old program's zone steps. Saved edits name the disk zone whose
   sample each zone plays; edits that no longer fit the program (a missing zone) are dropped, and
-  sessions saved before zones could be added still load. Not in the editor yet: zones for samples from
-  outside the program, crossfade shape, round-robin (the engine has none).
+  sessions saved before zones could be added still load. A zone can also play a sample from any mounted
+  disk, of any make (an Ensoniq wavesample in an Akai kit): + ZONE > Sample from any disk opens LIBRARY,
+  where + ZONE IN LAYERS adds the selected sample on its root key (one key, every velocity, any channel),
+  to be dragged into place. A sample of the program itself is added as its disk zone. Such a zone is saved
+  with its disk and sample; if the disk is missing on reopen the zone stays, silent and named MISSING,
+  counts as missing, is saved again unchanged and comes back with LOCATE FOLDER. Loading another program
+  drops them. Not in the editor yet: crossfade shape, round-robin (the engine has none).
 - OUTPUTS page: click a cell to route a pad (Auto or Out 1-16), click CHOKE to step its group.
 - PREFS page (shared by every instance, saved in the user folder): crate folders whose disk images mount
   on open, print folder, machine for new instances.
@@ -295,7 +300,7 @@ Engine robustness, in the engine tests:
   and the engine's state is checked after each. A control only counts if it is the topmost component at its
   centre, where a real click would land. The + ZONE menu is read as the button builds it and each kind of
   item is picked (only showing it on screen, which needs a real window, is skipped).
-- Session versions: sessions are saved with `version="7"`; sessions with no number are version 1.
+- Session versions: sessions are saved with `version="8"`; sessions with no number are version 1.
   Version 2 added the number; version 3 the four macro parameters and the FREE RUNNING / ON BAR fields in
   the MOD text (a version 2 MOD text reads as per hit); version 4 pad names (a pad from an older session
   keeps the name it gets on loading: a slice is named by its range); version 5 a zone's MIDI channel, as a
@@ -304,10 +309,13 @@ Engine robustness, in the engine tests:
   ("mounts"; disks from PREFS crate folders are not saved, the preferences bring them back). A saved disk not
   found on load is kept and saved again, and LOCATE FOLDER... mounts it like a missing pad's disk. PREFS crate
   folders mount when an instance's window first opens, also when the session already mounted its pads'
-  disks (before, they were skipped then).
+  disks (before, they were skipped then). Version 8: zones playing a sample from outside the program
+  ("programsamples" lists each one's disk and sample, one per line; their rows in "programzones" start
+  `x<n>|`).
   `plugin/Tests/sessions/session_vN.xml` were saved by each earlier version (v1: commit 4335193; v2:
-  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; v6: 4836845; fixture paths written
-  as `$FIXTURES`) and each must load to exactly the state the same steps build now (names aside before v4).
+  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; v6: 4836845; v7: d497bb6; fixture paths written
+  as `$FIXTURES`) and each must load to exactly the state the same steps build now (names aside before v4,
+  mounts before v7, outside zones before v8).
   A pad's name also survives its disk going missing: it is saved again while missing and comes back with
   RELINK. Parameters newer than a session are
   written in at their defaults, so an old session saved again matches a new one. A session from a newer
@@ -324,5 +332,6 @@ plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11
 ```
 A crash saves the input as out/fixtures/fuzz-crash.bin.
 
-Not yet tried in a DAW. Every canvas page now has a working page; what each leaves out of its canvas is
-listed with it above. The LAYERS page cannot add samples from outside the loaded program.
+Run in a DAW once by the user (no crashes; text too narrow, fixed since); pluginval and the
+docs/HOST_CHECK.md steps are not reported yet. Every canvas page now has a working page; what each leaves
+out of its canvas is listed with it above.

@@ -67,9 +67,11 @@ public:
     // before, a reopened slice was named by its range, "STR LONG 1250-2500" for "STR LONG S02"), 5 = a zone's MIDI
     // channel as a ninth field of the zone text (before, a zone always kept its disk zone's channel), 6 = the
     // "partchannels" parameter (play channel-set zones on any channel; older sessions get its default, own channel),
-    // 7 = "mounts": the disks mounted by hand (not from PREFS crate folders), mounted again on load. A session from a
-    // newer version loads what this one knows and ignores the rest; loadedSessionVersion() says which it was.
-    static constexpr int sessionVersion = 7;
+    // 7 = "mounts": the disks mounted by hand (not from PREFS crate folders), mounted again on load, 8 = zones playing
+    // a sample from outside the program: "programsamples" lists their "image path|sample id" (one per line) and their
+    // rows in "programzones" start "x<n>|" (n: the line). A session from a newer version loads what this one knows and
+    // ignores the rest; loadedSessionVersion() says which it was.
+    static constexpr int sessionVersion = 8;
     int loadedSessionVersion() const { return loadedVersion; }
 
     // Message thread only.
@@ -101,6 +103,11 @@ public:
     void editZone (int i, disk::Zone z);
     int addZone (int like);                                    // a copy of zone `like` (same sample); its index, or -1
     int addZoneForSample (int diskZone);                       // a copy of the disk's zone `diskZone`, for its sample
+    // A zone for any sample of any mounted disk (another program, another disk, another make): one key at the
+    // sample's root, every velocity, any channel. A sample of the program itself gets its disk zone's copy.
+    // Its index, or -1 with `error` saying why (no program loaded, the sample unreadable, every zone slot used).
+    int addZoneFromDisk (const disk::Image&, const disk::SampleInfo&, juce::String& error);
+    int missingZoneSamples() const;                            // outside samples whose disk was not found on reopen
     bool deleteZone (int i);                                   // false for the last zone: a program keeps one
     void revertProgram();
     void beginZoneGesture (const juce::String& what);
@@ -111,8 +118,10 @@ public:
     const Source& diskZoneSource (int d) const { return sources[(size_t) diskSlots[(size_t) d]]; }
     // "from|lo,hi,vlo,vhi,root,tune,pan,level;..." per zone; `from` is the disk zone whose sample it plays.
     // Rows without "from|" (sessions before zones could be added) must match the disk's zones one to one.
+    // Rows "x<n>|..." play the outside sample on line n of zoneSamplesText() (only the samples zones use, in order).
     juce::String zoneEditsText() const;
-    bool applyZoneEdits (const juce::String& text);             // false if it does not fit the loaded program
+    juce::String zoneSamplesText() const;
+    bool applyZoneEdits (const juce::String& text, const juce::String& samples = {});   // false if it does not fit the loaded program
 
     // PRINT: plays a pad's sample once through the selected machine (drive, rate, bits, interpolation,
     // output filter), writes it as a 24-bit WAV (root and loop in its smpl chunk) into `folder` and loads
@@ -147,7 +156,7 @@ public:
     // name and reloads every pad it can. Returns how many came back.
     const juce::String& missingOrigin (int pad) const { return missing[(size_t) pad]; }
     int missingCount() const { return (int) std::count_if (missing.begin(), missing.end(), [] (const juce::String& m) { return m.isNotEmpty(); })
-                                    + (missingProgram.isNotEmpty() ? 1 : 0); }
+                                    + (missingProgram.isNotEmpty() ? 1 : 0) + missingZoneSamples(); }
     int relink (const juce::File& folder);
     static juce::File originFile (const juce::String& origin)     // the file part of "path", "path|id", "path#a-b"
     {
@@ -316,12 +325,20 @@ private:
     std::vector<disk::Zone> diskZones, liveZones;               // as read from the disk / as played now
     std::vector<int> zoneSlots;                                 // each zone's sample slot
     std::vector<int> diskSlots, zoneFrom;                       // each disk zone's slot; each live zone's disk zone
+    // Samples from outside the program: zoneFrom diskZones.size() + n plays extraOrigins[n] from extraSlots[n].
+    // They only grow while a program is loaded (undo steps may still name them); a new program drops them.
+    // One whose disk is missing keeps its slot empty (its zones are silent, shown as MISSING) and its origin.
+    std::vector<juce::String> extraOrigins;
+    std::vector<int> extraSlots;
+    int slotOf (int from) const { return from < (int) diskSlots.size() ? diskSlots[(size_t) from] : extraSlots[(size_t) from - diskSlots.size()]; }
+    int extraFor (const juce::String& origin);                  // its extras index (loaded now if new); -1 when no slot is free
+    std::vector<int> usedExtras() const;                        // extras the live zones play, in first-use order
     bool zonesEdited = false, zoneGesture = false;
     int zoneVersion = 0;
     void recordZones (const juce::String& what);                // keep the zones as they are now for undo
     void zonesChanged();                                        // after any change: edited flag, keymap
     void forgetZoneUndo();                                      // a new program: older zone steps no longer apply
-    juce::String pendingZoneEdits, pendingZoneProgram;          // saved edits waiting for their program (by id)
+    juce::String pendingZoneEdits, pendingZoneProgram, pendingZoneSamples;   // saved edits waiting for their program (by id)
     void rebuildKeymap();
     std::atomic<bool> previewStart { false }, previewStop { false };
     std::vector<Retired> retired;

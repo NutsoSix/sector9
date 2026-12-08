@@ -405,4 +405,96 @@ void testProgram (int argc, char** argv)
                                                 "channel 1 and the kit from channel 5, is saved, and clicking again goes back");
         }
     }
+
+    // 42. Zones from outside the program: an Ensoniq wavesample added to the Akai KIT. It goes on its own root key,
+    //     plays where it is moved (key 100, silent in KIT), shares one slot when added twice, undoes, is saved with
+    //     the session as an "x0|" row plus its disk in "programsamples", and reopens playing. Its disk missing on
+    //     reopen: the zone stays (silent, MISSING), counts as missing, is saved again unchanged and comes back by
+    //     relink. A sample of KIT itself is added as its disk zone; with no program nothing is added.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* akai = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        auto* ens = p.mount (fixtures.getChildFile ("ensoniq.img"), error);
+        const auto* kit = akai != nullptr ? akai->findProgram ("P:A/LIVE/KIT") : nullptr;
+        const disk::SampleInfo* ws = nullptr;
+        if (ens != nullptr) for (auto& s : ens->samples) if (s.rightId.isEmpty()) { ws = &s; break; }
+        juce::String noProg;
+        const bool refused = ws != nullptr && p.addZoneFromDisk (*ens, *ws, noProg) < 0 && noProg.isNotEmpty();
+        if (kit == nullptr || ws == nullptr || ! p.loadProgram (*akai, *kit, error)) check (false, "outside zone test: setup failed " + error);
+        else
+        {
+            auto sounds = [&] (Sector9Processor& x, int note)
+            {
+                const auto r = render (x, 48000.0, 4800, { { 0, juce::MidiMessage::allSoundOff (1) }, { 0, on (note) }, { 4799, off (note) } });
+                return peak (r, 0, 0, 0, 4800) > 1e-4f || peak (r, 0, 1, 0, 4800) > 1e-4f;
+            };
+            const size_t n = p.zoneList().size();
+            const bool quiet = ! sounds (p, 100);
+            juce::String e1;
+            const int a = p.addZoneFromDisk (*ens, *ws, e1);
+            const bool onRoot = a == (int) n && p.zoneList()[(size_t) a].loKey == juce::jlimit (0, 127, ws->root)
+                                && p.zoneList()[(size_t) a].hiKey == p.zoneList()[(size_t) a].loKey
+                                && p.zoneSource (a).origin.endsWith ("ensoniq.img|" + ws->id) && p.programEdited();
+            auto z = p.zoneList()[(size_t) a];
+            z.loKey = z.hiKey = 100;
+            p.editZone (a, z);
+            const bool plays = sounds (p, 100);
+            const int b = p.addZoneFromDisk (*ens, *ws, e1);
+            const bool shared = b == a + 1 && &p.zoneSource (b) == &p.zoneSource (a);
+            const bool undone = p.undo() && p.zoneList().size() == n + 1;
+            check (refused && a >= 0 && onRoot && plays && quiet && shared && undone,
+                   "a sample from another disk joins the program as a zone on its root key, plays where it is moved, "
+                   "shares its sample when added twice and undoes (" + e1 + ")");
+            juce::String e2;
+            const auto& own = *akai->find (p.diskZoneSource (0).origin.fromFirstOccurrenceOf ("|", false, false));
+            const int c = p.addZoneFromDisk (*akai, own, e2);
+            bool asDisk = false;
+            for (int d = 0; d < p.diskZoneCount(); ++d)
+                asDisk |= c >= 0 && &p.zoneSource (c) == &p.diskZoneSource (d);
+            if (c >= 0) p.undo();
+            check (asDisk, "a sample of the program itself is added as its own disk zone (" + own.name + ")");
+
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+            auto v = juce::ValueTree::fromXml (*xml);
+            const auto rows = v.getProperty ("programzones").toString(), samples = v.getProperty ("programsamples").toString();
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            check (rows.contains (";x0|100,100,") && samples == p.zoneSource (a).origin && q.zoneList().size() == n + 1
+                       && q.zoneSource (a).name == ws->name && sounds (q, 100) && q.missingCount() == 0,
+                   "an outside zone is saved as an x0 row with its disk and reopens playing: " + samples);
+
+            const auto tmp = juce::File::createTempFile ("outside");
+            tmp.createDirectory();
+            fixtures.getChildFile ("ensoniq.img").copyFileTo (tmp.getChildFile ("ensoniq.img"));
+            v.setProperty ("programsamples", tmp.getChildFile ("gone").getChildFile ("ensoniq.img").getFullPathName() + "|" + ws->id, nullptr);
+            v.setProperty ("mounts", "", nullptr);
+            juce::MemoryBlock st2;
+            juce::AudioProcessor::copyXmlToBinary (*v.createXml(), st2);
+            Sector9Processor lost;
+            lost.setStateInformation (st2.getData(), (int) st2.getSize());
+            const bool kept = lost.zoneList().size() == n + 1 && lost.missingZoneSamples() == 1 && lost.missingCount() == 1
+                              && lost.zoneSource (a).name.startsWith ("MISSING") && ! sounds (lost, 100) && sounds (lost, 48);
+            juce::MemoryBlock st3;
+            lost.getStateInformation (st3);
+            auto again = juce::ValueTree::fromXml (*juce::AudioProcessor::getXmlFromBinary (st3.getData(), (int) st3.getSize()));
+            const bool savedAgain = again.getProperty ("programsamples") == v.getProperty ("programsamples")
+                                    && again.getProperty ("programzones") == v.getProperty ("programzones");
+            const int back = lost.relink (tmp);
+            const bool relinked = back == 1 && lost.missingCount() == 0 && sounds (lost, 100) && lost.zoneSource (a).name == ws->name;
+            check (kept && savedAgain && relinked, "an outside zone whose disk is missing stays (silent, counted missing), is saved again "
+                                                   "and comes back by relink: " + juce::String (back));
+            tmp.deleteRecursively();
+
+            p.loadProgram (*akai, *kit, error);
+            check (p.zoneList().size() == n && p.missingZoneSamples() == 0 && p.zoneSamplesText().isEmpty(),
+                   "loading a program again drops the outside samples");
+        }
+    }
 }

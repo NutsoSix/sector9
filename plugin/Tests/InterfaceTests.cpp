@@ -203,7 +203,8 @@ void testInterface (int argc, char** argv)
                 }
                 const size_t after = p.zoneList().size();
                 e->layersAddChosen (0);                                                              // dismissed
-                check (top.size() == 2 && top[0].startsWith ("Copy of zone 1") && top[1] == "Zone for sample" && samples == distinct
+                check (top.size() == 3 && top[0].startsWith ("Copy of zone 1") && top[1] == "Zone for sample" && samples == distinct
+                           && top[2].startsWith ("Sample from any disk")
                            && copied && each && p.zoneList().size() == after,
                        "+ ZONE menu: \"" + top[0] + "\" adds a copy of zone 1 and selects it; \"Zone for sample\" offers each of the program's "
                        + juce::String (samples.size()) + " samples once and adds a zone for the one picked; dismissing adds nothing");
@@ -347,5 +348,54 @@ void testInterface (int argc, char** argv)
         check (sampleRow >= 0 && off && button && onClick && onKeys,
                "LIBRARY auto audition: off, a click only selects; AUTO on (saved as a preference), a click on a sample plays it, "
                "and so does selecting it with the keys");
+    }
+
+    // 43. A zone from any disk, by mouse: + ZONE's "Sample from any disk" opens LIBRARY; clicking an Ensoniq
+    //     sample row and + ZONE IN LAYERS adds it to the Akai KIT on the keys. With no program it adds nothing
+    //     and says why.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        juce::String error;
+        auto* akai = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        auto* ens = p.mount (fixtures.getChildFile ("ensoniq.img"), error);
+        const auto* kit = akai != nullptr ? akai->findProgram ("P:A/LIVE/KIT") : nullptr;
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+        juce::String said;
+        if (kit == nullptr || ens == nullptr || e == nullptr || ! p.loadProgram (*akai, *kit, error)) check (false, "LIBRARY zone test: setup failed " + error);
+        else
+        {
+            auto say = e->state().say;
+            e->state().say = [&] (const juce::String& m) { said = m; if (say) say (m); };
+            e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+            e->setVisible (true);
+            e->showPage (6);
+            const size_t n = p.zoneList().size();
+            const bool layersFirst = buttonNamed (e, "+ ZONE IN LAYERS") == nullptr;
+            e->layersAddChosen (2);                                                    // "Sample from any disk (LIBRARY)..."
+            const bool opened = layersFirst && buttonNamed (e, "+ ZONE IN LAYERS") != nullptr && p.zoneList().size() == n;
+            std::vector<juce::TableListBox*> tables;
+            collect (e, e, tables);
+            int row = -1;
+            if (! tables.empty())
+                for (int r = 0; r < tables[0]->getNumRows() && row < 0; ++r)
+                {
+                    auto* tb = tables[0];
+                    const auto at = e->getLocalArea (tb, tb->getRowPosition (r, true)).getCentre();
+                    drag (e, at, at);
+                    if (e->state().image == ens && e->state().sampleId.isNotEmpty()) row = r;
+                }
+            const auto id = e->state().sampleId;
+            const bool added = row >= 0 && press (e, buttonNamed (e, "+ ZONE IN LAYERS")) && p.zoneList().size() == n + 1
+                               && p.zoneSource ((int) n).origin.endsWith ("ensoniq.img|" + id);
+            const auto addedSaid = said;
+            p.clearProgram();
+            const bool none = press (e, buttonNamed (e, "+ ZONE IN LAYERS")) && p.zoneList().empty() && said.startsWith ("could not add");
+            check (opened && added && none, "+ ZONE > Sample from any disk opens LIBRARY; an Ensoniq sample clicked there and + ZONE IN LAYERS "
+                                            "joins the Akai KIT (\"" + addedSaid + "\"); with no program nothing is added");
+            e->state().say = say;
+        }
     }
 }

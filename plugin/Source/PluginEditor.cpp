@@ -973,7 +973,8 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
     juce::TextButton mountB { "MOUNT" }, unmountB { "UNMOUNT" };
     Waveform wave;
     juce::AudioBuffer<float> previewAudio;
-    juce::TextButton auditionB { "> AUDITION" }, autoB { "AUTO" }, stopB { "STOP" }, loadB { "LOAD TO PAD" }, folderB { "LOAD FOLDER -> PADS 1-16" };
+    juce::TextButton auditionB { "> AUDITION" }, autoB { "AUTO" }, stopB { "STOP" }, loadB { "LOAD TO PAD" }, folderB { "LOAD FOLDER -> PADS 1-16" },
+                     zoneB { "+ ZONE IN LAYERS" };
     std::unique_ptr<juce::FileChooser> chooser;
 
     struct Row { const disk::Image* img; int sample; int program = -1; };   // program >= 0: a program row
@@ -1030,7 +1031,10 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
 
         preview.addAndMakeVisible (wave);
         wave.emptyText = "SELECT A SAMPLE";
-        for (auto* b : { &auditionB, &autoB, &stopB, &loadB, &folderB }) preview.addAndMakeVisible (b);
+        for (auto* b : { &auditionB, &autoB, &stopB, &loadB, &folderB, &zoneB }) preview.addAndMakeVisible (b);
+        zoneB.setTooltip ("Add the selected sample to the program on the keys as a new zone (on its root key; drag it into place on LAYERS)."
+                          " Any disk, any make: an Akai kick under a Roland patch.");
+        zoneB.onClick = [this] { addToLayers(); };
         autoB.setClickingTogglesState (true);
         autoB.setToggleState (Prefs::get().autoAudition(), juce::dontSendNotification);
         autoB.setTooltip ("Auto audition: a sample plays as soon as it is selected, by click or arrow keys (a preference for every SECTOR-9)");
@@ -1120,6 +1124,7 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         loadB.setButtonText (prog ? juce::String ("LOAD PROGRAM -> KEYS") : "LOAD TO PAD " + juce::String (sh.pad + 1).paddedLeft ('0', 2));
         folderB.setButtonText (prog ? "CLEAR PROGRAM" : "LOAD FOLDER -> PADS 1-16");
         auditionB.setEnabled (! prog);
+        zoneB.setEnabled (! prog);
         const bool parts = prog && ! sh.program()->parts.empty();          // a performance: its parts are listed there instead
         wave.emptyText = parts ? juce::String() : prog ? "PROGRAM: PLAY IT IN KEYS MODE" : "SELECT A SAMPLE";
         const auto* s = sh.sample();
@@ -1245,6 +1250,19 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         }
         b.removeFromTop (6); loadB.setBounds (b.removeFromTop (34));
         b.removeFromTop (6); folderB.setBounds (b.removeFromTop (34));
+        b.removeFromTop (6); zoneB.setBounds (b.removeFromTop (34));
+    }
+    void addToLayers()                              // + ZONE IN LAYERS: the selected sample joins the program on the keys
+    {
+        const auto* s = sh.sample();
+        if (s == nullptr) { sh.say ("select a sample first"); return; }
+        juce::String error;
+        const int z = sh.proc.addZoneFromDisk (*sh.image, *s, error);
+        if (z < 0) { sh.say ("could not add a zone: " + error); return; }
+        const auto& zone = sh.proc.zoneList()[(size_t) z];
+        sh.say (s->name + " -> zone " + juce::String (z + 1) + " of " + sh.proc.programName() + " on "
+                + juce::MidiMessage::getMidiNoteName (zone.loKey, true, true, 4) + " - LAYERS to move it");
+        sh.notify();
     }
 
     void paintCrate (int row, juce::Graphics& g, int w, int h, bool)
@@ -1892,7 +1910,7 @@ struct LayersPage : juce::Component, private juce::Timer
         chanB.setTooltip ("Show the zones of one MIDI channel (a Roland performance plays each part on its own channel)");
         chanB.onClick = [this] { nextChannel(); };
         revertB.onClick = [this] { sh.proc.revertProgram(); sh.say ("zones back as on the disk (undo brings the edits back)"); update(); };
-        addB.setTooltip ("Add a zone: a copy of the selected one, or one for any sample of the program");
+        addB.setTooltip ("Add a zone: a copy of the selected one, one for any sample of the program, or a sample from any disk");
         addB.onClick = [this] { addMenu(); };
         deleteB.setTooltip ("Delete the selected zone (a program keeps at least one)");
         deleteB.onClick = [this]
@@ -1987,11 +2005,18 @@ struct LayersPage : juce::Component, private juce::Timer
             samples.addItem (100 + d, name);
         }
         m.addSubMenu ("Zone for sample", samples);
+        m.addItem (2, "Sample from any disk (LIBRARY)...");
         return m;
     }
-    void addChosen (int r)                          // the + ZONE menu's result: 0 dismissed, 1 copy, 100 + disk zone
+    void addChosen (int r)                          // the + ZONE menu's result: 0 dismissed, 1 copy, 2 LIBRARY, 100 + disk zone
     {
         if (r == 0) return;
+        if (r == 2)
+        {
+            if (sh.showPage) sh.showPage (1);
+            sh.say ("select a sample on any disk, then + ZONE IN LAYERS");
+            return;
+        }
         const int z = r == 1 ? sh.proc.addZone (sel) : sh.proc.addZoneForSample (r - 100);
         if (z < 0) return;
         sel = z;
@@ -3194,6 +3219,7 @@ Sector9Editor::Sector9Editor (Sector9Processor& p) : AudioProcessorEditor (p), p
     root = std::make_unique<Root> (shared);
     shared.changed = [this] { root->refresh(); };
     shared.say = [this] (const juce::String& m) { root->message = m; root->repaint(); };
+    shared.showPage = [this] (int p) { showPage (p); };
     proc.onLibraryChanged = [this] { root->refresh(); };
     addAndMakeVisible (*root);
     root->setWantsKeyboardFocus (true);          // Ctrl+Z reaches it when nothing else has focus
@@ -3205,7 +3231,8 @@ Sector9Editor::Sector9Editor (Sector9Processor& p) : AudioProcessorEditor (p), p
         PrefsPage::mountCrates (shared);
     }
     if (const int lost = proc.missingCount(); lost > 0)
-        shared.say (juce::String (lost) + (proc.programMissing().isNotEmpty() ? " pad(s)/program" : " pad(s)")
+        shared.say (juce::String (lost) + " pad(s)" + (proc.programMissing().isNotEmpty() ? "/program" : "")
+                    + (proc.missingZoneSamples() > 0 ? "/zone sample(s)" : "")
                     + " could not find their files - LOCATE FOLDER on the loop view");
     else if (! proc.missingDisks().isEmpty())
         shared.say (juce::String (proc.missingDisks().size()) + " saved disk(s) not found: "

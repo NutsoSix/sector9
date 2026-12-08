@@ -116,10 +116,19 @@ void testSession (int argc, char** argv)
             const auto file = sessions.getChildFile ("session_v" + juce::String (version) + ".xml");
             Sector9Processor earlier;
             const bool read = file.existsAsFile() && load (earlier, withFixtures (file.loadFileAsString()));
-            // What a version didn't save is compared without: pad names before 4, mounted disks before 7.
+            // What a version didn't save is compared without: pad names before 4, mounted disks before 7, zones
+            // from outside the program (the "x" rows and their samples) before 8.
             auto older = [version] (const juce::ValueTree& from) { auto v = from.createCopy();      // a ValueTree copy shares its data: copy deep
                 if (version < 4) for (int k = 0; k < Sector9Processor::numPads; ++k) v.removeProperty ("name" + juce::String (k), nullptr);
                 if (version < 7) v.removeProperty ("mounts", nullptr);
+                if (version < 8)
+                {
+                    v.removeProperty ("programsamples", nullptr);
+                    juce::StringArray rows;
+                    for (auto& r : juce::StringArray::fromTokens (v.getProperty ("programzones").toString(), ";", {}))
+                        if (! r.startsWith ("x")) rows.add (r);
+                    v.setProperty ("programzones", rows.joinIntoString (";"), nullptr);
+                }
                 return v; };
             check (read && earlier.loadedSessionVersion() == version && earlier.missingCount() == 0
                        && older (tree (earlier)).isEquivalentTo (older (b)),
@@ -131,7 +140,7 @@ void testSession (int argc, char** argv)
         check (old.params.getRawParameterValue ("macro2")->load() == 0.0f,
                "a parameter newer than the session goes to its default, not the value the instance had");
         check (old.padSource (0).loopStart == 100 && old.padSource (2).origin.endsWith ("#1250-2500") && old.programEdited()
-                   && old.zoneList().size() == now.zoneList().size() && old.ccFor ("machine").isNotEmpty()
+                   && old.zoneList().size() + 1 == now.zoneList().size() && old.ccFor ("machine").isNotEmpty()   // + the outside zone (v8)
                    && old.padMod (0).steps.load() == 0x0F0F && (int) old.params.getRawParameterValue ("machine")->load() == machineIndex ("Akai S950"),
                "v1 session: loop edit, slices, program zone edits, MIDI map, MOD and machine all came back");
         const auto saved = sessionXml (old, fixtures);

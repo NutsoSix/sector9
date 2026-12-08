@@ -201,7 +201,8 @@ inline int machineIndex (const char* name)
 }
 
 // A session using every kind of saved state: disk-sample pad with a loop edit, slices, parameters, a pad
-// parameter, a program with zone edits (one zone added, one deleted), a MIDI map with modes, a MOD matrix.
+// parameter, a program with zone edits (one zone added, one deleted, one from another disk), a MIDI map with modes,
+// a MOD matrix, a disk mounted by hand.
 // --write-session saves it (fixture paths as $FIXTURES) as a file the next versions must still load.
 inline void buildSession (Sector9Processor& a, const juce::File& fixtures)
 {
@@ -223,7 +224,14 @@ inline void buildSession (Sector9Processor& a, const juce::File& fixtures)
         a.deleteZone (1);
     }
     a.setMidiMap ("1:7=output/soft;1:20=machine/rel64;1:21=release");
-    a.mount (fixtures.getChildFile ("ensoniq.img"), error);          // mounted to browse, no pad uses it (saved since version 7)
+    auto* ens = a.mount (fixtures.getChildFile ("ensoniq.img"), error);   // mounted by hand (saved since version 7)
+    if (ens != nullptr && ! ens->samples.empty() && a.programZones() > 0)    // a KIT zone playing an Ensoniq sample (version 8)
+        if (const int z = a.addZoneFromDisk (*ens, ens->samples[0], error); z >= 0)
+        {
+            auto y = a.zoneList()[(size_t) z];
+            y.loKey = 96; y.hiKey = 100;
+            a.editZone (z, y);
+        }
     auto& m = a.padMod (0);
     m.slots[0].src = (int) Sector9Processor::srcLfo; m.slots[0].dst = (int) Sector9Processor::dstPitch; m.slots[0].amount = 0.25f;
     m.lfoShape = 1; m.lfoHz = 3.5f; m.steps = 0x0F0F;
