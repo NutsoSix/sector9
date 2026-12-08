@@ -344,4 +344,34 @@ void testSession (int argc, char** argv)
         f.deleteFile();
         useTestPrefs();
     }
+
+    // 52. The disks of an S-7xx floppy set list the whole set each, so the library lists it once: a folder with
+    //     both, or both mounted by hand, gives one entry; asking for the other disk (a session saved from it)
+    //     gives that entry's image, whose sample ids are the same. Disk 2 alone elsewhere is its own entry.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        const auto tmp = juce::File::createTempFile ("set");
+        tmp.getChildFile ("both").createDirectory();
+        tmp.getChildFile ("alone").createDirectory();
+        for (auto* n : { "roland_set_1.out", "roland_set_2.out" }) fixtures.getChildFile (n).copyFileTo (tmp.getChildFile ("both").getChildFile (n));
+        fixtures.getChildFile ("roland_set_2.out").copyFileTo (tmp.getChildFile ("alone").getChildFile ("roland_set_2.out"));
+        Sector9Processor a;
+        int n = -1;
+        a.mountFoldersAsync ({ tmp.getChildFile ("both").getFullPathName() }, { ".out" }, [&] (int m, juce::StringArray) { n = m; }, true);
+        bool scanned = waitFor ([&] { return n >= 0; }) && n == 2 && a.mounted().size() == 1;
+        int again = -1;                                                         // a rescan reads neither disk again
+        a.mountFoldersAsync ({ tmp.getChildFile ("both").getFullPathName() }, { ".out" }, [&] (int m, juce::StringArray) { again = m; }, true);
+        scanned = scanned && waitFor ([&] { return again >= 0; }) && again == 0;
+        juce::String error;
+        Sector9Processor b;
+        auto* one = b.mount (tmp.getChildFile ("both").getChildFile ("roland_set_1.out"), error);
+        auto* two = b.mount (tmp.getChildFile ("both").getChildFile ("roland_set_2.out"), error);
+        const bool byHand = one != nullptr && one == two && b.mounted().size() == 1 && two->find ("0000") != nullptr;
+        auto* lone = b.mount (tmp.getChildFile ("alone").getChildFile ("roland_set_2.out"), error);
+        const bool alone = lone != nullptr && lone != one && b.mounted().size() == 2 && lone->find ("0000") == nullptr;
+        check (scanned && byHand && alone, "an S-7xx floppy set is listed once whichever of its disks are mounted; the other disk "
+                                           "resolves to it; disk 2 alone in another folder is listed by itself");
+        tmp.deleteRecursively();
+    }
 }

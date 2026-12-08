@@ -190,6 +190,7 @@ public:
     const juce::StringArray& missingDisks() const { return missingMounts; }   // saved mounts not found on load (kept, saved again)
     bool mounting() const { return pendingMounts > 0; }
     void unmount (const juce::File& image);
+    Mounted* sameVolume (const disk::Image& img);
     bool loadFromDisk (int pad, const disk::Image&, const disk::SampleInfo&, juce::String& error);
     int loadFolderFromDisk (const disk::Image&, const juce::String& folder, int firstPad);
     std::function<void()> onLibraryChanged;          // editor refresh hook (message thread)

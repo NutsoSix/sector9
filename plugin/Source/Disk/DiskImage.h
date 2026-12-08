@@ -90,6 +90,9 @@ public:
     Bytes bytes;               // the image itself (readers only)
     juce::File source;         // the file it was opened from (none when opened from memory): a reader may
                                // look next to it, as the S-7xx floppy reader does for the other disks of a set
+    juce::StringArray volumeFiles;  // every file this image reads from, when more than its own (the disks of an
+                                    // S-7xx set found together), sorted: two images with the same list read
+                                    // the same volume, so a library lists it once
 
 protected:
     void addStereoPairs();     // "NAME-L"/"NAME-R" (Akai), "NAME~L"/"NAME~R" (Roland): one stereo entry more

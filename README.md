@@ -156,7 +156,7 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   at cluster 0 (sound disk version 2.14 starts numbering at 5). On all 40 sets the clusters add up to the
   header's total, and audio crossing to the next disk joins without a jump. Mount either disk: the others
   are found next to it (same size and records); without them, the samples on them are left out and the
-  disk's notes say which disk is missing. Patches (256-byte records, block 71) and performances (256 bytes,
+  disk's notes say which disk is missing. Mounting more than one disk of a set lists the set once. Patches (256-byte records, block 71) and performances (256 bytes,
   block 39) keep the MIDI Implementation's own byte layout: a byte per key at +0x20 names the partial,
   a byte per part at +0x10 names the patch, both by number on the disk; partials are as on CD. On the 54:
   all 167 patch and 661 partial names match their directories, every key map and all 982 sample slots name

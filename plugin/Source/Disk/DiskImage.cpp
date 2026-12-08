@@ -738,7 +738,16 @@ public:
             Bytes b;
             if (! b.openFile (f) || b.n != bytes.n || std::memcmp (b.p + 4, "S770 MR25A", 10) != 0 || b[15] != bytes[15]) continue;
             const int no = b[0x100];
-            if (no != bytes[0x100] && others.count (no) == 0 && sameSet (bytes, b)) others.emplace (no, std::move (b));
+            if (no != bytes[0x100] && others.count (no) == 0 && sameSet (bytes, b))
+            {
+                others.emplace (no, std::move (b));
+                volumeFiles.add (f.getFullPathName());
+            }
+        }
+        if (! volumeFiles.isEmpty())
+        {
+            volumeFiles.add (source.getFullPathName());
+            volumeFiles.sort (true);
         }
     }
 

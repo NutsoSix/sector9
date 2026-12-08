@@ -1151,6 +1151,7 @@ disk::Image* Sector9Processor::mount (const juce::File& image, juce::String& err
     for (auto& m : disks) if (m.file == image) return m.image.get();
     auto img = disk::open (image, error);
     if (img == nullptr) return nullptr;
+    if (auto* same = sameVolume (*img)) return same->image.get();       // another disk of a set already listed
     disks.push_back ({ image, std::move (img) });
     if (onLibraryChanged) onLibraryChanged();
     return disks.back().image.get();
@@ -1188,7 +1189,11 @@ juce::StringArray Sector9Processor::imagesIn (const juce::StringArray& folders, 
 void Sector9Processor::startMount (std::function<juce::StringArray()> listPaths, std::function<void (int, juce::StringArray)> done, bool fromCrate)
 {
     std::set<juce::String> already;
-    for (auto& m : disks) already.insert (m.file.getFullPathName());
+    for (auto& m : disks)
+    {
+        already.insert (m.file.getFullPathName());
+        for (auto& f : m.image->volumeFiles) already.insert (f);      // the other disks of a set it lists
+    }
     ++pendingMounts;
     loader.addJob ([this, listPaths = std::move (listPaths), already = std::move (already), done = std::move (done), token = alive, fromCrate]
     {
@@ -1213,13 +1218,23 @@ void Sector9Processor::startMount (std::function<juce::StringArray()> listPaths,
             {
                 if (r.image == nullptr) { failed.add (r.file.getFileName() + ": " + r.error); continue; }
                 ++mounted;
-                const bool already = std::any_of (disks.begin(), disks.end(), [&] (const Mounted& m) { return m.file == r.file; });
+                const bool already = std::any_of (disks.begin(), disks.end(), [&] (const Mounted& m) { return m.file == r.file; })
+                                     || sameVolume (*r.image) != nullptr;
                 if (! already) disks.push_back ({ r.file, std::move (r.image), fromCrate });
             }
             if (onLibraryChanged) onLibraryChanged();
             if (done) done (mounted, failed);
         });
     });
+}
+
+// A mounted image that reads the same volume: the disks of an S-7xx floppy set found together each list the
+// whole set, so the set is listed once, under the disk mounted first.
+Sector9Processor::Mounted* Sector9Processor::sameVolume (const disk::Image& img)
+{
+    if (img.volumeFiles.isEmpty()) return nullptr;
+    for (auto& m : disks) if (m.image->volumeFiles == img.volumeFiles) return &m;
+    return nullptr;
 }
 
 void Sector9Processor::unmount (const juce::File& image)
