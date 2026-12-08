@@ -96,8 +96,9 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   tune, loudness, transpose-off, one-shot and crossfade. Loudness reads as a signed step centred on 0 (1361
   zones at 0, from -32 to +50); 96 zones (4 %) ask for more than +12 dB (up to +18.75), and SECTOR-9 caps
   every zone at +12 dB, so those play quieter than asked. The 0.375 dB step is from the documentation and
-  is not checked against a real S900. Not checked on real disks: the compressed data format (none of the
-  181 uses it).
+  is not checked against a real S900. 87 more disks from the same museum (Akai's PSL9000 library) add
+  1003 samples, all packed, and Python and C++ agree on them too: 826 programs, 3850 zones in all. Not
+  checked on real disks: the compressed data format (none of the 268 uses it).
 - Ensoniq instruments, by their patch settings (EPS External Command Specification, MKB2, 7.1-7.2):
   patch 0 (no patch button held) is the program; patches 1-3, when they select other layers, are offered
   too, as "NAME [P1]" etc. A patch plays its layers that sound on key-down (word 21); each layer adds its
@@ -171,7 +172,11 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   a byte per part at +0x10 names the patch, both by number on the disk; partials are as on CD. On the 54:
   all 167 patch and 661 partial names match their directories, every key map and all 982 sample slots name
   what exists (each sample's name starts as its partial's), and all 162 parts name a patch; "MLT:Rock MLT
-  Set" puts six patches on channels 1-6 and its drum kit on 10. Python and C++ read the same zones for all
+  Set" puts six patches on channels 1-6 and its drum kit on 10. Its guitar patch "Rc E GT" stacks E2,
+  A2 and E3 samples by velocity, all with root C4, at +18.50, +20.39 and +18.36: together a power chord
+  E2-B2-E3, as its fourth sample (a recorded chord) is, so the semitone fields read right; the whole stack
+  sits about 1.5 semitones above the samples' names, which depends on the fine byte's unit (read as cents,
+  not checked). Python and C++ read the same zones for all
   of them. Not checked: low-density (720 KB) S-7xx floppies (none found; the reader assumes the same map).
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
