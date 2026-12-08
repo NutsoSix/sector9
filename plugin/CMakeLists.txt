@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SECTOR9 VERSION 0.1.0)
+project(SECTOR9 VERSION 0.2.0)      # the one version number: plugin info in hosts, PREFS > ABOUT, the footer
 
 set(CMAKE_CXX_STANDARD 20)
 
@@ -41,6 +41,16 @@ juce_add_binary_data(Sector9Data SOURCES
     Resources/fonts/ChakraPetch-SemiBold.ttf
     Resources/fonts/VT323-Regular.ttf)
 
+# BuildInfo.h (version, git commit, local changes), written at every build: see cmake/BuildInfo.cmake.
+set(SECTOR9_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_custom_target(Sector9BuildInfo
+    COMMAND ${CMAKE_COMMAND} -DOUT=${SECTOR9_GENERATED}/BuildInfo.h -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/..
+            -DVERSION=${PROJECT_VERSION} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildInfo.cmake
+    BYPRODUCTS ${SECTOR9_GENERATED}/BuildInfo.h
+    COMMENT "SECTOR-9 build stamp")
+add_dependencies(Sector9 Sector9BuildInfo)
+target_include_directories(Sector9 PRIVATE ${SECTOR9_GENERATED})
+
 target_sources(Sector9 PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
@@ -79,6 +89,8 @@ target_compile_definitions(Sector9Tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL
 if(MSVC)
     target_link_options(Sector9Tests PRIVATE /STACK:8388608)
 endif()
+add_dependencies(Sector9Tests Sector9BuildInfo)
+target_include_directories(Sector9Tests PRIVATE ${SECTOR9_GENERATED})
 target_link_libraries(Sector9Tests PRIVATE juce::juce_audio_utils juce::juce_dsp Sector9Data
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 

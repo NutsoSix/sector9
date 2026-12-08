@@ -40,6 +40,8 @@ public:
     };
 
     static constexpr int designW = 1280, designH = 860;
+    // "0.2.0 c61450a", with " + LOCAL CHANGES" when the plugin's files differed from that commit at build time.
+    static juce::String buildText();
     void showPage (int page);                    // 0 = ENGINE, 1 = LIBRARY
     Shared& state() { return shared; }           // for tests and screenshots
     juce::Rectangle<int> layersZoneBox (int zone);   // for tests: where LAYERS draws a zone, in editor coordinates

@@ -477,4 +477,24 @@ void testInterface (int argc, char** argv)
         }
         else std::printf ("skip  LIBRARY search speed: no real Drumscapes CD in the fixtures manifest\n");
     }
+
+    // 49. The build is stamped: PREFS > ABOUT and the footer name the version and the commit the build was made
+    //     from. The stamp must match git now (the test program is built from the same files at the same time)
+    //     and the version must be the plugin's (in the hosts' plugin info, set in CMakeLists.txt).
+    {
+        auto run = [] (const juce::String& cmd)
+        {
+            juce::ChildProcess c;
+            const auto repo = juce::File (__FILE__).getParentDirectory().getParentDirectory().getParentDirectory();
+            if (! c.start ("git -C \"" + repo.getFullPathName() + "\" " + cmd)) return juce::String();
+            return c.readAllProcessOutput().trim();
+        };
+        const auto head = run ("rev-parse --short HEAD");
+        const bool changed = run ("status --porcelain -- plugin/Source plugin/CMakeLists.txt plugin/Resources plugin/cmake").isNotEmpty();
+        const auto text = Sector9Editor::buildText();
+        const auto cmake = juce::File (__FILE__).getParentDirectory().getParentDirectory().getChildFile ("CMakeLists.txt").loadFileAsString();
+        const auto version = cmake.fromFirstOccurrenceOf ("project(SECTOR9 VERSION ", false, false).upToFirstOccurrenceOf (")", false, false);
+        check (head.isNotEmpty() && text == version + " " + head + (changed ? " + local changes" : ""),
+               "build stamp: \"" + text + "\" (git: " + head + (changed ? ", local changes" : "") + "; CMakeLists.txt version " + version + ")");
+    }
 }

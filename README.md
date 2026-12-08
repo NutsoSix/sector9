@@ -140,6 +140,10 @@ The standalone offers ASIO drivers on Windows (`JUCE_ASIO=1`, with the ASIO SDK 
 GPLv3: a build given to others must follow GPLv3, or use Steinberg's proprietary SDK licence instead). Its
 icon, `plugin/Resources/icon.png`, is drawn by `Sector9Tests --icon plugin/Resources/icon.png [sizes.png]`
 from the theme (the orange 9 in Chakra Petch on the LCD), so it can be redrawn after a style change.
+Every build is stamped with the version (`project(SECTOR9 VERSION ...)` in `plugin/CMakeLists.txt`, the one
+place it is set: hosts' plugin info, file properties, PREFS > ABOUT, the footer) and the git commit it was
+built from, written by `plugin/cmake/BuildInfo.cmake` at each build. "+" in the footer ("+ local changes"
+in ABOUT) means the plugin's files differed from that commit. Quote the footer when reporting a problem.
 
 - **Reads disks directly**: Akai S900/S950 floppies and S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.bin/.efe), Roland S-7xx and
   Roland S-50/S-550/S-330/W-30, and HFE floppy captures of any of the floppy formats. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.

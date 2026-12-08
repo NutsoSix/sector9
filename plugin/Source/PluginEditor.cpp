@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "BuildInfo.h"                             // generated at build time: plugin/cmake/BuildInfo.cmake
 #include "Chop.h"
 #include "Stretch.h"
 #include "Prefs.h"
@@ -3043,8 +3044,9 @@ struct PrefsPage : juce::Component, juce::ListBoxModel
         g.setFont (Fonts::label (18.0f).withExtraKerningFactor (0.14f));
         g.drawText ("SECTOR-9", a.removeFromTop (24), juce::Justification::left);
         g.setFont (Fonts::text (11.0f));
-        for (auto* l : { "LEGACY DISK SAMPLER - 0.2", "VST3 - CLAP - STANDALONE (AU ON MACOS) - 64-BIT",
-                         "READS AKAI S1000/S3000, ENSONIQ EPS/EPS-16+/ASR, ROLAND S-7XX AND S-50/550/330/W-30 DISKS",
+        g.drawText ("LEGACY DISK SAMPLER - VERSION " + Sector9Editor::buildText().toUpperCase(), a.removeFromTop (18), juce::Justification::left);
+        for (auto* l : { "VST3 - CLAP - STANDALONE (AU ON MACOS) - 64-BIT",
+                         "READS AKAI S900/S950/S1000/S3000, ENSONIQ EPS/EPS-16+/ASR, ROLAND S-7XX AND S-50/550/330/W-30 DISKS",
                          "MACHINE MODELS ARE BEHAVIOURAL, NOT CIRCUIT MODELS. NAMES BELONG TO THEIR OWNERS.",
                          "FONTS: CHAKRA PETCH, VT323 (SIL OPEN FONT LICENSE)",
                          "PREFS APPLY TO EVERY INSTANCE, SAVED TO YOUR USER FOLDER, NOT TO THE PROJECT." })
@@ -3166,7 +3168,8 @@ struct Sector9Editor::Root : juce::Component
                       + "     OUT 1" + (outs > 0 ? " + " + juce::String (outs) + " PAD OUTS" : juce::String (" (ENABLE PAD OUTS IN THE HOST)"))
                       + "     DAC " + juce::String (machines()[(size_t) m].name).toUpperCase() + "     " + statusMessage().toUpperCase(),
                  st, col::titleBar, 17.0f);
-        lcdText (g, "(C) 1999-2027 - SECTOR-9 0.2", st, col::titleBar, 17.0f, juce::Justification::centredRight);
+        lcdText (g, "SECTOR-9 " + juce::String (SECTOR9_VERSION) + " " + juce::String (SECTOR9_COMMIT).toUpperCase()
+                        + (SECTOR9_LOCAL_CHANGES ? "+" : ""), st, col::titleBar, 17.0f, juce::Justification::centredRight);
     }
     juce::Rectangle<int> inner() const { return getLocalBounds().reduced (20); }
     juce::Rectangle<int> titleBar() const { return inner().removeFromTop (38); }
@@ -3288,6 +3291,11 @@ void Sector9Editor::filesDropped (const juce::StringArray& files, int, int)
 }
 
 void Sector9Editor::showPage (int page) { root->show (page); }
+
+juce::String Sector9Editor::buildText()
+{
+    return juce::String (SECTOR9_VERSION) + " " + SECTOR9_COMMIT + (SECTOR9_LOCAL_CHANGES ? " + local changes" : "");
+}
 
 juce::PopupMenu Sector9Editor::layersAddMenu() { return root->layers.addMenuItems(); }
 void Sector9Editor::layersAddChosen (int itemId) { root->layers.addChosen (itemId); }
