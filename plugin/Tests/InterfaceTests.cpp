@@ -293,4 +293,59 @@ void testInterface (int argc, char** argv)
                    "the strings to channel 3, which plays there after reopening the session");
         }
     }
+
+    // 41. LIBRARY auto audition: with AUTO on, clicking a sample row plays it (heard from the processor), and so
+    //     does selecting a row with the keys; with AUTO off a click only selects. The choice is a preference.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        juce::String error;
+        p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        Prefs::get().setAutoAudition (false);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+        e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+        e->setVisible (true);
+        e->showPage (1);
+        e->state().notify();
+        std::vector<juce::TableListBox*> tables;
+        collect (e, e, tables);
+        auto heard = [&]
+        {
+            const auto r = render (p, 48000.0, 9600, {});
+            return peak (r, 0, 0, 0, 9600) > 1e-3f || peak (r, 0, 1, 0, 9600) > 1e-3f;
+        };
+        auto quiet = [&] { p.stopAudition(); render (p, 48000.0, 96000, {}); };
+        auto click = [&] (int row)
+        {
+            auto* t = tables[0];
+            const auto at = e->getLocalArea (t, t->getRowPosition (row, true)).getCentre();
+            drag (e, at, at);
+        };
+        int sampleRow = -1;
+        if (! tables.empty())
+            for (int row = 0; row < tables[0]->getNumRows() && sampleRow < 0; ++row)
+            { click (row); if (e->state().sampleId.isNotEmpty()) sampleRow = row; }
+        quiet();
+        bool off = false, onClick = false, onKeys = false, button = false;
+        if (sampleRow >= 0)
+        {
+            click (sampleRow);
+            off = ! heard();
+            button = press (e, buttonNamed (e, "AUTO")) && Prefs::get().autoAudition();
+            quiet();
+            click (sampleRow);
+            onClick = heard();
+            quiet();
+            tables[0]->deselectAllRows();
+            tables[0]->selectRow (sampleRow);                                      // as the arrow keys do
+            onKeys = heard();
+            quiet();
+        }
+        Prefs::get().setAutoAudition (false);
+        check (sampleRow >= 0 && off && button && onClick && onKeys,
+               "LIBRARY auto audition: off, a click only selects; AUTO on (saved as a preference), a click on a sample plays it, "
+               "and so does selecting it with the keys");
+    }
 }

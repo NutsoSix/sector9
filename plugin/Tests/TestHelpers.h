@@ -172,8 +172,9 @@ inline void drag (juce::Component* top, juce::Point<int> from, juce::Point<int> 
                                  1.0f, 0.0f, 0.0f, 0.0f, 0.0f, target, target, now, down, now, 1, dragged);
     };
     target->mouseDown (event (from, false));
-    for (int s = 1; s <= 4; ++s) target->mouseDrag (event (from + (to - from) * s / 4, true));
-    target->mouseUp (event (to, true));
+    const bool moves = from != to;                     // from == to: a plain click (no drag events, not "dragged")
+    if (moves) for (int s = 1; s <= 4; ++s) target->mouseDrag (event (from + (to - from) * s / 4, true));
+    target->mouseUp (event (to, moves));
 }
 
 // Runs the message loop until `done` or the time is up (background mounting reports on the message thread).

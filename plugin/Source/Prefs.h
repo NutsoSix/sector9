@@ -20,6 +20,8 @@ public:
         return p.isNotEmpty() ? juce::File (p) : fallback;
     }
     void setPrintFolder (const juce::File& f) { file->setValue ("printFolder", f.getFullPathName()); save(); }
+    bool autoAudition() const                { return file->getBoolValue ("autoAudition", false); }     // LIBRARY: play on select
+    void setAutoAudition (bool b)            { file->setValue ("autoAudition", b); save(); }
     int startMachine() const                 { return file->getIntValue ("startMachine", -1); }    // -1 = the plugin default
     void setStartMachine (int m)             { file->setValue ("startMachine", m); save(); }
     void reset()                             { file->clear(); save(); }

@@ -973,7 +973,7 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
     juce::TextButton mountB { "MOUNT" }, unmountB { "UNMOUNT" };
     Waveform wave;
     juce::AudioBuffer<float> previewAudio;
-    juce::TextButton auditionB { "> AUDITION" }, stopB { "STOP" }, loadB { "LOAD TO PAD" }, folderB { "LOAD FOLDER -> PADS 1-16" };
+    juce::TextButton auditionB { "> AUDITION" }, autoB { "AUTO" }, stopB { "STOP" }, loadB { "LOAD TO PAD" }, folderB { "LOAD FOLDER -> PADS 1-16" };
     std::unique_ptr<juce::FileChooser> chooser;
 
     struct Row { const disk::Image* img; int sample; int program = -1; };   // program >= 0: a program row
@@ -1030,7 +1030,15 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
 
         preview.addAndMakeVisible (wave);
         wave.emptyText = "SELECT A SAMPLE";
-        for (auto* b : { &auditionB, &stopB, &loadB, &folderB }) preview.addAndMakeVisible (b);
+        for (auto* b : { &auditionB, &autoB, &stopB, &loadB, &folderB }) preview.addAndMakeVisible (b);
+        autoB.setClickingTogglesState (true);
+        autoB.setToggleState (Prefs::get().autoAudition(), juce::dontSendNotification);
+        autoB.setTooltip ("Auto audition: a sample plays as soon as it is selected, by click or arrow keys (a preference for every SECTOR-9)");
+        autoB.onClick = [this]
+        {
+            Prefs::get().setAutoAudition (autoB.getToggleState());
+            sh.say (autoB.getToggleState() ? "auto audition on: selecting a sample plays it" : "auto audition off");
+        };
         loadB.getProperties().set ("hot", true);
         auditionB.onClick = [this] { if (auto* s = sh.sample()) sh.proc.audition (*sh.image, *s); };
         stopB.onClick = [this] { sh.proc.stopAudition(); };
@@ -1229,7 +1237,12 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         p.removeFromBottom (48);
         auto b = p.removeFromBottom (4 * 34 + 3 * 6);
         auto top = b.removeFromTop (34);
-        auditionB.setBounds (top.removeFromLeft (top.getWidth() * 2 / 3 - 3)); top.removeFromLeft (6); stopB.setBounds (top);
+        {
+            const int w = (top.getWidth() - 12) / 3;
+            auditionB.setBounds (top.removeFromLeft (w + 20)); top.removeFromLeft (6);
+            autoB.setBounds (top.removeFromLeft (w - 20)); top.removeFromLeft (6);
+            stopB.setBounds (top);
+        }
         b.removeFromTop (6); loadB.setBounds (b.removeFromTop (34));
         b.removeFromTop (6); folderB.setBounds (b.removeFromTop (34));
     }
@@ -1298,7 +1311,8 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         }
         lcdText (g, t, { 8, 0, w - 8, h }, cur ? col::lcd : col::cyan, 18.0f);
     }
-    void cellClicked (int row, int, const juce::MouseEvent&) override
+    void cellClicked (int row, int, const juce::MouseEvent&) override { chose (row); }
+    void chose (int row)
     {
         if (row >= (int) rows.size()) return;
         const auto& r = rows[(size_t) row];
@@ -1306,6 +1320,13 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
         sh.programId = r.program >= 0 ? r.img->programs[(size_t) r.program].id : juce::String();
         sh.sampleId = r.program >= 0 ? juce::String() : r.img->samples[(size_t) r.sample].id;
         sh.notify();
+        if (Prefs::get().autoAudition())
+            if (auto* s = sh.sample()) sh.proc.audition (*sh.image, *s);           // AUTO: selecting plays it
+    }
+    void selectedRowsChanged (int row) override                                   // arrow keys: same as a click
+    {
+        if (row < 0 || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()) return;   // a click arrives as cellClicked
+        chose (row);
     }
     bool isCurrent (const Row& r) const
     {
@@ -1317,7 +1338,7 @@ struct LibraryPage : juce::Component, juce::TableListBoxModel
     {
         cellClicked (row, col, e);
         if (sh.program() != nullptr) loadB.triggerClick();          // a program loads; a sample auditions
-        else if (auto* s = sh.sample()) sh.proc.audition (*sh.image, *s);
+        else if (auto* s = sh.sample(); s != nullptr && ! Prefs::get().autoAudition()) sh.proc.audition (*sh.image, *s);
     }
     juce::var getDragSourceDescription (const juce::SparseSet<int>& sel) override
     {

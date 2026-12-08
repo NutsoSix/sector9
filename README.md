@@ -143,7 +143,8 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   release / output, Pads or Keys mode, 16 pads. Drag a sample from the browser or library onto a
   pad, or drop a WAV on one. Drop disk images anywhere to mount them.
 - **LIBRARY page** (design/Library.dc.html): search, family filter, crates, sample table, preview
-  with audition, load to pad, load a whole folder onto pads 1-16. Programs are listed as [P] rows:
+  with audition (AUTO plays a sample as soon as it is selected, by click or arrow keys; a preference for
+  every instance, off by default), load to pad, load a whole folder onto pads 1-16. Programs are listed as [P] rows:
   LOAD PROGRAM -> KEYS (or double-click) plays the whole instrument in Keys mode, each zone at its own
   root, tune and pan, split by key and velocity; CLEAR PROGRAM gives Keys mode back to the keys pad. A
   program plays through the keys pad's controls: tune, level, pan, output, ENV and FILTER (PAD INFO says
