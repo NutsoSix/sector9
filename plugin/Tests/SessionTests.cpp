@@ -116,11 +116,13 @@ void testSession (int argc, char** argv)
             const auto file = sessions.getChildFile ("session_v" + juce::String (version) + ".xml");
             Sector9Processor earlier;
             const bool read = file.existsAsFile() && load (earlier, withFixtures (file.loadFileAsString()));
-            // Before version 4 pad names weren't saved: compare without them.
-            auto withoutNames = [] (const juce::ValueTree& from) { auto v = from.createCopy();      // a ValueTree copy shares its data: copy deep
-                for (int k = 0; k < Sector9Processor::numPads; ++k) v.removeProperty ("name" + juce::String (k), nullptr); return v; };
+            // What a version didn't save is compared without: pad names before 4, mounted disks before 7.
+            auto older = [version] (const juce::ValueTree& from) { auto v = from.createCopy();      // a ValueTree copy shares its data: copy deep
+                if (version < 4) for (int k = 0; k < Sector9Processor::numPads; ++k) v.removeProperty ("name" + juce::String (k), nullptr);
+                if (version < 7) v.removeProperty ("mounts", nullptr);
+                return v; };
             check (read && earlier.loadedSessionVersion() == version && earlier.missingCount() == 0
-                       && (version >= 4 ? tree (earlier) : withoutNames (tree (earlier))).isEquivalentTo (version >= 4 ? b : withoutNames (b)),
+                       && older (tree (earlier)).isEquivalentTo (older (b)),
                    "a session saved by version " + juce::String (version) + " (" + file.getFileName() + ") loads to the state the same steps build now");
         }
         Sector9Processor old;
@@ -176,5 +178,70 @@ void testSession (int argc, char** argv)
         nextTree.removeProperty ("somethingnew", nullptr);
         check (loaded && next.loadedSessionVersion() == 99 && next.missingCount() == 0 && kept && nextTree.isEquivalentTo (b),
                "a session from a newer version loads what this version knows and keeps what it doesn't");
+    }
+
+    // 40. Mounted disks. A disk mounted by hand is saved with the session and mounted again on load; a disk from
+    //     a PREFS crate folder is not saved (the preferences bring it). A saved disk not found on load is kept,
+    //     saved again, and mounted by relink. Crate folders mount when the window first opens even when the
+    //     session has already mounted disks for its pads (the bug seen in a host), and only once per instance.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        const auto tmp = juce::File::createTempFile ("mounts");
+        tmp.createDirectory();
+        auto has = [] (const Sector9Processor& x, const juce::String& name, int crate = -1)
+        {
+            for (auto& m : x.mounted())
+                if (m.file.getFileName() == name && (crate < 0 || m.fromCrate == (crate == 1))) return true;
+            return false;
+        };
+        auto state = [] (Sector9Processor& x) { juce::MemoryBlock st; x.getStateInformation (st); return st; };
+        auto reopen = [] (Sector9Processor& x, const juce::MemoryBlock& st) { x.setStateInformation (st.getData(), (int) st.getSize()); };
+        juce::String error;
+        Sector9Processor a;
+        a.mount (fixtures.getChildFile ("ensoniq.img"), error);
+        a.mountAsync ({ fixtures.getChildFile ("roland_cd.iso").getFullPathName() }, nullptr, true);
+        const bool crateIn = waitFor ([&] { return a.mounted().size() == 2; });
+        Sector9Processor b;
+        reopen (b, state (a));
+        const bool saved = crateIn && b.mounted().size() == 1 && has (b, "ensoniq.img", 0) && b.missingDisks().isEmpty();
+
+        auto xml = juce::AudioProcessor::getXmlFromBinary (state (a).getData(), (int) state (a).getSize());
+        auto v = juce::ValueTree::fromXml (*xml);
+        v.setProperty ("mounts", tmp.getChildFile ("gone").getChildFile ("ensoniq.img").getFullPathName(), nullptr);
+        juce::MemoryBlock lostState;
+        juce::AudioProcessor::copyXmlToBinary (*v.createXml(), lostState);
+        Sector9Processor c;
+        reopen (c, lostState);
+        Sector9Processor d;
+        reopen (d, state (c));                                                     // saved again while missing
+        tmp.getChildFile ("found").createDirectory();
+        fixtures.getChildFile ("ensoniq.img").copyFileTo (tmp.getChildFile ("found").getChildFile ("ensoniq.img"));
+        d.relink (tmp.getChildFile ("found"));
+        const bool missing = c.mounted().empty() && c.missingDisks().size() == 1 && d.missingDisks().isEmpty() && has (d, "ensoniq.img", 0);
+
+        const auto crate = tmp.getChildFile ("crate");
+        crate.createDirectory();
+        fixtures.getChildFile ("roland_cd.iso").copyFileTo (crate.getChildFile ("roland_cd.iso"));
+        Prefs::get().setCrateFolders ({ crate.getFullPathName() });
+        Prefs::get().setMountCratesOnOpen (true);
+        Sector9Processor e;
+        e.mount (fixtures.getChildFile ("akai_hd.iso"), error);                    // as a session's pad would
+        bool crates = false, once = false;
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> ed (e.createEditor());
+            crates = waitFor ([&] { return has (e, "roland_cd.iso", 1); }) && e.mounted().size() == 2;
+        }
+        e.unmount (crate.getChildFile ("roland_cd.iso"));
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> ed (e.createEditor());
+            waitFor ([] { return false; }, 300);
+            once = ! has (e, "roland_cd.iso");
+        }
+        Prefs::get().setCrateFolders ({});
+        check (saved && missing && crates && once,
+               "mounted disks: one mounted by hand comes back with the session, a crate disk is not saved; a missing one is kept "
+               "and relinked; crates mount on opening although the session mounted disks, once per instance");
+        tmp.deleteRecursively();
     }
 }

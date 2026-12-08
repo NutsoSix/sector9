@@ -293,14 +293,18 @@ Engine robustness, in the engine tests:
   and the engine's state is checked after each. A control only counts if it is the topmost component at its
   centre, where a real click would land. The + ZONE menu is read as the button builds it and each kind of
   item is picked (only showing it on screen, which needs a real window, is skipped).
-- Session versions: sessions are saved with `version="6"`; sessions with no number are version 1.
+- Session versions: sessions are saved with `version="7"`; sessions with no number are version 1.
   Version 2 added the number; version 3 the four macro parameters and the FREE RUNNING / ON BAR fields in
   the MOD text (a version 2 MOD text reads as per hit); version 4 pad names (a pad from an older session
   keeps the name it gets on loading: a slice is named by its range); version 5 a zone's MIDI channel, as a
   ninth field of the zone text (an older zone text keeps each zone's channel from the disk); version 6
-  the Part channels parameter (older sessions: own channel).
+  the Part channels parameter (older sessions: own channel); version 7 the disks mounted by hand
+  ("mounts"; disks from PREFS crate folders are not saved, the preferences bring them back). A saved disk not
+  found on load is kept and saved again, and LOCATE FOLDER... mounts it like a missing pad's disk. PREFS crate
+  folders mount when an instance's window first opens, also when the session already mounted its pads'
+  disks (before, they were skipped then).
   `plugin/Tests/sessions/session_vN.xml` were saved by each earlier version (v1: commit 4335193; v2:
-  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; fixture paths written
+  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; v6: 4836845; fixture paths written
   as `$FIXTURES`) and each must load to exactly the state the same steps build now (names aside before v4).
   A pad's name also survives its disk going missing: it is saved again while missing and comes back with
   RELINK. Parameters newer than a session are

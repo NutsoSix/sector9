@@ -67,7 +67,8 @@ juce_add_console_app(Sector9Tests PRODUCT_NAME "Sector9Tests")
 target_sources(Sector9Tests PRIVATE Tests/EngineTests.cpp Tests/TestHelpers.cpp
     Tests/AudioTests.cpp Tests/ToolTests.cpp Tests/ProgramTests.cpp Tests/ModMidiTests.cpp Tests/SessionTests.cpp Tests/InterfaceTests.cpp
     Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Machines.cpp Source/Chop.cpp Source/Stretch.cpp Source/Disk/DiskImage.cpp)
-target_compile_definitions(Sector9Tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
+target_compile_definitions(Sector9Tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1)   # tests wait for background mounting with runDispatchLoopUntil
 # The test program keeps many engines alive in one main(); an 8 MB stack leaves room for JUCE's FFT scratch.
 if(MSVC)
     target_link_options(Sector9Tests PRIVATE /STACK:8388608)

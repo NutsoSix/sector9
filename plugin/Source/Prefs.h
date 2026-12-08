@@ -7,6 +7,8 @@ class Prefs
 {
 public:
     static Prefs& get() { static Prefs p; return p; }
+    // Tests: read and write this file instead of the user's preferences.
+    static void useFile (const juce::File& f) { get().file = std::make_unique<juce::PropertiesFile> (f, get().options()); }
 
     juce::StringArray crateFolders() const   { juce::StringArray a; a.addTokens (file->getValue ("crates"), "\n", {}); a.removeEmptyStrings(); return a; }
     void setCrateFolders (const juce::StringArray& a) { file->setValue ("crates", a.joinIntoString ("\n")); save(); }
@@ -41,14 +43,15 @@ public:
     }
 
 private:
-    Prefs()
+    Prefs() { file = std::make_unique<juce::PropertiesFile> (options()); }
+    static juce::PropertiesFile::Options options()
     {
         juce::PropertiesFile::Options o;
         o.applicationName = "SECTOR-9";
         o.folderName = "SECTOR-9";
         o.filenameSuffix = ".settings";
         o.osxLibrarySubFolder = "Application Support";
-        file = std::make_unique<juce::PropertiesFile> (o);
+        return o;
     }
     void save() { file->saveIfNeeded(); }
     std::unique_ptr<juce::PropertiesFile> file;

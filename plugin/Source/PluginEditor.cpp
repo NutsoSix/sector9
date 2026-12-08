@@ -273,7 +273,7 @@ bool dropOnPad (Shared& sh, int pad, const juce::var& desc)
     return true;
 }
 
-void mountFiles (Shared& sh, const juce::StringArray& files)
+void mountFiles (Shared& sh, const juce::StringArray& files, bool fromCrate = false)
 {
     sh.say ("reading " + juce::String (files.size()) + " image(s)...");
     sh.proc.mountAsync (files, [&sh, editorAlive = sh.alive] (int mounted, juce::StringArray failed)
@@ -281,7 +281,7 @@ void mountFiles (Shared& sh, const juce::StringArray& files)
         if (! *editorAlive) return;
         sh.say (failed.isEmpty() ? juce::String (mounted) + " image(s) mounted" : failed.joinIntoString ("  "));
         sh.notify();
-    });
+    }, fromCrate);
 }
 
 void chooseImages (Shared& sh, std::unique_ptr<juce::FileChooser>& chooser)
@@ -2942,7 +2942,7 @@ struct PrefsPage : juce::Component, juce::ListBoxModel
     {
         const auto images = Prefs::get().crateImages (imageExtensions);
         if (images.isEmpty()) { sh.say ("no disk images in the crate folders"); return; }
-        mountFiles (sh, images);
+        mountFiles (sh, images, true);
     }
     void refresh()
     {
@@ -3171,11 +3171,19 @@ Sector9Editor::Sector9Editor (Sector9Processor& p) : AudioProcessorEditor (p), p
     proc.onLibraryChanged = [this] { root->refresh(); };
     addAndMakeVisible (*root);
     root->setWantsKeyboardFocus (true);          // Ctrl+Z reaches it when nothing else has focus
-    if (Prefs::get().mountCratesOnOpen() && proc.mounted().empty() && ! Prefs::get().crateFolders().isEmpty())
-        PrefsPage::mountCrates (shared);         // PREFS: crate folders mount when SECTOR-9 opens
+    // PREFS: crate folders mount when this instance's window first opens, also when a session has already
+    // mounted disks for its pads (they used to be skipped then).
+    if (Prefs::get().mountCratesOnOpen() && ! proc.cratesMounted && ! Prefs::get().crateFolders().isEmpty())
+    {
+        proc.cratesMounted = true;
+        PrefsPage::mountCrates (shared);
+    }
     if (const int lost = proc.missingCount(); lost > 0)
         shared.say (juce::String (lost) + (proc.programMissing().isNotEmpty() ? " pad(s)/program" : " pad(s)")
                     + " could not find their files - LOCATE FOLDER on the loop view");
+    else if (! proc.missingDisks().isEmpty())
+        shared.say (juce::String (proc.missingDisks().size()) + " saved disk(s) not found: "
+                    + juce::File (proc.missingDisks()[0]).getFileName() + (proc.missingDisks().size() > 1 ? " ..." : ""));
     root->setBounds (0, 0, designW, designH);
     setResizable (true, true);
     setResizeLimits (800, 800 * designH / designW, 1920, 1920 * designH / designW);

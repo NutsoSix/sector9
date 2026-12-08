@@ -8,6 +8,7 @@ int main (int argc, char** argv)
     std::setvbuf (stdout, nullptr, _IONBF, 0);       // a crash keeps every line printed before it
     std::setvbuf (stdout, nullptr, _IONBF, 0);
     juce::ScopedJuceInitialiser_GUI juceInit;
+    useTestPrefs();
     if (argc == 4 && juce::String (argv[1]) == "--write-session")
     {
         const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]);

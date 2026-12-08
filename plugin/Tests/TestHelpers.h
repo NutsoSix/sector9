@@ -7,6 +7,7 @@
 #include <juce_events/juce_events.h>
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
+#include "../Source/Prefs.h"
 #include "../Source/Chop.h"
 #include "../Source/Stretch.h"
 #include <cmath>
@@ -175,6 +176,23 @@ inline void drag (juce::Component* top, juce::Point<int> from, juce::Point<int> 
     target->mouseUp (event (to, true));
 }
 
+// Runs the message loop until `done` or the time is up (background mounting reports on the message thread).
+inline bool waitFor (std::function<bool()> done, int ms = 5000)
+{
+    for (int waited = 0; waited < ms && ! done(); waited += 20)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    return done();
+}
+
+// The test program's own preferences file: no crate folders, so an editor opened by a test never mounts the
+// user's crates; the user's own preferences are never read or written.
+inline juce::File testPrefsFile() { return juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sector9-tests.settings"); }
+inline void useTestPrefs()
+{
+    testPrefsFile().deleteFile();
+    Prefs::useFile (testPrefsFile());
+}
+
 inline int machineIndex (const char* name)
 {
     for (size_t i = 0; i < machines().size(); ++i) if (juce::String (machines()[i].name) == name) return (int) i;
@@ -204,6 +222,7 @@ inline void buildSession (Sector9Processor& a, const juce::File& fixtures)
         a.deleteZone (1);
     }
     a.setMidiMap ("1:7=output/soft;1:20=machine/rel64;1:21=release");
+    a.mount (fixtures.getChildFile ("ensoniq.img"), error);          // mounted to browse, no pad uses it (saved since version 7)
     auto& m = a.padMod (0);
     m.slots[0].src = (int) Sector9Processor::srcLfo; m.slots[0].dst = (int) Sector9Processor::dstPitch; m.slots[0].amount = 0.25f;
     m.lfoShape = 1; m.lfoHz = 3.5f; m.steps = 0x0F0F;

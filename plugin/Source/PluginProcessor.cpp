@@ -1140,10 +1140,13 @@ disk::Image* Sector9Processor::mount (const juce::File& image, juce::String& err
     return disks.back().image.get();
 }
 
-void Sector9Processor::mountAsync (const juce::StringArray& paths, std::function<void (int, juce::StringArray)> done)
+void Sector9Processor::mountAsync (const juce::StringArray& wanted, std::function<void (int, juce::StringArray)> done, bool fromCrate)
 {
+    juce::StringArray paths;                     // already mounted: not read again
+    for (auto& w : wanted)
+        if (std::none_of (disks.begin(), disks.end(), [&] (const Mounted& m) { return m.file == juce::File (w); })) paths.add (w);
     ++pendingMounts;
-    loader.addJob ([this, paths, done = std::move (done), token = alive]
+    loader.addJob ([this, paths, done = std::move (done), token = alive, fromCrate]
     {
         struct Result { juce::File file; std::unique_ptr<disk::Image> image; juce::String error; };
         auto results = std::make_shared<std::vector<Result>>();
@@ -1155,7 +1158,7 @@ void Sector9Processor::mountAsync (const juce::StringArray& paths, std::function
             auto img = disk::open (f, error);
             results->push_back ({ f, std::move (img), error });
         }
-        juce::MessageManager::callAsync ([this, results, done, token]
+        juce::MessageManager::callAsync ([this, results, done, token, fromCrate]
         {
             if (! *token) return;
             --pendingMounts;
@@ -1166,7 +1169,7 @@ void Sector9Processor::mountAsync (const juce::StringArray& paths, std::function
                 if (r.image == nullptr) { failed.add (r.file.getFileName() + ": " + r.error); continue; }
                 ++mounted;
                 const bool already = std::any_of (disks.begin(), disks.end(), [&] (const Mounted& m) { return m.file == r.file; });
-                if (! already) disks.push_back ({ r.file, std::move (r.image) });
+                if (! already) disks.push_back ({ r.file, std::move (r.image), fromCrate });
             }
             if (onLibraryChanged) onLibraryChanged();
             if (done) done (mounted, failed);
@@ -1522,6 +1525,14 @@ int Sector9Processor::relink (const juce::File& folder)
             missingName[(size_t) p].clear();
         }
     }
+    juce::StringArray still;                     // saved mounts not found on load: mounted from the folder if there
+    for (auto& path : missingMounts)
+    {
+        juce::String error;
+        const auto fresh = moved (path);
+        if (fresh.isEmpty() || mount (juce::File (fresh), error) == nullptr) still.add (path);
+    }
+    missingMounts = still;
     return found;
 }
 
@@ -1584,6 +1595,10 @@ void Sector9Processor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("modmatrix", modText(), nullptr);
     // Zone edits: the live program's, or those still waiting for a missing program
     state.setProperty ("programzones", zonesEdited ? zoneEditsText() : pendingZoneEdits, nullptr);
+    juce::StringArray mounts;                    // mounted by hand, in mount order; ones not found on load are kept
+    for (auto& m : disks) if (! m.fromCrate) mounts.add (m.file.getFullPathName());
+    for (auto& m : missingMounts) mounts.addIfNotAlreadyThere (m);
+    state.setProperty ("mounts", mounts.joinIntoString ("\n"), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -1608,6 +1623,13 @@ void Sector9Processor::setStateInformation (const void* data, int size)
     state.sort (order, nullptr, true);
     params.replaceState (state);
     const juce::ScopedValueSetter<bool> quiet (recording, false);
+    missingMounts.clear();
+    for (auto& path : juce::StringArray::fromLines (state.getProperty ("mounts").toString()))
+    {
+        if (path.isEmpty()) continue;
+        juce::String error;
+        if (! juce::File (path).existsAsFile() || mount (juce::File (path), error) == nullptr) missingMounts.add (path);
+    }
     for (int p = 0; p < numPads; ++p)
     {
         const auto origin = state.getProperty ("pad" + juce::String (p)).toString();

@@ -66,9 +66,10 @@ public:
     // 3 = MACRO 1-4 parameters, free LFO and bar-locked steps in the MOD text, 4 = pad names ("name0".."name15";
     // before, a reopened slice was named by its range, "STR LONG 1250-2500" for "STR LONG S02"), 5 = a zone's MIDI
     // channel as a ninth field of the zone text (before, a zone always kept its disk zone's channel), 6 = the
-    // "partchannels" parameter (play channel-set zones on any channel; older sessions get its default, own channel). A session from a
+    // "partchannels" parameter (play channel-set zones on any channel; older sessions get its default, own channel),
+    // 7 = "mounts": the disks mounted by hand (not from PREFS crate folders), mounted again on load. A session from a
     // newer version loads what this one knows and ignores the rest; loadedSessionVersion() says which it was.
-    static constexpr int sessionVersion = 6;
+    static constexpr int sessionVersion = 7;
     int loadedSessionVersion() const { return loadedVersion; }
 
     // Message thread only.
@@ -161,12 +162,14 @@ public:
 
     // Mounted disk images. Pads loaded from one remember "image path|sample id", so a saved
     // session reloads them straight from the disk image.
-    struct Mounted { juce::File file; std::unique_ptr<disk::Image> image; };
+    struct Mounted { juce::File file; std::unique_ptr<disk::Image> image; bool fromCrate = false; };   // fromCrate: not saved
     const std::vector<Mounted>& mounted() const { return disks; }
     disk::Image* mount (const juce::File& image, juce::String& error);
     // Reads the images on a background thread so the interface never freezes on a large disk;
     // `done` runs on the message thread with the failures ("name: reason"), unless the plugin has gone.
-    void mountAsync (const juce::StringArray& paths, std::function<void (int mounted, juce::StringArray failed)> done);
+    void mountAsync (const juce::StringArray& paths, std::function<void (int mounted, juce::StringArray failed)> done, bool fromCrate = false);
+    bool cratesMounted = false;                  // PREFS crate folders mount once per instance, when its window first opens
+    const juce::StringArray& missingDisks() const { return missingMounts; }   // saved mounts not found on load (kept, saved again)
     bool mounting() const { return pendingMounts > 0; }
     void unmount (const juce::File& image);
     bool loadFromDisk (int pad, const disk::Image&, const disk::SampleInfo&, juce::String& error);
@@ -288,6 +291,7 @@ private:
     struct UndoStep { juce::String what; std::vector<std::pair<int, Source>> pads; std::optional<ZoneState> zones; };
     std::vector<UndoStep> undoSteps;
     std::array<juce::String, numPads> missing, missingLoop, missingName;   // origin, loop edit and name of pads not found
+    juce::StringArray missingMounts;
     void applyLoopEdit (int pad, const juce::String& loop);
     int undoDepth = 0;
     int loadedVersion = 0;                                     // of the last session restored; 0 = none
