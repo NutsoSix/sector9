@@ -66,7 +66,7 @@ foreach ($b in $binaries.GetEnumerator()) { if (-not (Test-Path $b.Value)) { Fai
 
 # The build stamps its commit into the binaries (plugin/cmake/BuildInfo.cmake): refuse a stale build.
 $exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($binaries['Standalone\SECTOR-9.exe']))
-if (-not $exeText.Contains($short)) { Fail "the built app does not carry commit $short: build again (leave out -NoBuild)." }
+if (-not $exeText.Contains($short)) { Fail "the built app does not carry commit ${short}: build again (leave out -NoBuild)." }
 
 $stage = Join-Path $OutDir $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
