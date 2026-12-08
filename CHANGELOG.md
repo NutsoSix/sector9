@@ -1,0 +1,53 @@
+# Changelog
+
+## 0.2.0 (2026-12-08)
+
+The first packaged release: Windows x64, VST3, CLAP and a standalone app.
+
+### What it does
+
+- Reads sampler disks directly, without converting them first: Akai S900 / S950 floppies and S1000 /
+  S3000 floppies, hard disks and CD-ROMs; Ensoniq EPS / EPS-16 Plus / ASR-10 (.img, .ede, .gkh, .bin,
+  .efe); Roland S-7xx (CD-ROM, hard disk and floppy sets) and S-50 / S-550 / S-330 / W-30; HFE floppy
+  captures (Gotek / HxC) of any of the floppy formats.
+- Plays their samples on 16 pads and their programs, patches and performances across the keyboard (Keys
+  mode), with key and velocity splits, crossfades, tune, pan, loops and per-part MIDI channels.
+- Through models of the original converters (Akai S950 / S1000, Roland S-550 / S-760, Ensoniq EPS /
+  ASR-10, Clean 32F), with an input drive and clip shapes.
+- Pages: ENGINE, LIBRARY (search, crates, audition), LAYERS (edit a program's zones), CHOP, PRINT,
+  STRETCH, MOD (matrix, LFO, steps, four macros), DAC, PREAMP, OUTPUTS (16 stereo outputs, choke groups),
+  PREFS. MIDI learn with soft takeover and relative encoders. Sessions save everything and find moved
+  disks again.
+
+### Checked for this release
+
+- pluginval 1.0.4, strictness 5, on the installed VST3: SUCCESS (Steinberg's own VST3 validator, an
+  optional part, was not run).
+- In Ableton Live: every step of docs/HOST_CHECK.md, without a crash, including removing the plugin,
+  adding it again and quitting.
+- 171 engine tests, 23 host tests (the VST3 loaded as a DAW does), 15,140 disk checks: the C++ and the
+  Python readers read the same 6,207 samples and 1,975 programs, on 14 synthetic disk images and 340 real
+  ones.
+
+### Since the last unpackaged build
+
+- Fixed: a host hung when quitting after SECTOR-9 was closed and opened again.
+- Roland S-7xx floppies: the real layout, measured on 54 of Roland's library disks; a volume spread over
+  two floppies reads from either disk, and is listed once; patches and performances are read.
+- Ensoniq EPS-16 Plus: 50 of 295 wavesamples on Ensoniq's factory disks store no usable sample rate; they
+  are left out with a note instead of playing about 14 times too fast. Giebler .gkh images are read.
+- Akai S900: a zone can be up to +18.75 dB loud (was +12), as loud as an S900 program asks.
+
+### Known limits
+
+- Windows only in this package. Needs the Microsoft Visual C++ 2015-2022 x64 Redistributable.
+- Not read: Akai S900 hard disks; S900 compressed samples are untested on real disks; the 50 EPS-16 Plus
+  wavesamples above; low-density S-7xx floppies are unseen. Envelopes, filters and LFOs stored on the
+  disks are not played (the engine has its own per pad).
+- The README lists every format detail that is measured, documented or not checked.
+
+### Licence
+
+Built with JUCE 8 (AGPLv3 or the commercial JUCE licence) and, in the standalone app, Steinberg's ASIO SDK
+(GPLv3 or Steinberg's proprietary licence). SECTOR-9's own licence has not been chosen yet: until it is,
+this build is for its owner's use, not for passing on. See THIRD-PARTY.txt in the package.
