@@ -497,4 +497,84 @@ void testProgram (int argc, char** argv)
                    "loading a program again drops the outside samples");
         }
     }
+
+    // 44. Round robin. Three copies of STR LONG on key 100, tuned to sound 1002.7, 1125.5 and 1263.7 Hz, in
+    //     round-robin group 1: each hit plays one of them, in zone order, and starts again. Editing the zones
+    //     starts the group at its first zone again. Only the zones a hit would sound take turns: with the first
+    //     two soft (1-63) and the third hard (64-127), soft hits alternate the first two and a hard hit plays the third. Saved
+    //     with the session (tenth field of the zone text). On LAYERS the RR GROUP + button sets it.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+        setParam (p, "mode", 1.0f);
+        juce::String error;
+        auto* akai = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = akai != nullptr ? akai->findProgram ("P:A/LIVE/KIT") : nullptr;
+        int str = -1;
+        if (kit != nullptr && p.loadProgram (*akai, *kit, error))
+            for (int i = 0; i < (int) p.zoneList().size(); ++i) if (p.zoneSource (i).name == "STR LONG") str = i;
+        if (str < 0) check (false, "round robin test: setup failed " + error);
+        else
+        {
+            const double want[] = { 1002.7, 1002.7 * std::pow (2.0, 2.0 / 12), 1002.7 * std::pow (2.0, 4.0 / 12) };
+            int rr[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                rr[k] = p.addZone (str);
+                auto z = p.zoneList()[(size_t) rr[k]];
+                z.loKey = z.hiKey = 100;
+                z.tune = -40.0 + 2.0 * k;
+                z.rrGroup = 1;
+                p.editZone (rr[k], z);
+            }
+            auto hz = [&] (Sector9Processor& x, int vel)
+            {
+                auto r = render (x, 48000.0, 9000, { { 0, juce::MidiMessage::allSoundOff (1) },
+                                                     { 0, juce::MidiMessage::noteOn (1, 100, (juce::uint8) vel) } });
+                return frequency (r, 300, 3300, 48000.0);
+            };
+            auto which = [&] (double f) { for (int k = 0; k < 3; ++k) if (std::abs (f / want[k] - 1.0) < 0.004) return k; return -1; };
+            juce::String order;
+            for (int h = 0; h < 5; ++h) order << which (hz (p, 100));
+            check (order == "01201", "round robin: five hits on key 100 play zones " + order + " (want 01201)");
+
+            for (int k = 0; k < 3; ++k)                                     // the first two soft (1-63), the third hard (64-127)
+            {
+                auto y = p.zoneList()[(size_t) rr[k]];
+                if (k < 2) y.hiVel = 63; else y.loVel = 64;
+                p.editZone (rr[k], y);
+            }
+            juce::String mixed;
+            for (int vel : { 40, 40, 40, 100, 40 }) mixed << which (hz (p, vel));
+            check (mixed == "01020", "round robin counts only the zones a hit would sound: soft, soft, soft, hard, soft play " + mixed
+                                         + " (want 01020: an edit starts the group again; the hard hit has only the third)");
+
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            juce::String reopened;
+            for (int h = 0; h < 3; ++h) reopened << which (hz (q, 40));
+            check (q.zoneList().size() == p.zoneList().size() && q.zoneList()[(size_t) rr[1]].rrGroup == 1 && reopened == "010"
+                       && p.zoneEditsText().contains ("100,100,1,63,-1,-38.0000,0.0000,1.00000,0,1"),
+                   "round-robin groups are saved with the session and reopen playing in turn: " + reopened);
+
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+            bool clicked = false;
+            if (e != nullptr)
+            {
+                e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+                e->setVisible (true);
+                e->showPage (6);
+                e->layersAddChosen (1);                                    // a copy of zone 1, selected
+                const int sel = e->layersSelected();
+                const int before = p.zoneList()[(size_t) sel].rrGroup;
+                clicked = press (e, buttonNamed (e, "+", 10)) && p.zoneList()[(size_t) sel].rrGroup == before + 1;
+            }
+            check (clicked, "LAYERS: the RR GROUP + button puts the selected zone in the next group");
+        }
+    }
 }

@@ -44,6 +44,7 @@ struct Zone
     int panMode = 0;          // 0 the pan above; per hit: 1 random, 2 key+ (A0 left, C4 centre, C7 right), 3 key-,
                               // 4 alternate hard left / right (Roland S-7xx sample pan Rnd, Ky+, Ky-, Alt)
     int channel = 0;          // 0 any MIDI channel, else 1-16 only (Roland S-7xx performance parts)
+    int rrGroup = 0;          // 0 none; 1-16: zones of the group that a hit would sound take turns (LAYERS; no disk sets it)
 };
 struct Program
 {

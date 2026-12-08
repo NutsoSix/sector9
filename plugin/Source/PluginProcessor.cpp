@@ -205,13 +205,27 @@ void Sector9Processor::setMidiMap (const juce::String& text)
 // A program plays through the keys pad's controls (tune, level, pan, out, ENV, FILTER). Each zone adds its
 // root, tune, pan, play mode and level; an X-Fade zone's level follows velocity. Key-up zones play to
 // their end, unlooped: the release layer's own envelope is not read.
+// Round robin: of the zones in one group that this hit would sound, only one plays, the next in zone order
+// each hit (counted per group; a new or edited keymap starts each group again at its first zone).
 void Sector9Processor::startZones (const Keymap& km, int note, int vel, bool release, int voiceLimit, int keysPad, int channel)
 {
+    auto hits = [&] (const Keymap::Z& z)
+    {
+        return (z.channel == 0 || channel == 0 || z.channel == channel)        // a performance part's own channel
+            && z.onRelease == release && note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel;
+    };
+    if (rrKeymap != &km) { rrKeymap = &km; rrNext.fill (0); }
+    std::array<int, rrGroups + 1> inGroup {}, turn {};
+    for (auto& z : km.zones) if (z.rr > 0 && hits (z)) ++inGroup[(size_t) z.rr];
+    for (int g = 1; g <= rrGroups; ++g)
+        if (inGroup[(size_t) g] > 0) turn[(size_t) g] = (int) (rrNext[(size_t) g]++ % (juce::uint32) inGroup[(size_t) g]);
+    std::array<int, rrGroups + 1> seen {};
     for (size_t zi = 0; zi < km.zones.size(); ++zi)
     {
         const auto& z = km.zones[zi];
-        if (z.channel != 0 && channel != 0 && z.channel != channel) continue;      // a performance part's own channel
-        if (z.onRelease == release && note >= z.loKey && note <= z.hiKey && vel >= z.loVel && vel <= z.hiVel)
+        if (! hits (z)) continue;
+        if (z.rr > 0 && seen[(size_t) z.rr]++ != turn[(size_t) z.rr]) continue;   // not this group's turn
+        {
             if (const auto* ps = pads[(size_t) z.slot].load())
             {
                 const int root = z.root >= 0 ? z.root : ps->rootNote;
@@ -234,6 +248,7 @@ void Sector9Processor::startZones (const Keymap& km, int note, int vel, bool rel
                     v->zoneLevel = z.level * (z.velFade == 1 ? rise : z.velFade == 2 ? 1.0f - rise : 1.0f);
                 }
             }
+        }
     }
 }
 
@@ -1256,7 +1271,7 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
         }
         km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade, z.onRelease,
                                juce::jlimit (1, 126, z.fadeMid), z.fixedPitch,
-                               z.keyTrack, z.panMode, z.channel });
+                               z.keyTrack, z.panMode, z.channel, z.rrGroup });
         km->hasRelease |= z.onRelease;
         zones.push_back (z);
         slots.push_back (at);
@@ -1292,7 +1307,7 @@ void Sector9Processor::rebuildKeymap()
         const auto& z = liveZones[i];
         km->zones.push_back ({ zoneSlots[i], z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade,
                                z.onRelease, juce::jlimit (1, 126, z.fadeMid), z.fixedPitch,
-                               z.keyTrack, z.panMode, z.channel });
+                               z.keyTrack, z.panMode, z.channel, z.rrGroup });
         km->hasRelease |= z.onRelease;
     }
     keymap.store (km.get());
@@ -1303,7 +1318,8 @@ void Sector9Processor::rebuildKeymap()
 static bool sameZone (const disk::Zone& a, const disk::Zone& b)
 {
     return a.loKey == b.loKey && a.hiKey == b.hiKey && a.loVel == b.loVel && a.hiVel == b.hiVel && a.root == b.root
-        && std::abs (a.tune - b.tune) < 1e-9 && a.pan == b.pan && a.level == b.level && a.channel == b.channel;
+        && std::abs (a.tune - b.tune) < 1e-9 && a.pan == b.pan && a.level == b.level && a.channel == b.channel
+        && a.rrGroup == b.rrGroup;
 }
 
 static disk::Zone clampZone (disk::Zone z)
@@ -1313,6 +1329,7 @@ static disk::Zone clampZone (disk::Zone z)
     z.root = juce::jlimit (-1, 127, z.root);    z.tune = juce::jlimit (-96.0, 96.0, z.tune);
     z.pan = juce::jlimit (-1.0f, 1.0f, z.pan);  z.level = juce::jlimit (0.0f, 4.0f, z.level);
     z.channel = juce::jlimit (0, 16, z.channel);
+    z.rrGroup = juce::jlimit (0, 16, z.rrGroup);
     return z;
 }
 
@@ -1479,7 +1496,7 @@ juce::String Sector9Processor::zoneEditsText() const
         const auto from = n < 0 ? juce::String (zoneFrom[i]) : "x" + juce::String ((int) (std::find (used.begin(), used.end(), n) - used.begin()));
         rows.add (from + "|" + juce::String (z.loKey) + "," + juce::String (z.hiKey) + "," + juce::String (z.loVel) + ","
                   + juce::String (z.hiVel) + "," + juce::String (z.root) + "," + juce::String (z.tune, 4) + "," + juce::String (z.pan, 4) + ","
-                  + juce::String (z.level, 5) + "," + juce::String (z.channel));
+                  + juce::String (z.level, 5) + "," + juce::String (z.channel) + "," + juce::String (z.rrGroup));
     }
     return rows.joinIntoString (";");
 }
@@ -1515,13 +1532,14 @@ bool Sector9Processor::applyZoneEdits (const juce::String& text, const juce::Str
         if (x >= outside.size()) return false;                           // names an outside sample the session doesn't list
         if (x < 0 && (d < 0 || d >= (int) diskZones.size())) return false;   // made for another version of the program
         const auto f = juce::StringArray::fromTokens (body, ",", {});
-        if (f.size() != 8 && f.size() != 9) return false;                 // 8: before version 5, no channel
+        if (f.size() < 8 || f.size() > 10) return false;                  // 8: before version 5, no channel; 9: before 9, no round robin
         disk::Zone z;
         if (x < 0) z = diskZones[(size_t) d];
         else z.sampleId = outside[x].fromFirstOccurrenceOf ("|", false, false);
         z.loKey = f[0].getIntValue(); z.hiKey = f[1].getIntValue(); z.loVel = f[2].getIntValue(); z.hiVel = f[3].getIntValue();
         z.root = f[4].getIntValue(); z.tune = f[5].getDoubleValue(); z.pan = f[6].getFloatValue(); z.level = f[7].getFloatValue();
-        if (f.size() == 9) z.channel = f[8].getIntValue();
+        if (f.size() >= 9) z.channel = f[8].getIntValue();
+        if (f.size() >= 10) z.rrGroup = f[9].getIntValue();
         zones.push_back (clampZone (z));
         from.push_back (d);
         line.push_back (x);

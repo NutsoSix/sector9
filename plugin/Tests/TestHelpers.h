@@ -222,6 +222,8 @@ inline void buildSession (Sector9Processor& a, const juce::File& fixtures)
         a.editZone (0, z);
         a.addZone (0);
         a.deleteZone (1);
+        for (int k : { 0, a.programZones() - 1 })                   // the zone and its copy take turns (version 9)
+        { auto y = a.zoneList()[(size_t) k]; y.rrGroup = 1; a.editZone (k, y); }
     }
     a.setMidiMap ("1:7=output/soft;1:20=machine/rel64;1:21=release");
     auto* ens = a.mount (fixtures.getChildFile ("ensoniq.img"), error);   // mounted by hand (saved since version 7)

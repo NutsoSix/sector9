@@ -70,8 +70,9 @@ public:
     // 7 = "mounts": the disks mounted by hand (not from PREFS crate folders), mounted again on load, 8 = zones playing
     // a sample from outside the program: "programsamples" lists their "image path|sample id" (one per line) and their
     // rows in "programzones" start "x<n>|" (n: the line). A session from a newer version loads what this one knows and
-    // ignores the rest; loadedSessionVersion() says which it was.
-    static constexpr int sessionVersion = 8;
+    // ignores the rest; loadedSessionVersion() says which it was. 9 = a zone's round-robin group, as a tenth field
+    // of the zone text (older zones: none).
+    static constexpr int sessionVersion = 9;
     int loadedSessionVersion() const { return loadedVersion; }
 
     // Message thread only.
@@ -277,12 +278,15 @@ private:
     std::array<PadMod, numPads> mods;
     juce::uint32 modSeed = 1234567u;                          // audio thread: per-note random values
     std::array<juce::uint8, 1024> altPan {};                // per keymap zone: the side its next alternating hit takes
+    static constexpr int rrGroups = 16;
+    std::array<juce::uint32, rrGroups + 1> rrNext {};          // audio thread: per round-robin group, hits so far (from 0 on each new keymap)
+    const void* rrKeymap = nullptr;                            // the keymap rrNext counts for
     float nextRandom() { modSeed = modSeed * 1664525u + 1013904223u; return (float) (modSeed >> 8) / 8388608.0f - 1.0f; }
     // Which zones a key and velocity play. Built on the message thread, swapped in whole.
     struct Keymap
     {
         struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; float pan; int playMode; float level; int velFade; bool onRelease; int fadeMid; bool fixedPitch;
-                   double keyTrack; int panMode; int channel; };
+                   double keyTrack; int panMode; int channel; int rr; };
         std::vector<Z> zones;
         bool hasRelease = false;
     };

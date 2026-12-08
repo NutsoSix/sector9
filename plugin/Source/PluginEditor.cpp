@@ -1890,7 +1890,7 @@ struct LayersPage : juce::Component, private juce::Timer
     struct Row { const char* name; int field; double step; };
     static constexpr Row rows[] = { { "LO KEY", 0, 1 }, { "HI KEY", 1, 1 }, { "LO VEL", 2, 1 }, { "HI VEL", 3, 1 },
                                     { "ROOT", 4, 1 }, { "TUNE", 5, 1 }, { "FINE", 5, 0.01 }, { "PAN", 6, 0.1 }, { "LEVEL", 7, 1 },
-                                    { "CHANNEL", 8, 1 } };
+                                    { "CHANNEL", 8, 1 }, { "RR GROUP", 9, 1 } };
 
     explicit LayersPage (Shared& s) : sh (s)
     {
@@ -2111,7 +2111,14 @@ struct LayersPage : juce::Component, private juce::Timer
             case 6: return (z.tune >= 0 ? "+" : "-") + juce::String (juce::roundToInt (std::abs (z.tune - std::trunc (z.tune)) * 100.0)) + " CT";
             case 7: return std::abs (z.pan) < 0.005f ? juce::String ("C") : (z.pan < 0 ? "L" : "R") + juce::String (juce::roundToInt (std::abs (z.pan) * 100));
             case 8: return z.level <= 0.0f ? juce::String ("-INF") : juce::String (juce::Decibels::gainToDecibels (z.level), 1) + " DB";
-            default: return z.channel == 0 ? juce::String ("ANY") : juce::String (z.channel);
+            case 9: return z.channel == 0 ? juce::String ("ANY") : juce::String (z.channel);
+            default:
+            {
+                if (z.rrGroup == 0) return "OFF";
+                int n = 0;
+                for (auto& o : sh.proc.zoneList()) n += o.rrGroup == z.rrGroup ? 1 : 0;
+                return juce::String (z.rrGroup) + " - " + juce::String (n) + (n == 1 ? " ZONE" : " ZONES");
+            }
         }
     }
     void step (int r, int d)
@@ -2129,6 +2136,7 @@ struct LayersPage : juce::Component, private juce::Timer
             case 5: z.tune = std::round ((z.tune + s) * 100.0) / 100.0; break;
             case 6: z.pan = (float) (std::round ((z.pan + s) * 10.0) / 10.0); break;
             case 8: z.channel = juce::jlimit (0, 16, z.channel + d); break;
+            case 9: z.rrGroup = juce::jlimit (0, 16, z.rrGroup + d); break;
             default: z.level = juce::Decibels::decibelsToGain (std::round (juce::Decibels::gainToDecibels (z.level, -60.0f)) + (float) s, -60.0f); break;
         }
         sh.proc.editZone (sel, z);
@@ -2190,6 +2198,11 @@ struct LayersPage : juce::Component, private juce::Timer
             {
                 g.setFont (Fonts::text (9.0f));
                 g.drawText ("CH" + juce::String (zs[(size_t) i].channel), r.toNearestInt().reduced (2), juce::Justification::bottomRight, false);
+            }
+            if (zs[(size_t) i].rrGroup > 0 && r.getWidth() > 18 && r.getHeight() > 14)        // round-robin group
+            {
+                g.setFont (Fonts::text (9.0f));
+                g.drawText ("RR" + juce::String (zs[(size_t) i].rrGroup), r.toNearestInt().reduced (2), juce::Justification::topRight, false);
             }
         }
         if (sel < (int) zs.size())

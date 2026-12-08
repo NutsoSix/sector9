@@ -237,7 +237,11 @@ JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standa
   to be dragged into place. A sample of the program itself is added as its disk zone. Such a zone is saved
   with its disk and sample; if the disk is missing on reopen the zone stays, silent and named MISSING,
   counts as missing, is saved again unchanged and comes back with LOCATE FOLDER. Loading another program
-  drops them. Not in the editor yet: crossfade shape, round-robin (the engine has none).
+  drops them. RR GROUP (1-16, OFF by default; no disk format sets it) makes zones take turns: of the zones
+  in one group that a hit would sound, only one plays, the next in zone order each hit, so three snares
+  stacked on one key alternate. Velocity layers stay apart (a soft hit counts only the soft zones). A
+  program loaded or edited starts each group at its first zone; LAYERS AUDITION plays whichever zone's turn
+  it is. Grouped zones are marked RRn on the grid. Not in the editor yet: crossfade shape.
 - OUTPUTS page: click a cell to route a pad (Auto or Out 1-16), click CHOKE to step its group.
 - PREFS page (shared by every instance, saved in the user folder): crate folders whose disk images mount
   on open, print folder, machine for new instances.
@@ -300,7 +304,7 @@ Engine robustness, in the engine tests:
   and the engine's state is checked after each. A control only counts if it is the topmost component at its
   centre, where a real click would land. The + ZONE menu is read as the button builds it and each kind of
   item is picked (only showing it on screen, which needs a real window, is skipped).
-- Session versions: sessions are saved with `version="8"`; sessions with no number are version 1.
+- Session versions: sessions are saved with `version="9"`; sessions with no number are version 1.
   Version 2 added the number; version 3 the four macro parameters and the FREE RUNNING / ON BAR fields in
   the MOD text (a version 2 MOD text reads as per hit); version 4 pad names (a pad from an older session
   keeps the name it gets on loading: a slice is named by its range); version 5 a zone's MIDI channel, as a
@@ -311,11 +315,11 @@ Engine robustness, in the engine tests:
   folders mount when an instance's window first opens, also when the session already mounted its pads'
   disks (before, they were skipped then). Version 8: zones playing a sample from outside the program
   ("programsamples" lists each one's disk and sample, one per line; their rows in "programzones" start
-  `x<n>|`).
+  `x<n>|`). Version 9: a zone's round-robin group, as a tenth field of the zone text (older zones: none).
   `plugin/Tests/sessions/session_vN.xml` were saved by each earlier version (v1: commit 4335193; v2:
-  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; v6: 4836845; v7: d497bb6; fixture paths written
+  1384d14; v3: fe67903; v4: 14836ab; v5: a074eae; v6: 4836845; v7: d497bb6; v8: 41b566b; fixture paths written
   as `$FIXTURES`) and each must load to exactly the state the same steps build now (names aside before v4,
-  mounts before v7, outside zones before v8).
+  mounts before v7, outside zones before v8, round-robin groups before v9).
   A pad's name also survives its disk going missing: it is saved again while missing and comes back with
   RELINK. Parameters newer than a session are
   written in at their defaults, so an old session saved again matches a new one. A session from a newer
