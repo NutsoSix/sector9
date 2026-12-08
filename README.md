@@ -276,7 +276,8 @@ plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --write-session out
 ```
 
 What only a host shows (scanning, a real window, transport, automation, saving the project, several
-instances) is checked by hand: `docs/HOST_CHECK.md`, with pluginval first.
+instances) is checked by hand: `docs/HOST_CHECK.md`, with pluginval first. `tools/install.ps1` (from an
+administrator PowerShell, DAW closed) builds the plugins and installs the VST3 and CLAP where hosts look.
 
 Engine robustness, in the engine tests:
 - No heap allocation or free on the audio thread in any test render (counted by replacing `operator new`

@@ -4,11 +4,16 @@ The tests run the engine and the interface without a host. This checks what only
 the editor in a real window, transport, automation, saving the project, several instances. About 15 minutes.
 Note anything that differs from "you should see" and send it back (the report section at the end).
 
-Build first, from the repo: `cmake --build plugin/build --config Release`. The plugin files are in
-`plugin/build/Sector9_artefacts/Release/`: `VST3/SECTOR-9.vst3`, `CLAP/SECTOR-9.clap`,
-`Standalone/SECTOR-9.exe`. The build does not install them: copy `SECTOR-9.vst3` (the whole folder) to
-`C:\Program Files\Common Files\VST3\` (and the .clap to `C:\Program Files\Common Files\CLAP\` if your
-host loads CLAP), then rescan in the host.
+Build and install in one step: close the DAW, open PowerShell as administrator, and from the repo run
+
+```
+powershell -ExecutionPolicy Bypass -File tools\install.ps1
+```
+
+It builds the VST3 and CLAP plugins (Release) and replaces them in `C:\Program Files\Common Files\VST3\`
+and `...\CLAP\`, then says which commit it installed. Rescan plugins in the DAW afterwards. (`-NoBuild`
+installs the last build; `-NoClap` the VST3 only.) The standalone app is
+`plugin/build/Sector9_artefacts/Release/Standalone/SECTOR-9.exe`.
 
 Disks to use: `out/fixtures/akai_hd.iso` (an Akai hard disk with programs) and `out/fixtures/roland_cd.iso`
 (a Roland S-7xx CD with a performance), made by `tools/make_fixtures.py`. A real disk of your own is better
