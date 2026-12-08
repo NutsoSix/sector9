@@ -21,6 +21,16 @@ Disks to use: `out/fixtures/akai_hd.iso` (an Akai hard disk with programs) and `
 (a Roland S-7xx CD with a performance), made by `tools/make_fixtures.py`. A real disk of your own is better
 still for steps 3-5.
 
+Already checked without a DAW (`Sector9HostTest`, see the README): the built VST3 scanned and loaded through
+JUCE's VST3 hosting; sound at 44.1-192 kHz with blocks of 16-4096 samples, whole and uneven; its saved state
+read into a second copy saves and sounds the same; the editor opened and closed during playback; SECTOR-9's
+220 parameters automated from another thread; bypass; copies loaded and freed. Not checked that way: any
+DAW's own behaviour, CLAP, and the window inside a DAW.
+
+Known from that test, not understood: the test program sometimes doesn't finish exiting (Windows can't end
+it for many minutes and it keeps SECTOR-9.vst3 open). It looks like a thread waiting in a driver, not
+SECTOR-9's code, but if your DAW stays in Task Manager after you quit it with SECTOR-9 in a project, say so.
+
 ## 1. pluginval (5 min, no DAW)
 
 pluginval is Tracktion's free plugin validator (github.com/Tracktion/pluginval, releases page). Run:

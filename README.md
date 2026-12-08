@@ -301,6 +301,10 @@ plugin/build/Sector9DiskTests_artefacts/Release/Sector9DiskTests.exe --dump DISK
 plugin/build/Sector9DiskTests_artefacts/Release/Sector9DiskTests.exe out/fixtures   # C++ readers == Python readers
 plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --snapshot out/fixtures out/shots   # PNGs of the pages
 plugin/build/Sector9Tests_artefacts/Release/Sector9Tests.exe --write-session out/fixtures FILE   # a full test session
+cd plugin && build/Sector9HostTest_artefacts/Release/Sector9HostTest.exe   # the built SECTOR-9.vst3 loaded as a DAW
+                                                                      # does: sound at 44.1-192 kHz and blocks 16-4096,
+                                                                      # state into a second copy, editor during playback,
+                                                                      # automation, bypass, unloading
 ```
 
 What only a host shows (scanning, a real window, transport, automation, saving the project, several

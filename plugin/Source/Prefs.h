@@ -27,7 +27,14 @@ public:
     void reset()                             { file->clear(); save(); }
 
 private:
-    Prefs() { file = std::make_unique<juce::PropertiesFile> (options()); }
+    // SECTOR9_PREFS_FILE: a host test (Sector9HostTest) loads the built plugin with this set, so it never
+    // reads or writes the user's own preferences.
+    Prefs()
+    {
+        const auto f = juce::SystemStats::getEnvironmentVariable ("SECTOR9_PREFS_FILE", {});
+        file = f.isNotEmpty() ? std::make_unique<juce::PropertiesFile> (juce::File (f), options())
+                              : std::make_unique<juce::PropertiesFile> (options());
+    }
     static juce::PropertiesFile::Options options()
     {
         juce::PropertiesFile::Options o;

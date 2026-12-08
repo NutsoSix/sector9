@@ -94,6 +94,15 @@ target_include_directories(Sector9Tests PRIVATE ${SECTOR9_GENERATED})
 target_link_libraries(Sector9Tests PRIVATE juce::juce_audio_utils juce::juce_dsp Sector9Data
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
+# Host test: loads the built SECTOR-9.vst3 as a DAW does and checks sound, state, editor, automation,
+# bypass and unloading (Tests/HostTest.cpp). Build the plugin first; it doesn't build it.
+juce_add_console_app(Sector9HostTest PRODUCT_NAME "Sector9HostTest")
+target_sources(Sector9HostTest PRIVATE Tests/HostTest.cpp)
+target_compile_definitions(Sector9HostTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
+    JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+target_link_libraries(Sector9HostTest PRIVATE juce::juce_audio_processors juce::juce_gui_basics
+    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
 # Disk reader tests against the Python readers (fixtures from tools/make_fixtures.py).
 juce_add_console_app(Sector9DiskTests PRODUCT_NAME "Sector9DiskTests")
 target_sources(Sector9DiskTests PRIVATE Tests/DiskTests.cpp Source/Disk/DiskImage.cpp)
