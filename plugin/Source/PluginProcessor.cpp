@@ -1343,7 +1343,7 @@ static disk::Zone clampZone (disk::Zone z)
     z.loKey = juce::jlimit (0, 127, z.loKey);   z.hiKey = juce::jlimit (z.loKey, 127, z.hiKey);
     z.loVel = juce::jlimit (1, 127, z.loVel);   z.hiVel = juce::jlimit (z.loVel, 127, z.hiVel);
     z.root = juce::jlimit (-1, 127, z.root);    z.tune = juce::jlimit (-96.0, 96.0, z.tune);
-    z.pan = juce::jlimit (-1.0f, 1.0f, z.pan);  z.level = juce::jlimit (0.0f, 4.0f, z.level);
+    z.pan = juce::jlimit (-1.0f, 1.0f, z.pan);  z.level = juce::jlimit (0.0f, disk::maxZoneLevel, z.level);
     z.channel = juce::jlimit (0, 16, z.channel);
     z.rrGroup = juce::jlimit (0, 16, z.rrGroup);
     z.velFade = juce::jlimit (0, 2, z.velFade);  z.fadeMid = juce::jlimit (1, 126, z.fadeMid);

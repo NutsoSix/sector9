@@ -859,4 +859,51 @@ void testProgram (int argc, char** argv)
             check (clicked, "LAYERS: PLAY MODE +, KEY FOLLOW - (100 % to 87.5 %), PAN MODE +; KEY FOLLOW + on a fixed-pitch zone starts from 0");
         }
     }
+
+    // 53. A zone's level goes up to +18.75 dB, the most an S900 program asks for, and no further; a saved
+    //     session keeps it, and the zone plays louder than the old +12 dB limit let it (at a quiet level, so the
+    //     output stays clean). STR LONG on KIT, widened to key 70 and played at 65 (as test 44 does).
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        Sector9Processor p;
+        setParam (p, "machine", (float) machineIndex ("Clean 32F"));             // no machine colour on the measure
+        setParam (p, "mode", 1.0f);                                                // keys play the program
+        juce::String error;
+        auto* img = p.mount (fixtures.getChildFile ("akai_hd.iso"), error);
+        const auto* kit = img != nullptr ? img->findProgram ("P:A/LIVE/KIT") : nullptr;
+        if (kit == nullptr || ! p.loadProgram (*img, *kit, error)) check (false, "level test: KIT did not load " + error);
+        else
+        {
+            int str = -1;
+            for (int i = 0; i < (int) p.zoneList().size(); ++i) if (p.zoneList()[(size_t) i].sampleId.endsWith ("STR LONG")) str = i;
+            auto key = [] (int note) { return std::vector<std::pair<int, juce::MidiMessage>> { { 0, juce::MidiMessage::noteOn (1, note, (juce::uint8) 100) } }; };
+            auto z = p.zoneList()[(size_t) str];
+            const int note = 65;
+            auto peakAt = [&] (float level)
+            {
+                auto y = p.zoneList()[(size_t) str];
+                y.level = level;
+                y.hiKey = 70;
+                p.editZone (str, y);
+                return peak (render (p, 48000.0, 9600, key (note)), 0, 0, 2000, 9600);
+            };
+            const float quiet = peakAt (0.5f), loud = peakAt (0.5f * disk::maxZoneLevel);   // 4.33: past the old limit of 4
+            z.level = 100.0f;
+            z.hiKey = 70;
+            p.editZone (str, z);
+            const bool held = std::abs (p.zoneList()[(size_t) str].level - disk::maxZoneLevel) < 1e-5f;
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            Sector9Processor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            const bool kept = (int) q.zoneList().size() > str && std::abs (q.zoneList()[(size_t) str].level - disk::maxZoneLevel) < 1e-5f;
+            const float ratioDb = juce::Decibels::gainToDecibels (loud / juce::jmax (1e-9f, quiet));
+            check (held && kept && std::abs (ratioDb - 18.75f) < 0.5f,
+                   "zone level: up to +18.75 dB and no further (asked +40 dB, got " + juce::String (juce::Decibels::gainToDecibels (p.zoneList()[(size_t) str].level), 2)
+                       + "), kept by a saved session; 18.75 dB louder plays " + juce::String (ratioDb, 2) + " dB louder (peaks "
+                       + juce::String (quiet, 6) + " / " + juce::String (loud, 6) + ", key " + juce::String (note) + " in "
+                       + juce::String (z.loKey) + "-" + juce::String (z.hiKey) + " vel " + juce::String (z.loVel) + "-" + juce::String (z.hiVel) + ")");
+        }
+    }
 }

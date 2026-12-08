@@ -47,7 +47,7 @@ def akai900_zones(path):
     """Every S900 program's zones, from akai_reader.parse_program900: per keygroup the soft sample, then the
     loud one. Velocity switch: soft below it, loud from it; with the crossfade flag both cover every velocity
     and fade (soft out, loud in) through the 50 % velocity (64 unless flag bit 5 sets one). Loudness is capped at
-    +12 dB (a gain of 4), as the plugin caps every zone's level. The C++ reader
+    +18.75 dB, as the plugin caps every zone's level (the most an S900 asks for). The C++ reader
     must build the same zones. A zone whose sample is not on the disk (or does not read) is left out; a program
     left with none is listed empty (the plugin lists no such program)."""
     img, out = ar.AkaiImage(path), {}
@@ -72,7 +72,7 @@ def akai900_zones(path):
                             if g['switch'] >= 128: continue
                             vlo, vhi, vf = max(1, g['switch']), 127, 0
                         zones.append({'id': '/' + s[0], 'lo': g['lo'], 'hi': g['hi'], 'up': False, 'vlo': vlo, 'vhi': vhi,
-                                      's9': {'tune': s[1], 'db': min(s[2], 20 * math.log10(4)), 'fix': bool(g['flags'] & 1),
+                                      's9': {'tune': s[1], 'db': min(s[2], 18.75), 'fix': bool(g['flags'] & 1),
                                              'pm': 4 if g['flags'] & 0x08 else 0, 'vf': vf, 'mid': mid if fade else None}})
                 out[f'P:{p.letter}/{v.name}/{f.name}'] = zones
     return out

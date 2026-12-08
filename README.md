@@ -94,8 +94,9 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   above the split). The Python reader now reads S900 programs too (akai_reader.parse_program900, from the
   field list): on all 512 programs on those disks, 2351 zones, it and C++ give the same keys, velocities,
   tune, loudness, transpose-off, one-shot and crossfade. Loudness reads as a signed step centred on 0 (1361
-  zones at 0, from -32 to +50); 96 zones (4 %) ask for more than +12 dB (up to +18.75), and SECTOR-9 caps
-  every zone at +12 dB, so those play quieter than asked. The 0.375 dB step is from the documentation and
+  zones at 0, from -32 to +50); a zone's level goes up to +18.75 dB (+50, the most an S900 asks for, which
+  96 of the 3850 zones on all 268 disks do; 156 ask for more than +12 dB), so every one plays as loud as
+  asked. The 0.375 dB step is from the documentation and
   is not checked against a real S900. 87 more disks from the same museum (Akai's PSL9000 library) add
   1003 samples, all packed, and Python and C++ agree on them too: 826 programs, 3850 zones in all. Not
   checked on real disks: the compressed data format (none of the 268 uses it).

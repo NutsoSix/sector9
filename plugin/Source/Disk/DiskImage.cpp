@@ -1330,7 +1330,7 @@ namespace
                         z.loVel = juce::jlimit (1, 127, z.loVel); z.hiVel = juce::jlimit (z.loVel, 127, z.hiVel);
                         z.root = juce::jlimit (-1, 127, z.root);
                         z.tune = juce::jlimit (-96.0, 96.0, z.tune);              // damaged tune words reach +/-2048
-                        z.level = juce::jlimit (0.0f, 4.0f, z.level);
+                        z.level = juce::jlimit (0.0f, maxZoneLevel, z.level);
                         z.fadeMid = juce::jlimit (1, 126, z.fadeMid);
                     }
                 return std::move (img);

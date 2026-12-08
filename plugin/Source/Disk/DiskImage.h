@@ -27,6 +27,10 @@ struct SampleInfo
 };
 
 // A program / instrument / patch: samples spread over the keyboard, optionally split by velocity.
+// The loudest a zone may be: +18.75 dB, the most an S900 program asks for (loudness +50 in 0.375 dB steps;
+// 96 zones on 268 of Akai's own library disks do). Damaged programs can carry any byte, so every zone is held to it.
+inline const float maxZoneLevel = juce::Decibels::decibelsToGain (18.75f);
+
 struct Zone
 {
     juce::String sampleId;
@@ -35,7 +39,7 @@ struct Zone
     double tune = 0.0;        // semitones added (Akai keygroup + zone tune)
     float pan = 0.0f;         // -1 left .. 1 right (Akai zone pan)
     int playMode = 0;         // Akai: 0 as the sample, 1 loop in release, 2 loop until release, 3 no loop, 4 play to the end
-    float level = 1.0f;       // gain (Roland Unison: two voices at -3 dB each)
+    float level = 1.0f;       // gain (Roland Unison: two voices at -3 dB each), at most maxZoneLevel
     int velFade = 0;          // 0 none; 1 rises with velocity (v / 127); 2 falls (1 - v / 127): Roland X-Fade
     bool onRelease = false;   // sounds on key-up, with the key's note-on velocity (Ensoniq key-up layers)
     int fadeMid = 64;         // velFade: the velocity where the fade is at 50% (Akai S900 crossfade)
