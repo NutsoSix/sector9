@@ -235,6 +235,9 @@ def run():
     ns = set(); z2 = kr.program_zones(b, b.programs[1], ns)
     check([(z['id'], z['lo'], z['hi']) for z in z2] == [('2/201L|', 60, 72)] and ns == {'layers using keymaps not on the disc (ROM) left out'},
           'stereo layer plays the joined pair; a ROM keymap noted')
+    r201 = b.ends[(201, 1)]; b.ends[(201, 1)] = b.samples[201].heads[1].start      # a damaged right channel
+    check([z['id'] for z in kr.program_zones(b, b.programs[1])] == ['2/201L'], 'a stereo layer whose right channel is empty plays the left alone')
+    b.ends[(201, 1)] = r201
     z3 = kr.program_zones(b, b.programs[2])
     got = [(z['id'], z['lo'], z['hi'], z['vlo'], z['vhi'], z['fix'], z['tune']) for z in z3]
     check(got == [('2/202.1', 30, 36, 32, 63, True, 0.05), ('2/202.1', 30, 36, 64, 127, True, 0.05), ('2/202.3', 37, 37, 64, 127, False, -0.95)],

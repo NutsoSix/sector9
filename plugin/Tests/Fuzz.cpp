@@ -1,5 +1,5 @@
 // Disk reader fuzzer: damaged images must be refused or read, never crash, hang or exhaust memory.
-//   Sector9Fuzz FIXTURE_DIR [cases] [seed]
+//   Sector9Fuzz FIXTURE_DIR [cases] [seed] [first case]   (cases before the first are only generated: replays one fast)
 // Each case mutates one fixture (byte flips, truncation, extreme field values, garbage behind a real
 // signature), opens it from memory and decodes every sample. On a crash the failing input is saved as
 // fuzz-crash.bin next to the fixtures, with its case number, so it can be replayed.
@@ -86,10 +86,31 @@ void mutate (juce::MemoryBlock& d, juce::Random& r)
 int main (int argc, char** argv)
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);
-    if (argc < 2) { std::printf ("usage: Sector9Fuzz FIXTURE_DIR [cases] [seed]\n"); return 2; }
+    if (argc < 2) { std::printf ("usage: Sector9Fuzz FIXTURE_DIR [cases] [seed] [first case]\n       Sector9Fuzz --one INPUT NAME (replay a saved input as file NAME)\n"); return 2; }
+    if (juce::String (argv[1]) == "--one" && argc > 3)
+    {
+        juce::MemoryBlock data;
+        juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]).loadFileAsData (data);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        juce::String error;
+        auto img = disk::open (data, argv[3], error);
+        const double openMs = juce::Time::getMillisecondCounterHiRes() - t0;
+        int loaded = 0;
+        if (img != nullptr)
+            for (auto& s : img->samples)
+            {
+                if (loaded >= 64) break;
+                juce::AudioBuffer<float> buf;
+                if (img->load (s, buf, error)) ++loaded;
+            }
+        std::printf ("%s: %s in %.0f ms; %d samples decoded, %.0f ms in all\n", argv[3], img != nullptr ? "opened" : "refused",
+                     openMs, loaded, juce::Time::getMillisecondCounterHiRes() - t0);
+        return 0;
+    }
     const auto dir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
     const long long cases = argc > 2 ? std::atoll (argv[2]) : 20000;
     const juce::int64 seed = argc > 3 ? std::atoll (argv[3]) : 1;
+    const long long first = argc > 4 ? std::atoll (argv[4]) : 0;     // the first case opened: earlier ones only generated, to replay one
     crashFile = dir.getChildFile ("fuzz-crash.bin");
 #ifdef _WIN32
     SetUnhandledExceptionFilter (onCrash);
@@ -125,6 +146,7 @@ int main (int argc, char** argv)
         current = base.data;
         if (base.name.startsWith ("garbage")) { auto* p = (juce::uint8*) current.getData(); for (size_t i = 0; i < current.getSize(); ++i) p[i] = (juce::uint8) rng.nextInt (256); }
         else for (int m = 1 + rng.nextInt (3); --m >= 0;) mutate (current, rng);
+        if (currentCase < first) continue;
 
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         try
@@ -141,8 +163,9 @@ int main (int argc, char** argv)
                         ++zones;
                         const bool ok = img->find (z.sampleId) != nullptr && 0 <= z.loKey && z.loKey <= z.hiKey && z.hiKey <= 127
                                      && 1 <= z.loVel && z.loVel <= z.hiVel && z.hiVel <= 127 && z.root <= 127 && std::abs (z.tune) < 256.0;
-                        if (! ok && ++badZones <= 5) std::printf ("bad zone in case %lld (%s): %s %d-%d vel %d-%d\n", currentCase, currentBase,
-                                                                  z.sampleId.toRawUTF8(), z.loKey, z.hiKey, z.loVel, z.hiVel);
+                        if (! ok && ++badZones <= 5) std::printf ("bad zone in case %lld (%s): %s %d-%d vel %d-%d root %d tune %.1f%s\n", currentCase, currentBase,
+                                                                  z.sampleId.toRawUTF8(), z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune,
+                                                                  img->find (z.sampleId) == nullptr ? " (no such sample)" : "");
                     }
                 int k = 0;
                 for (auto& s : img->samples)
@@ -159,7 +182,12 @@ int main (int argc, char** argv)
         const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
         worst = juce::jmax (worst, ms);
         // An HFE capture is MFM-decoded bit by bit first: about 2 s under ASan for 1.6 MB, 0.2 s in Release.
-        if (ms > (juce::String (currentBase).endsWithIgnoreCase (".hfe") ? 6000.0 : 2000.0)) { ++slow; std::printf ("slow: %.0f ms in case %lld (%s)\n", ms, currentCase, currentBase); }
+        if (ms > (juce::String (currentBase).endsWithIgnoreCase (".hfe") ? 6000.0 : 2000.0))         {
+            ++slow;
+            const auto f = crashFile.getSiblingFile ("fuzz-slow-" + juce::String (currentCase) + ".bin");   // replay: Sector9Fuzz --one
+            f.replaceWithData (current.getData(), current.getSize());
+            std::printf ("slow: %.0f ms in case %lld (%s); input saved to %s\n", ms, currentCase, currentBase, f.getFullPathName().toRawUTF8());
+        }
         if ((currentCase + 1) % 5000 == 0) std::printf ("%lld cases...\n", currentCase + 1);
     }
     std::printf ("%lld cases from %d fixtures: %lld opened (%lld samples decoded), %lld refused, %lld slow, %lld absurd lengths; %lld program zones, %lld bad; slowest %.0f ms\n",

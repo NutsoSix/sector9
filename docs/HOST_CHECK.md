@@ -78,6 +78,19 @@ heard at once and UNDO puts it back.
 
 You should see: the strings sound on channel 1 only after the switch.
 
+## 5b. E-mu and Kurzweil (new in 0.3.0)
+
+- Drag `out/fixtures/krz_disc.iso` in (a Kurzweil K2000 disc). In LIBRARY, folder BANKS / DEMO.KRZ, click
+  `[P] One Layer` and LOAD PROGRAM -> KEYS. Hold C3 (48) for two seconds and let go; then play it softly and
+  hard, a few times each.
+- Drag `out/fixtures/emu.iso` in (an E-mu disc); load any preset to KEYS and play across the keyboard.
+- A real E-mu or Kurzweil CD-ROM of your own is better still: a piano or bass shows the envelopes best.
+
+You should see: on One Layer the note swells in over about 0.2 s, falls to a lower held level over about a
+second, and fades for about 0.5 s after you let go (the program's own envelope, not the pad's ENV). Soft
+notes are much quieter than hard ones: this program asks for 35 dB from velocity 127 down to 1, instead of
+the keys pad's VEL LEVEL. The E-mu preset plays its zones where LAYERS draws them.
+
 ## 6. Automation and MIDI learn
 
 - Automate MACRO 1 (in the host's parameter list as "Macro 1") with a ramp over two bars. On MOD set slot 1

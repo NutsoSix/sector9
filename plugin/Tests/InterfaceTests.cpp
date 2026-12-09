@@ -478,6 +478,67 @@ void testInterface (int argc, char** argv)
         else std::printf ("skip  LIBRARY search speed: no real Drumscapes CD in the fixtures manifest\n");
     }
 
+    // 46b. The largest disc read so far, Kurzweil Arsenal (553 banks, about 8,300 programs): mounting it, and
+    //      LIBRARY search with it mounted, within the same 50 ms per keystroke.
+    if (argc > 1)
+    {
+        const auto fixtures = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+        const auto manifest = juce::JSON::parse (fixtures.getChildFile ("manifest.json"));
+        const auto real = manifest.getProperty ("real/krz_arsenal.iso#path", {}).toString();
+        if (real.isNotEmpty() && juce::File (real).existsAsFile())
+        {
+            Sector9Processor p;
+            juce::String error;
+            const auto m0 = juce::Time::getMillisecondCounterHiRes();
+            const auto* cd = p.mount (juce::File (real), error);
+            const double mountMs = juce::Time::getMillisecondCounterHiRes() - m0;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            auto* e = dynamic_cast<Sector9Editor*> (ed.get());
+            if (e != nullptr)
+            {
+                e->setSize (Sector9Editor::designW, Sector9Editor::designH);
+                e->setVisible (true);
+                e->showPage (1);
+            }
+            std::vector<juce::TextEditor*> boxes;
+            collect (e, e, boxes);
+            std::vector<juce::TableListBox*> tables;
+            collect (e, e, tables);
+            if (cd == nullptr || e == nullptr || boxes.empty() || tables.empty()) check (false, "Arsenal search speed: setup failed " + error);
+            else
+            {
+                auto* box = boxes[0];
+                double worst = 0.0;
+                juce::String report;
+                for (auto query : { "piano", "string pad", "zz" })
+                {
+                    box->setText ({}, false);
+                    box->onTextChange();
+                    double slowest = 0.0;
+                    const juce::String q (query);
+                    for (int n = 1; n <= q.length(); ++n)
+                    {
+                        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                        box->setText (q.substring (0, n), false);
+                        box->onTextChange();
+                        slowest = juce::jmax (slowest, juce::Time::getMillisecondCounterHiRes() - t0);
+                    }
+                    worst = juce::jmax (worst, slowest);
+                    report << "'" << q << "' " << tables[0]->getNumRows() << " rows, slowest " << juce::String (slowest, 1) << " ms; ";
+                }
+                box->setText ({}, false);
+                const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                box->onTextChange();
+                const double full = juce::Time::getMillisecondCounterHiRes() - t0;
+                check (worst < 50.0 && full < 50.0 && mountMs < 10000.0,
+                       "Kurzweil Arsenal (" + juce::String ((int) cd->samples.size()) + " samples, " + juce::String ((int) cd->programs.size())
+                         + " programs) mounts in " + juce::String (mountMs / 1000.0, 2) + " s (budget 10); LIBRARY search: " + report
+                         + "back to the full list " + juce::String (full, 1) + " ms (budget 50)");
+            }
+        }
+        else std::printf ("skip  Arsenal mount and search speed: no real Kurzweil Arsenal disc in the fixtures manifest\n");
+    }
+
     // 49. The build is stamped: PREFS > ABOUT and the footer name the version and the commit the build was made
     //     from. The stamp must match git now (the test program is built from the same files at the same time)
     //     and the version must be the plugin's (in the hosts' plugin info, set in CMakeLists.txt).

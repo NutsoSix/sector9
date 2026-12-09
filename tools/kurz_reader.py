@@ -349,7 +349,9 @@ def program_zones(bk, pr, notes=None):
                         k = 0 if s.stereo else ss - 1 if 1 <= ss <= len(s.heads) else 0
                         h = s.heads[k] if k < len(s.heads) else None
                         if h is not None and bk.ends[(s.id, k)] > h.start:
-                            sid_s = sample_id(bk, s, k, 'L') + ('|' if s.stereo and ly['stereo'] else '')
+                            # the pair only when both channels play (as side_entries lists them); else the left alone
+                            pair = s.stereo and ly['stereo'] and len(s.heads) > 1 and s.heads[1] is not None                                 and bk.ends[(s.id, 1)] > s.heads[1].start
+                            sid_s = sample_id(bk, s, k, 'L') + ('|' if pair else '')
                             db = (h.vol + vol) * 0.5
                             z = dict(id=sid_s, root=h.root, tune=tune, db=db, pan=0.0 if s.stereo else round(ly['pan'] / 7, 6))
                 if z is None:

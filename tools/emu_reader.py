@@ -170,7 +170,7 @@ class EmuImage:
         ch = self.chain(start)
         if ch is None or len(ch) < clusters: return None
         data = b''.join(self.read((self.data_at + (c - 1) * self.bpc) * BLOCK, self.bpc * BLOCK) for c in ch[:clusters])
-        return data[:size] if len(data) >= size else None
+        return data[:size] if 0 < size <= len(data) else None      # a damaged size (negative, past the chain): refused
 
     def _scan(self):
         rootb = self.read(self.root * BLOCK, self.nroot * BLOCK)

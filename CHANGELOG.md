@@ -5,9 +5,13 @@
 ### Checked so far
 
 - pluginval 1.0.4, strictness 5, on the built VST3 (not installed; GUI tests skipped): SUCCESS.
-- 173 engine tests, 23 host tests (the VST3 loaded as a DAW does), 74,442 disk checks: the C++ and the
+- 174 engine tests, 23 host tests (the VST3 loaded as a DAW does), 74,442 disk checks: the C++ and the
   Python readers read the same 30,955 samples and 11,743 programs.
-- Not yet: docs/HOST_CHECK.md in Ableton Live with an E-mu disc.
+- The disk readers fuzzed under AddressSanitizer: 20,000 damaged Kurzweil images and 20,000 of every format,
+  no crash, hang or zone without its sample.
+- The largest disc so far, Kurzweil Arsenal (553 banks), mounts in 0.4 s; LIBRARY search with it mounted
+  takes at most about 5 ms per keystroke (tested, budget 50 ms).
+- Not yet: docs/HOST_CHECK.md in Ableton Live, including the new step 5b (E-mu and Kurzweil).
 
 ### New
 
@@ -36,6 +40,22 @@
   script checks that no binary imports it).
 - Roland S-7xx: the fine-tune byte is confirmed as cents (the "Rc E GT" power chord is in tune within 3
   cents read that way).
+
+### Fixed
+
+- Kurzweil: a stereo layer whose right channel is damaged or missing named a stereo pair that was never
+  made (found by fuzzing); it now plays the left channel alone.
+- E-mu Emulator III: a damaged directory entry giving a bank more bytes than its clusters hold made the
+  reader read outside its cluster list (found by fuzzing under AddressSanitizer; no real disc had one).
+  Such a bank is now left out with a note, as the Python reader already did.
+
+### Known limits
+
+- Windows only in this package (no Visual C++ Redistributable needed any more).
+- Not played from the disks yet: filters, LFOs and modulation (E-mu and Kurzweil); E-mu levels and
+  positional / realtime crossfades; Kurzweil ROM sounds, DSP algorithms, natural envelopes, envelope
+  velocity / key tracking and amp KeyTrk. Each is listed in the README with the reason.
+- The 0.2.0 limits below still apply where 0.3.0 does not change them.
 
 ## 0.2.0 (2026-12-08)
 

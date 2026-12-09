@@ -536,7 +536,9 @@ cmake --build plugin/build --config Release --target Sector9Fuzz
 # needs clang_rt.asan_dynamic-x86_64.dll on PATH (MSVC bin/Hostx64/x64)
 plugin/build/Sector9Fuzz_artefacts/Release/Sector9Fuzz.exe out/fixtures 20000 11   # cases, seed
 ```
-A crash saves the input as out/fixtures/fuzz-crash.bin.
+A crash saves the input as out/fixtures/fuzz-crash.bin; a slow case (over 2 s, 6 s for HFE) as
+out/fixtures/fuzz-slow-CASE.bin. Replay one without mutating it: `Sector9Fuzz.exe --one INPUT NAME`, NAME
+being the fixture it came from (its extension picks the reader).
 
 Run in a DAW once by the user (no crashes; text too narrow, fixed since); pluginval and the
 docs/HOST_CHECK.md steps are not reported yet. Every canvas page now has a working page; what each leaves

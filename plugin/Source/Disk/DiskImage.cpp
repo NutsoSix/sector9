@@ -1351,8 +1351,14 @@ public:
                     b.name = b.name.trimEnd();
                     // emu3fs's encoding: the last cluster's blocks (counting a partial one) and the bytes of a
                     // partial last block; 0 blocks and 0 bytes means the clusters are full.
-                    b.size = nb == 0 && nby == 0 ? (size_t) nc * clusterBytes
-                           : (size_t) (nc - 1) * clusterBytes + (nby != 0 ? (size_t) (nb - 1) * 512 + nby : (size_t) nb * 512);
+                    // A size past the clusters (more blocks than a cluster holds, or a partial block with 0
+                    // blocks) is a damaged entry: refused, as emu_reader.file_bytes refuses it (found by fuzzing).
+                    const long long sz = nb == 0 && nby == 0 ? (long long) nc * (long long) clusterBytes
+                                       : (long long) (nc - 1) * (long long) clusterBytes
+                                           + (nby != 0 ? ((long long) nb - 1) * 512 + nby : (long long) nb * 512);
+                    if (sz <= 0 || sz > (long long) nc * (long long) clusterBytes)
+                    { notes.add (folder + "/" + b.name + ": clusters missing"); continue; }
+                    b.size = (size_t) sz;
                     // The chain: ends at 0x7FFF; a broken or looping one, or one leaving the image, is missing.
                     bool ok = true;
                     for (unsigned c = start; b.clusters.size() < nc;)
@@ -2238,10 +2244,12 @@ public:
                             {
                                 const auto& s = sIt->second;
                                 const size_t k = s.stereo ? 0 : (e->ss >= 1 && e->ss <= (int) s.heads.size() ? (size_t) e->ss - 1 : 0);
-                                if (k < s.heads.size() && s.heads[k].ok && s.heads[k].end > s.heads[k].start)
+                                if (k < s.heads.size() && playable (s.heads[k]))
                                 {
                                     const auto& h = s.heads[k];
-                                    z = Z { sampleId (b, s, k, 'L') + (s.stereo && ly.stereo ? "|" : ""), h.root, e->tune, (h.vol + e->vol) * 0.5,
+                                    // the pair only when both channels play (addSamples makes it then); else the left alone
+                                    const bool pair = s.stereo && ly.stereo && s.heads.size() > 1 && playable (s.heads[1]);
+                                    z = Z { sampleId (b, s, k, 'L') + (pair ? "|" : ""), h.root, e->tune, (h.vol + e->vol) * 0.5,
                                             s.stereo ? 0.0f : (float) ly.pan / 7.0f };
                                 }
                             }
