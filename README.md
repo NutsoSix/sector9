@@ -251,27 +251,56 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   Systems 96" presets at the end of most banks, and a Credits bank whose preset names spell them out),
   naming samples their bank does not hold; two kit presets name sample 0. All are left out.
 - Kurzweil K2000 / K2500 / K2600 (FAT12 / FAT16 discs: CD-ROM, hard disk, floppy, the OEM name "KMSI",
-  "KCDM..." or a DOS one; banks .KRZ / .K25 / .K26 in any folder, or a bare bank): layout from mpc2emu's
-  KRZ_FORMAT.md (GPL; measured there on a K2000R) and samplerdisc's kurzweil.md / kurzweil-krz.md (MIT).
-  Real discs: Northstar ZDisk Vol. 2 (43 banks, 1,468 sample channels, 1,749 programs, 1,717 with
-  something to play) and Sweetwater's Arsenal (553 banks, 3,373 channels, 8,349 programs, 1,206 with
-  something to play: most of the rest are built on the K2000's ROM sounds), both from archive.org, read
-  the same by Python and C++. Measured on them:
-  - Pitch: 649 of 708 and 1,000 of 1,144 pitched samples sound within half a semitone of their root
-    (medians +0.03 semitone). Per zone, with the keymap's tuning, 95.2 % and 97.1 % of 13,991 and 4,645
-    zone/sample pairs are within half a semitone of the key; on Arsenal the tuning lifts that from 94.3 %.
+  "KCDM..." or a DOS one, also as a raw 2352-byte CD .bin; banks .KRZ / .K25 / .K26 in any folder, or a
+  bare bank): layout from mpc2emu's KRZ_FORMAT.md and RESOLUTION_NOTES (GPL; measured there on a K2000R)
+  and samplerdisc's kurzweil.md / kurzweil-krz.md (MIT). Real discs, all from archive.org, read the same by
+  Python and C++: Northstar ZDisk Vol. 1 (41 banks, 1,131 sample channels, 1,683 programs, all with
+  something to play) and Vol. 2 (43 banks, 1,468 channels, 1,749 programs, 1,717 with something to play),
+  Sweetwater's Arsenal (553 banks, 3,373 channels, 8,349 programs, 1,206 with something to play: most of
+  the rest are built on the K2000's ROM sounds) and Best Service's GigaPack CD 1 (a raw .bin: 106 banks,
+  3,858 channels, 958 programs, 957 with something to play). Measured on them:
+  - Pitch: 591 of 685, 649 of 708, 1,000 of 1,144 and 1,539 of 1,813 pitched samples sound within half a
+    semitone of their root (medians +0.01 to +0.03 semitone). Per zone, with the keymap's tuning, 90.6 %,
+    95.2 %, 97.1 % and 97.7 % of the zone/sample pairs are within half a semitone of the key; the tuning
+    lifts Arsenal's from 94.3 % and GigaPack's from 84.6 %.
   - The tuning's sign: on zones tuned 0.2-3 semitones, reading it as mpc2emu does (key sounds at the root
     plus the tuning) fits 86 % and 93 %, the opposite sign 21 % and 11 %.
-  - Loop end: mixed, as mpc2emu found. The stored end is the loop's last frame on 451 of 673 ZDisk loops,
-    one frame earlier on 138; on Arsenal 74 and 113 of 233. The reader takes the hardware's definition
-    (inclusive) and keeps the loop inside the sample.
+  - Loop end: mixed, as mpc2emu found. The stored end is the loop's last frame on 290 of 451 and 451 of
+    673 ZDisk loops and 1,430 of 1,777 GigaPack ones (one frame earlier on 84, 138 and 172); on Arsenal 74
+    and 113 of 233. The reader takes the hardware's definition (inclusive) and keeps the loop inside the
+    sample.
   Played: every layer's keymap inside the layer's key range and velocity marks, the keymap's velocity
   levels, the sample per key, its root, the keymap tuning (also the drum-map idiom, a tuning that cancels
   the key: those keys play fixed pitch), the sample's and the entry's volume adjust, stereo samples as
   pairs on stereo layers, loops. Entry i of a keymap is key i + 12 (hardware-confirmed by mpc2emu), so keys
-  0-11 play nothing. Not played: the K2000's ROM samples and keymaps (left out, and the program says so),
-  the DSP algorithms (filters, shapers), envelopes, LFOs, FUNs. Velocity: the keymap's 8 levels and the
-  layer's dynamic marks are taken as 16 velocities each; the K2000's velocity map is not read (unchecked).
+  0-11 play nothing.
+  Amp envelope: each layer's ENV segment (loop flag, then level / time for Att1-3, Dec1, Rel1-3), in place
+  of the keys pad's ENV. Times on the K2000's time grid and levels through its measured level curve (both
+  hardware-measured by mpc2emu: 50 % is -18.07 dB, not -6). The attack runs to the loudest of Att1-3 /
+  Dec1 (its level scales the zone), the stages after it decay to the last one's level (the sustain), and
+  the Rel stages' time to 0 is the release. The K2000's stages are straight lines in dB; the engine's
+  decay is exponential, so its time is chosen to pass the hardware's halfway point (in dB) at the same
+  moment (at the end of the decay it is within 1.4 dB of the hardware at 50 % sustain, about 5 dB at -44 dB).
+  On Arsenal and ZDisk 2, 6,066 of 21,403 layers use the "Natural" envelope, the sample's own record,
+  which is not decoded: they keep the keys pad's ENV. Not played: envelope loops (noted on
+  the program), envelope keytracking / velocity tracking (ENVCTL: its scale is known, E24 factors, but not
+  how a factor spreads over the velocities).
+  Amp level and velocity: each layer's F4 AMP page (segment 0x53; hardware-measured by mpc2emu). Adjust
+  (dB) is added to the zone's level. VelTrk is the zone's own velocity response in place of the keys
+  pad's VEL LEVEL: the level falls VelTrk dB from velocity 127 to 1 in a straight line in dB (mpc2emu
+  measured ten settings within 0.21 dB). On ZDisk 2, Arsenal and GigaPack every layer has the page; VelTrk
+  is 20 dB on 5,563 of 22,690 layers, 35 on 2,938, 0 on 1,793.
+  Pan: the same page's byte 14, high nibble, -7..+7, as mpc2emu reads it (its writer's pans checked on the
+  K2000's OUTPUT page); on mono samples only, since on stereo ones the byte routes the two channels. The
+  K2000's pan law is constant power (hard pan +3 dB on the live side, mpc2emu); the engine's is a balance
+  law (centre full on both sides), so a hard-panned layer is about 3 dB quieter here than beside a centred one.
+  F4 AMP KeyTrk is not played (no byte or scale documented).
+  Velocity: the keymap's 8 levels and the layer's dynamic marks as 16 velocities each. The K2661
+  Musician's Guide (Velocity Map Editor, p. 18-4) agrees at the two points it gives for the default
+  Linear map: velocity 63 is the top of mp (mark 3, 48-63), 1-15 the quietest; mpc2emu saw a velocity-100
+  note drop out on a layer starting at mark 6 (96 by this reading), unexplained.
+  Not played: the K2000's ROM samples and keymaps (left out, and the program says so), the DSP algorithms
+  (filters, shapers), LFOs, FUNs.
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; emu3fs, emu3bm, mpc2emu: GPL; epstool: no licence; samplerdisc:
 MIT; S-760 Emulator: BSD) were used as documentation only. No code was copied from them.

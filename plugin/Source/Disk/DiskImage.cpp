@@ -1768,15 +1768,20 @@ public:
 // per velocity level); entry i is key 12 + (base + i * cents) / 100 (hardware-confirmed by mpc2emu).
 // Program: tagged segments to a 0 tag; LYR (0x09) keys +3 / +4, velocity marks +5, stereo 0x20 at +8; CAL
 // (0x40) keymap +11.
+// Amp envelope: the layer's ENV segment (kurz_reader.amp_env), unless ENC says Natural (then the keys pad's ENV).
+// F4 AMP (0x53): Adjust (+1, dB) added to the level; VelTrk (+4, dB) the zone's own velocity response (Zone::ownVel);
+// pan (+14 high nibble, -7..+7) on mono samples (on stereo ones it routes the channels).
 // Checked on two Kurzweil CD-ROMs (README). Not played: ROM samples / keymaps, the DSP algorithms (filters),
-// envelopes, LFOs; velocity: the keymap's 8 levels and the layer's dynamic marks taken as 16 velocities each.
+// natural envelopes, envelope loops, LFOs; velocity: the keymap's 8 levels and the layer's dynamic marks as 16
+// velocities each (the manual's Linear map: 1-15 the quietest, 63 the top of mp).
 class Kurzweil final : public Image
 {
 public:
     struct Head { int root = 60, flags = 0, vol = 0; long long start = 0, loopStart = 0, loopEnd = 0, end = 0; unsigned period = 0; bool ok = false; };
     struct Smp { int id = 0; juce::String name; bool stereo = false; std::vector<Head> heads; };
     struct Km { int def = 0, method = 0, base = 0, cents = 0, last = 0, size = 0; size_t tables[8] {}; };
-    struct Layer { int lo = 0, hi = 127, vlo = 1, vhi = 127; bool stereo = false; int keymap = -1; };
+    struct Layer { int lo = 0, hi = 127, vlo = 1, vhi = 127; bool stereo = false, natural = false, hasEnv = false, hasAmp = false;
+                   int keymap = -1, adjust = 0, velTrk = 0, pan = 0; u8 env[15] {}; };
     struct Prog { int id = 0; juce::String name; std::vector<Layer> layers; };
     struct Bank
     {
@@ -1895,6 +1900,13 @@ public:
             return finish();
         }
         if (bytes.n < 512) { error = "too small for a Kurzweil disc"; return false; }
+        // A raw CD .bin: unwrapped only when its first sector holds a Kurzweil / FAT boot sector, so other
+        // formats' .bin images are not copied here on the way to their own reader.
+        bool raw = false;
+        if (bytes.n >= 2352 && bytes.n % 2352 == 0 && bytes[0] == 0 && bytes[1] == 0xFF && bytes[11] == 0
+            && (std::memcmp (bytes.p + 19, "KMSI", 4) == 0 || std::memcmp (bytes.p + 19, "KCDM", 4) == 0
+                || (bytes[16 + 510] == 0x55 && bytes[16 + 511] == 0xAA)))
+            raw = unwrapBin (bytes);
         const bool kmsi = std::memcmp (bytes.p + 3, "KMSI", 4) == 0;
         if (! (bytes[510] == 0x55 && bytes[511] == 0xAA) && ! kmsi && std::memcmp (bytes.p + 3, "KCDM", 4) != 0)
         { error = "no FAT boot sector"; return false; }
@@ -1913,7 +1925,7 @@ public:
         fatAt = (size_t) rsvd * bps;
         fatBytes = (size_t) spf * bps;
         if (! bytes.has (fatAt, fatBytes) || ! bytes.has (rootAt, (size_t) nroot * 32)) { error = "FAT volume cut short"; return false; }
-        format = juce::String ("Kurzweil K2000 / K2500 / K2600 disc") + (kmsi ? " (KMSI)" : "");
+        format = juce::String ("Kurzweil K2000 / K2500 / K2600 disc") + (kmsi ? " (KMSI)" : "") + (raw ? " (CD .bin)" : "");
         std::vector<Bank> found;
         std::set<unsigned> seen;
         walk (std::vector<u8> (bytes.p + rootAt, bytes.p + rootAt + (size_t) nroot * 32), {}, found, seen, 0);
@@ -1937,7 +1949,7 @@ public:
     {
         for (size_t bi = 0; bi < banks.size(); ++bi) addSamples (bi);
         for (size_t bi = 0; bi < banks.size(); ++bi) addPrograms (bi);
-        notes.add ("Kurzweil programs: ROM samples and keymaps, the DSP algorithms (filters), envelopes and LFOs are not played; "
+        notes.add ("Kurzweil programs: ROM samples and keymaps, the DSP algorithms (filters), natural envelopes and LFOs are not played; "
                    "velocity levels are taken as 16 velocities each");
         return true;
     }
@@ -2008,6 +2020,20 @@ public:
                         l.stereo = (b8 (b, q + 9) & 0x20) != 0;
                         p.layers.push_back (l);
                         ly = &p.layers.back();
+                    }
+                    else if (tag == 0x20 && ly != nullptr)
+                        ly->natural = b8 (b, q + 2) == 1;
+                    else if (tag == 0x21 && ly != nullptr && ! ly->hasEnv)
+                    {
+                        ly->hasEnv = true;
+                        for (size_t i = 0; i < 15; ++i) ly->env[i] = (u8) b8 (b, q + 1 + i);
+                    }
+                    else if (tag == 0x53 && ly != nullptr && ! ly->hasAmp)
+                    {
+                        ly->hasAmp = true;
+                        ly->adjust = s8 (b8 (b, q + 2)); ly->velTrk = s8 (b8 (b, q + 5));
+                        const int nib = (int) (b8 (b, q + 15) >> 4);
+                        ly->pan = nib > 7 ? nib - 16 : nib;
                     }
                     else if (tag == 0x40 && ly != nullptr && ly->keymap < 0)
                         ly->keymap = (int) be16 (b, q + 12);
@@ -2080,6 +2106,67 @@ public:
         }
     }
 
+    // kurz_reader.amp_env: the ENV segment (0x21): loop flag, then (level %, time byte) for Att1-3, Dec1, Rel1-3;
+    // levels through the K2000's measured curve, times on its grid; an unused stage (0, 0) holds the level before.
+    static double envTime (unsigned b)
+    {
+        static const double grid[][2] { { 2.0, 0.02 }, { 5.0, 0.04 }, { 10.0, 0.10 }, { 15.0, 0.5 }, { 25.0, 1.0 }, { 60.0, 5.0 } };
+        int steps = (int) b - 3;
+        double t = 0.0, start = 0.0;
+        for (auto& g : grid)
+        {
+            if (steps <= 0) break;
+            const int n = juce::jmin (steps, (int) std::nearbyint ((g[0] - start) / g[1]));
+            t += n * g[1]; steps -= n; start = g[0];
+        }
+        return t;
+    }
+    static double levelGain (int pct)
+    {
+        static const double tab[][2] { { 3, -69.01 }, { 4, -59.92 }, { 6, -47.99 }, { 9, -41.98 }, { 12, -37.96 }, { 18, -31.95 }, { 22, -29.13 },
+                                       { 25, -28.03 }, { 30, -25.92 }, { 35, -24.07 }, { 40, -22.08 }, { 45, -20.07 }, { 50, -18.07 }, { 71, -9.71 },
+                                       { 75, -8.37 }, { 80, -6.70 }, { 85, -5.03 }, { 90, -3.34 }, { 95, -1.68 }, { 100, 0.0 } };
+        const int p = juce::jmin (pct, 100);
+        if (p <= 0) return 0.0;
+        if (p < 3) return std::pow (10.0, (-69.01 - 9.09 * (3 - p)) / 20.0);
+        for (size_t i = 0; i + 1 < std::size (tab); ++i)
+            if (tab[i][0] <= p && p <= tab[i + 1][0])
+                return std::pow (10.0, (tab[i][1] + (tab[i + 1][1] - tab[i][1]) * (p - tab[i][0]) / (tab[i + 1][0] - tab[i][0])) / 20.0);
+        return 1.0;
+    }
+    static double engineDecay (double t, double sus)
+    {
+        if (t <= 0 || sus <= 0 || sus >= 1) return t;
+        return t / 2 * std::log (1e-4) / std::log ((std::sqrt (sus) - sus) / (1 - sus));
+    }
+    struct Env { double a, d, s, r, peak; };
+    static std::optional<Env> ampEnv (const u8* seg)
+    {
+        int level = 0;
+        double lv[4], tm[4];
+        for (int k = 0; k < 4; ++k)
+        {
+            const int l = s8 (seg[1 + 2 * k]); const unsigned tb = seg[2 + 2 * k];
+            if (l == 0 && tb == 0) { lv[k] = levelGain (level); tm[k] = 0; continue; }
+            level = juce::jmax (l, 0); lv[k] = levelGain (level); tm[k] = envTime (tb);
+        }
+        int i = 0;
+        for (int k = 1; k < 4; ++k) if (lv[k] > lv[i]) i = k;
+        if (lv[i] <= 0) return std::nullopt;
+        Env e { 0, 0, lv[3] / lv[i], 0, lv[i] };
+        double dsum = 0;
+        for (int k = 0; k < 4; ++k) (k <= i ? e.a : dsum) += tm[k];
+        e.d = engineDecay (dsum, e.s);
+        for (int k = 4; k < 7; ++k)
+        {
+            const int l = s8 (seg[1 + 2 * k]); const unsigned tb = seg[2 + 2 * k];
+            if (l == 0 && tb == 0) continue;
+            e.r += envTime (tb);
+            if (l <= 0) break;
+        }
+        return e;
+    }
+
     struct Entry { int tune, vol, sid, ss; };
     std::optional<Entry> entry (const Bank& b, const Km& km, size_t table, int i) const
     {
@@ -2114,6 +2201,13 @@ public:
                 if (kmIt == b.keymaps.end()) { why.insert ("layers using keymaps not on the disc (ROM) left out"); continue; }
                 const auto& km = kmIt->second;
                 if (km.cents == 0) continue;
+                std::optional<Env> env;
+                if (ly.hasEnv && ! ly.natural)
+                {
+                    env = ampEnv (ly.env);
+                    if (! env) continue;                 // an envelope that never opens: the layer is silent
+                    if (ly.env[0] != 0) why.insert ("amp envelope loops not played");
+                }
                 struct G { int v0, v1; size_t tab; };
                 std::vector<G> groups;
                 for (int j = 0; j < 8; ++j)
@@ -2134,7 +2228,7 @@ public:
                         const int i = (int) std::floor (x + 0.5);
                         std::optional<Entry> e;
                         if (i >= 0 && i <= km.last) e = entry (b, km, g.tab, i);
-                        struct Z { juce::String id; int root, tune; double db; };
+                        struct Z { juce::String id; int root, tune; double db; float pan; };
                         std::optional<Z> z;
                         if (e && e->sid != 0)
                         {
@@ -2147,7 +2241,8 @@ public:
                                 if (k < s.heads.size() && s.heads[k].ok && s.heads[k].end > s.heads[k].start)
                                 {
                                     const auto& h = s.heads[k];
-                                    z = Z { sampleId (b, s, k, 'L') + (s.stereo && ly.stereo ? "|" : ""), h.root, e->tune, (h.vol + e->vol) * 0.5 };
+                                    z = Z { sampleId (b, s, k, 'L') + (s.stereo && ly.stereo ? "|" : ""), h.root, e->tune, (h.vol + e->vol) * 0.5,
+                                            s.stereo ? 0.0f : (float) ly.pan / 7.0f };
                                 }
                             }
                         }
@@ -2170,7 +2265,13 @@ public:
                         Zone zn;
                         zn.sampleId = z->id; zn.loKey = zn.hiKey = key; zn.loVel = vlo; zn.hiVel = vhi;
                         zn.root = z->root; zn.tune = z->tune / 100.0;
-                        zn.level = juce::Decibels::decibelsToGain ((float) juce::jmin (z->db, 18.75));
+                        zn.level = (float) (std::pow (10.0, juce::jmin (z->db + ly.adjust, 18.75) / 20.0) * (env ? env->peak : 1.0));
+                        zn.ownVel = ly.hasAmp; zn.velTrackDb = (float) ly.velTrk; zn.pan = z->pan;
+                        if (env)
+                        {
+                            zn.envAttack = (float) env->a; zn.envHold = 0.0f; zn.envDecay = (float) env->d;
+                            zn.envSustain = (float) env->s; zn.envRelease = (float) env->r;
+                        }
                         run = Run { z->id, z->root, z->tune, z->db, c, key, 0, prog.zones.size() };
                         prog.zones.push_back (zn);
                     }

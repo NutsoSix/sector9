@@ -331,14 +331,14 @@ def kurz_manifest(path):
 
 def kurz_zones(path):
     """Every program's zones (kurz_reader.program_zones): sample id, keys, velocities, root, tune, fixed pitch,
-    level. A program with no zone left is not listed (nor is it by the plugin); a repeated id keeps the first."""
+    level, amp envelope (null: none), velocity response in dB (null: the pad's). A program with no zone left is not listed (nor is it by the plugin); a repeated id keeps the first."""
     img, out = kz.KrzImage(path), {}
     for bk in img.banks:
         for p in bk.programs:
             key = f'P:{bk.index}/{p.id}'
             if key in out: continue
             zones = [{'id': z['id'], 'lo': z['lo'], 'hi': z['hi'], 'up': False, 'vlo': z['vlo'], 'vhi': z['vhi'],
-                      'kz': {'root': z['key'], 'tune': z['tune'], 'fix': z['fix'], 'lvl': z['lvl']}}
+                      'kz': {'root': z['key'], 'tune': z['tune'], 'fix': z['fix'], 'lvl': z['lvl'], 'env': z['env'], 'vel': z['vel'], 'pan': z['pan']}}
                      for z in kz.program_zones(bk, p)]
             out[key] = zones
     return {k: v for k, v in out.items() if v}
@@ -580,8 +580,8 @@ def build(out, efe_dir=None, real_dir=None):
     man['emu.iso#zones'] = emu_zones(os.path.join(out, 'emu.iso'))
 
     # Kurzweil: a FAT16 "KMSI" disc (a bank fragmented in a folder, a file that is no bank), a DOS FAT12
-    # floppy and a bare bank (test_kurz_reader.build).
-    for fn, data in zip(('krz_disc.iso', 'krz_floppy.img', 'krz_demo.krz'), tk.build()):
+    # floppy, a bare bank and the disc as a raw CD .bin (test_kurz_reader.build).
+    for fn, data in zip(('krz_disc.iso', 'krz_floppy.img', 'krz_demo.krz', 'krz_disc.bin'), tk.build()):
         open(os.path.join(out, fn), 'wb').write(data)
         man[fn] = kurz_manifest(os.path.join(out, fn))
         man[fn + '#zones'] = kurz_zones(os.path.join(out, fn))

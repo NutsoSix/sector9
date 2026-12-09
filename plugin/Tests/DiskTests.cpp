@@ -89,6 +89,18 @@ int main (int argc, char** argv)
                         const auto& kz = w["kz"];
                         same = z.root == (int) kz["root"] && std::abs (z.tune - (double) kz["tune"]) < 1e-6
                                && z.fixedPitch == (bool) kz["fix"] && std::abs (z.level - (double) kz["lvl"]) < 1e-5;
+                        const auto& env = kz["env"];
+                        if (same && env.isObject())
+                            same = std::abs (z.envAttack - (double) env["a"]) < 1e-4 && std::abs (z.envHold - (double) env["h"]) < 1e-4
+                                   && std::abs (z.envDecay - (double) env["d"]) < 1e-3 * juce::jmax (1.0, (double) env["d"])
+                                   && std::abs (z.envSustain - (double) env["s"]) < 1e-5 && std::abs (z.envRelease - (double) env["r"]) < 1e-4;
+                        else if (same)
+                            same = z.envAttack < 0.0f;
+                        if (same)
+                            same = std::abs (z.pan - (double) kz["pan"]) < 1e-5;
+                        if (same)
+                            same = kz["vel"].isVoid() || kz["vel"].isUndefined() ? ! z.ownVel
+                                                                                  : z.ownVel && std::abs (z.velTrackDb - (double) kz["vel"]) < 1e-6;
                     }
                     if (same && w.hasProperty ("s9"))                // S900: tune, loudness, transpose off, one-shot, crossfade
                     {
@@ -342,6 +354,15 @@ int main (int argc, char** argv)
                      && pair != nullptr && pair->rightId == "2/201R" && k->load (*pair, buf, err) && buf.getNumChannels() == 2 && buf.getNumSamples() == 2000,
                    "krz: KMSI FAT16 disc, DOS floppy, bare bank; a file that is no bank noted; a stereo layer plays the pair; "
                    "a ROM layer noted; a program of ROM samples only left out");
+            auto raw = disk::open (dir.getChildFile ("krz_disc.bin"), error);
+            const auto* one = k != nullptr ? k->findProgram ("P:2/1") : nullptr;
+            const auto* drums = k != nullptr ? k->findProgram ("P:2/3") : nullptr;
+            check (raw != nullptr && raw->format == "Kurzweil K2000 / K2500 / K2600 disc (KMSI) (CD .bin)" && raw->samples.size() == k->samples.size()
+                     && one != nullptr && std::abs (one->zones[0].envAttack - 0.2f) < 1e-6f && std::abs (one->zones[0].envRelease - 0.5f) < 1e-6f
+                     && std::abs (one->zones[0].envSustain - juce::Decibels::decibelsToGain (-18.07f)) < 1e-5f
+                     && drums != nullptr && drums->zones[0].envAttack < 0.0f,
+                   "krz: a raw CD .bin reads as the disc; a layer's amp envelope (attack 0.2 s, decay to 50 % = -18.07 dB, release 0.5 s); "
+                   "a Natural layer keeps the keys pad ENV");
         }
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;

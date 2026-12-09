@@ -246,6 +246,7 @@ void Sector9Processor::startZones (const Keymap& km, int note, int vel, bool rel
                     v->zonePan = pan;
                     v->playMode = release ? 4 : z.playMode;
                     v->zoneLevel = z.level * (z.velFade == 1 ? rise : z.velFade == 2 ? 1.0f - rise : 1.0f);
+                    v->ownVel = z.ownVel; v->velDb = z.velDb;
                     if (z.envA >= 0.0f && ! release)       // the zone's own envelope (E-mu), in place of the pad's ENV
                     {
                         v->ownEnv = true;
@@ -493,7 +494,8 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             gl = level * juce::jmin (1.0f, 1.0f - pan);     // balance law: centre leaves both sides at full level
             gr = level * juce::jmin (1.0f, 1.0f + pan);
             step *= std::exp2 (pp.tune->load() / 12.0);
-            velGain = 1.0f - pp.velLevel->load() * (1.0f - v.gain);
+            velGain = v.ownVel ? juce::Decibels::decibelsToGain (-v.velDb * (127.0f - 127.0f * v.gain) / 126.0f, -200.0f)
+                               : 1.0f - pp.velLevel->load() * (1.0f - v.gain);
             // Envelope: linear attack, then exponential decay to the sustain level (-80 dB in `decay`).
             sustain = v.ownEnv ? v.envS : pp.sustain->load();
             attackInc = (float) (1.0 / (juce::jmax (0.0005f, v.ownEnv ? v.envA : pp.attack->load()) * hostRate));
@@ -1302,7 +1304,7 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
         km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade, z.onRelease,
                                juce::jlimit (1, 126, z.fadeMid), z.fixedPitch,
                                z.keyTrack, z.panMode, z.channel, z.rrGroup,
-                               z.envAttack, z.envHold, z.envDecay, z.envSustain, z.envRelease });
+                               z.envAttack, z.envHold, z.envDecay, z.envSustain, z.envRelease, z.ownVel, z.velTrackDb });
         km->hasRelease |= z.onRelease;
         zones.push_back (z);
         slots.push_back (at);
@@ -1339,7 +1341,7 @@ void Sector9Processor::rebuildKeymap()
         km->zones.push_back ({ zoneSlots[i], z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade,
                                z.onRelease, juce::jlimit (1, 126, z.fadeMid), z.fixedPitch,
                                z.keyTrack, z.panMode, z.channel, z.rrGroup,
-                               z.envAttack, z.envHold, z.envDecay, z.envSustain, z.envRelease });
+                               z.envAttack, z.envHold, z.envDecay, z.envSustain, z.envRelease, z.ownVel, z.velTrackDb });
         km->hasRelease |= z.onRelease;
     }
     keymap.store (km.get());

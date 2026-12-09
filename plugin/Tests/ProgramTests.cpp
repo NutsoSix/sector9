@@ -170,6 +170,15 @@ void testProgram (int argc, char** argv)
             check (early < 0.15f * single && top > 0.9f * single && std::abs (held / single - 0.25f) < 0.03f && gone < 1e-4f,
                    "a zone's own envelope: attack (first 5 ms " + juce::String (early / single, 2) + "), hold at full ("
                      + juce::String (top / single, 2) + "), sustain 25 % (" + juce::String (held / single, 3) + "), released to silence");
+            // A zone's own velocity response (Kurzweil F4 AMP VelTrk 35 dB): -35 dB at velocity 1, -17.5 at 64.
+            disk::Zone vt = base;
+            vt.ownVel = true; vt.velTrackDb = 35.0f;
+            auto at = [&] (int v) { return peak (play ({ vt }, { { 0, vel (v) } }, 4800), 1000, 4800); };
+            const float v127 = at (127), v64 = at (64), v1 = at (1);
+            const float d64 = juce::Decibels::gainToDecibels (v64 / v127), d1 = juce::Decibels::gainToDecibels (v1 / v127);
+            check (std::abs (v127 / single - 1.0f) < 0.01f && std::abs (d64 + 17.5f) < 0.1f && std::abs (d1 + 35.0f) < 0.1f,
+                   "a zone's own velocity response: VelTrk 35 dB gives " + juce::String (d64, 2) + " dB at 64, " + juce::String (d1, 2)
+                     + " dB at 1, full level at 127");
         }
     }
 

@@ -40,6 +40,7 @@ T_PROGRAM, T_KEYMAP, T_SAMPLE = 36, 37, 38
 RATES = (8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000)
 MAX_LEVEL_DB = 18.75
 EXTS = ('.KRZ', '.K25', '.K26')
+SYNC = b'\x00' + b'\xff' * 10 + b'\x00'
 
 
 def seg_len(tag):
@@ -157,8 +158,17 @@ def parse_bank(index, path, d):
                     v = d[q + 1 + 5]
                     lo_m, hi_m = (v >> 3) & 7, 7 - (v & 7)
                     lyr = dict(lo=d[q + 1 + 3], hi=d[q + 1 + 4], vlo=max(1, 16 * lo_m), vhi=16 * hi_m + 15,
-                               stereo=bool(d[q + 1 + 8] & 0x20), keymap=None)
+                               stereo=bool(d[q + 1 + 8] & 0x20), keymap=None, natural=False, env=None,
+                               adjust=0, veltrk=None, pan=0)
                     pr.layers.append(lyr)
+                elif tag == 0x20 and lyr is not None:
+                    lyr['natural'] = d[q + 1 + 1] == 1
+                elif tag == 0x21 and lyr is not None and lyr['env'] is None:
+                    lyr['env'] = bytes(d[q + 1:q + 1 + n])
+                elif tag == 0x53 and lyr is not None and lyr['veltrk'] is None:
+                    lyr['adjust'], lyr['veltrk'] = s8(d[q + 1 + 1]), s8(d[q + 1 + 4])
+                    nib = d[q + 1 + 14] >> 4
+                    lyr['pan'] = nib - 16 if nib > 7 else nib
                 elif tag == 0x40 and lyr is not None and lyr['keymap'] is None:
                     lyr['keymap'] = be16(d, q + 1 + 11)
                 q += 1 + n
@@ -226,11 +236,83 @@ def words(bk, s, k):
     return b''.join(raw[i + 1:i + 2] + raw[i:i + 1] for i in range(0, len(raw) - 1, 2))
 
 
+# F4 AMP (segment 0x53; mpc2emu, hardware-measured): Adjust (byte 1, signed dB) is added to the zone's level;
+# VelTrk (byte 4, signed dB) is the drop from velocity 127 to 1, a straight line in dB:
+# -VelTrk * (127 - v) / 126 (k2kremote's ten settings, within 0.21 dB). It replaces the keys pad's VEL LEVEL.
+# Pan: byte 14's high nibble, signed -7..+7 (as mpc2emu reads it; its writer's output checked on the panel's
+# OUTPUT page); on a stereo sample the same byte routes the two channels, so it is left centred.
+# The amp envelope (ENV, segment 0x21; mpc2emu KRZ_FORMAT.md 4.4, hardware-confirmed there): byte 0 the loop
+# flag, then (level, time) for Att1, Att2, Att3, Dec1, Rel1, Rel2, Rel3. Level: signed %, through the K2000's
+# measured level curve (mpc2emu RESOLUTION_NOTES, KRZLEVELCURVE: 20 points, dB). Time: byte - 3 steps on the
+# K2000's time grid (0.02 s to 2 s, 0.04 to 5, 0.1 to 10, 0.5 to 15, 1 to 25, 5 to 60; hardware-confirmed). A
+# stage with level and time both 0 is unused and holds the level before it. ENC (0x20) byte 1 = 1: "Natural",
+# the sample's own envelope instead (not decoded: such layers keep the keys pad's ENV).
+TIME_GRID = ((2.0, 0.02), (5.0, 0.04), (10.0, 0.10), (15.0, 0.5), (25.0, 1.0), (60.0, 5.0))
+LEVEL_DB = ((3, -69.01), (4, -59.92), (6, -47.99), (9, -41.98), (12, -37.96), (18, -31.95), (22, -29.13), (25, -28.03),
+            (30, -25.92), (35, -24.07), (40, -22.08), (45, -20.07), (50, -18.07), (71, -9.71), (75, -8.37), (80, -6.70),
+            (85, -5.03), (90, -3.34), (95, -1.68), (100, 0.0))
+
+
+def env_time(b):
+    steps, t, start = b - 3, 0.0, 0.0
+    for end, step in TIME_GRID:
+        if steps <= 0: break
+        n = min(steps, int(round((end - start) / step)))
+        t += n * step; steps -= n; start = end
+    return t
+
+
+def level_gain(pct):
+    """A signed % level byte as amplitude: 0 or less is silence; below 3 % the curve's last slope goes on."""
+    p = min(pct, 100)
+    if p <= 0: return 0.0
+    if p < 3: return 10 ** ((-69.01 - 9.09 * (3 - p)) / 20)
+    for (p0, d0), (p1, d1) in zip(LEVEL_DB, LEVEL_DB[1:]):
+        if p0 <= p <= p1: return 10 ** ((d0 + (d1 - d0) * (p - p0) / (p1 - p0)) / 20)
+    return 1.0
+
+
+def engine_decay(t, sus):
+    """The engine's decay time for a K2000 decay of t seconds to sustain sus (of the peak). The K2000's falls in
+    a straight line in dB; the engine's approaches the sustain exponentially (-80 dB of the difference over its
+    time). Chosen so both pass the halfway point in dB (sqrt(sus)) at t / 2; to silence, the engine's own -80 dB
+    over t."""
+    if t <= 0 or sus <= 0 or sus >= 1: return t
+    x = (math.sqrt(sus) - sus) / (1 - sus)
+    return t / 2 * math.log(1e-4) / math.log(x)
+
+
+def amp_env(seg):
+    """(envelope dict a / h / d / s / r, peak gain) from an ENV segment, or None if it never sounds. The
+    attack runs to the loudest of Att1-3 and Dec1 (linear, in the engine); the rest of those stages decay to
+    the last one's level (the sustain, relative to the peak; time: engine_decay); the release is the Rel
+    stages' time to 0."""
+    st = [(s8(seg[1 + 2 * k]), seg[2 + 2 * k]) for k in range(7)]
+    level, seq = 0, []
+    for lv, tb in st[:4]:
+        if lv == 0 and tb == 0: seq.append((level, 0.0)); continue
+        level = max(lv, 0); seq.append((level, env_time(tb)))
+    gains = [level_gain(l) for l, _ in seq]
+    peak = max(gains)
+    if peak <= 0: return None
+    i = gains.index(peak)
+    rel = 0.0
+    for lv, tb in st[4:]:
+        if lv == 0 and tb == 0: continue
+        rel += env_time(tb)
+        if lv <= 0: break
+    sus = gains[-1] / peak
+    env = dict(a=round(sum(t for _, t in seq[:i + 1]), 6), h=0.0, d=round(engine_decay(sum(t for _, t in seq[i + 1:]), sus), 6),
+               s=round(sus, 6), r=round(rel, 6))
+    return env, peak
+
+
 def program_zones(bk, pr, notes=None):
     """A program's zones: per layer, its keymap's entries inside the layer's key and velocity windows, one
     zone per run of keys playing the same sample at the same level, either tracking (same tuning on every
     key) or fixed (the tuning cancelling the key: the drum-map idiom). Tune: the entry's cents. Level: the
-    sample's and the entry's volume adjust (0.5 dB steps). A stereo sample plays as a pair on a stereo layer,
+    sample's and the entry's volume adjust (0.5 dB steps) and the layer's F4 AMP Adjust; 'vel' is its VelTrk
+    (dB from velocity 127 to 1; None without an F4 AMP segment). A stereo sample plays as a pair on a stereo layer,
     its left side on a mono one. Samples and keymaps not in the bank (the K2000's ROM, another bank) are left
     out, and the program says so."""
     notes = set() if notes is None else notes
@@ -239,6 +321,12 @@ def program_zones(bk, pr, notes=None):
         km = bk.keymaps.get(ly['keymap'])
         if km is None: notes.add('layers using keymaps not on the disc (ROM) left out'); continue
         if km.cents == 0: continue
+        env, peak = None, 1.0
+        if ly['env'] is not None and not ly['natural']:
+            got = amp_env(ly['env'])
+            if got is None: continue                 # an envelope that never opens: the layer is silent
+            env, peak = got
+            if ly['env'][0]: notes.add('amp envelope loops not played')
         groups = []                                  # (vlo, vhi, table)
         for j in range(8):
             v0, v1 = max(1, 16 * j), 16 * j + 15
@@ -263,7 +351,7 @@ def program_zones(bk, pr, notes=None):
                         if h is not None and bk.ends[(s.id, k)] > h.start:
                             sid_s = sample_id(bk, s, k, 'L') + ('|' if s.stereo and ly['stereo'] else '')
                             db = (h.vol + vol) * 0.5
-                            z = dict(id=sid_s, root=h.root, tune=tune, db=db)
+                            z = dict(id=sid_s, root=h.root, tune=tune, db=db, pan=0.0 if s.stereo else round(ly['pan'] / 7, 6))
                 if z is None:
                     run = None; continue
                 c = (key - z['root']) * 100 + z['tune']   # cents this key plays the sample at
@@ -275,10 +363,10 @@ def program_zones(bk, pr, notes=None):
                         run['hi'] = key; run['z']['hi'] = key
                         if run['mode'] == 'fix': run['z'].update(fix=True, tune=round(run['c'] / 100, 6))
                         continue
-                lvl = round(10 ** (min(z['db'], MAX_LEVEL_DB) / 20), 6)
+                lvl = round(10 ** (min(z['db'] + ly['adjust'], MAX_LEVEL_DB) / 20) * peak, 6)
                 run = dict(id=z['id'], root=z['root'], tune=z['tune'], db=z['db'], c=c, hi=key, mode=None,
                            z=dict(id=z['id'], lo=key, hi=key, vlo=vlo, vhi=vhi, key=z['root'], tune=round(z['tune'] / 100, 6),
-                                  fix=False, lvl=lvl))
+                                  fix=False, lvl=lvl, env=env, vel=ly['veltrk'], pan=z['pan']))
                 out.append(run['z'])
     return out
 
@@ -294,10 +382,23 @@ class KrzImage:
             with open(path, 'rb') as f: self.banks.append(parse_bank(1, os.path.basename(path), f.read()))
             return
         self.f = open(path, 'rb')
-        self._fat(head)
+        # A raw CD .bin (2352-byte Mode 1 sectors, 2048 bytes of data from 16): read through the sectors.
+        self.raw = head[:12] == SYNC and os.path.getsize(path) % 2352 == 0
+        self._fat(self.read(0, 512))
+        if self.raw: self.format += ' (CD .bin)'
 
     def read(self, at, n):
-        self.f.seek(at); return self.f.read(n)
+        if not getattr(self, 'raw', False):
+            self.f.seek(at); return self.f.read(n)
+        out = []
+        while n > 0:
+            sec, off = divmod(at, 2048)
+            k = min(n, 2048 - off)
+            self.f.seek(sec * 2352 + 16 + off); chunk = self.f.read(k)
+            if not chunk: break
+            out.append(chunk); at += len(chunk); n -= len(chunk)
+            if len(chunk) < k: break
+        return b''.join(out)
 
     def _fat(self, b):
         if b[510:512] != b'\x55\xaa' and not (b[3:7] == b'KMSI' or b[3:7] == b'KCDM'):
