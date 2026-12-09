@@ -239,7 +239,8 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   96 (b / 127 - 1) dB (their E4XT measured 50 % at -46.5 dB). Voices at -96 dB (200 presets have them,
   e.g. the second and third layers of "C3 Grand") are silent until a MIDI controller cord brings them in:
   left out, and the program says so. Not played: velocity-to-level and other modulation cords, filter, LFOs,
-  filter and aux envelopes, crossfade widths (6 zones and 12 voices on this disc set one).
+  filter and aux envelopes, crossfade widths (on this disc: velocity fades on 6 zones and 11 voices,
+  key fades on 93 voices).
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; emu3fs, emu3bm: GPL; epstool: no licence; samplerdisc: MIT;
 S-760 Emulator: BSD) were used as documentation only. No code was copied from them.
