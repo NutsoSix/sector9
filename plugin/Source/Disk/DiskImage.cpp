@@ -1272,6 +1272,7 @@ public:
 // banks, Studio Drum Kits; 117 banks, 5753 samples): every preset's size (3312) is what its zone counts give, and
 // 481 of 497 pitched Emulator Three samples (52 of 58 General MIDI) sound within half a semitone of the
 // key their zones give (median +0.01 / +0.02 semitone).
+// Emulator IV banks (FORM / E4B0) on the same filesystem: addBank4.
 // Zone VCA envelope (+4..+8: attack, hold, decay, sustain 0-127, release; times from emu3bm's table) is
 // played in place of the keys pad's ENV, in the engine's shape (linear attack, exponential decay / release).
 // Not played: levels, velocity amounts (velocity crossfades between layers are played; other velocity

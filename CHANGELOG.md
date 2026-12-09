@@ -7,6 +7,9 @@
   pan, nontranspose, loop settings and each zone's amp envelope (attack, hold, decay, sustain, release).
   Checked on four of E-mu's own CD-ROMs (5,753 samples, 3,029 presets). Levels, filter, LFO and
   positional / realtime crossfades are not played yet.
+- E-mu Emulator IV / E4 banks on the same discs: samples, presets (voices, zones, key and velocity
+  windows, tune, pan, level, nontranspose, amp envelope). Checked on E-mu's Producer Series Vol. 1 CD-ROM
+  (3,828 samples, 487 presets). Layers a MIDI controller brings in are left out, and the program says so.
 - Program zones can carry their own amp envelope, used in place of the keys pad's ENV (E-mu sets it).
 - Roland S-7xx: samples with rate code 16 (221 on the L7xx floppies) play at 48 kHz, not 44.1 kHz:
   measured, their pitched percussion is in tune within 6 cents at 48 kHz and 1.47 semitones flat at 44.1.

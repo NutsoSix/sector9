@@ -22,7 +22,7 @@ python tools/ensoniq_reader.py wav disk.img out/        # instruments -> WAV wit
 python tools/roland_reader.py ls disk.iso               # Roland S-750 / S-760 / S-770 / DJ-70
 python tools/roland_reader.py wav disk.iso out/         # every sample -> WAV at its own rate
 python tools/roland12_reader.py wav disk.out out/       # Roland S-50 / S-550 / S-330 / W-30 (12-bit)
-python tools/emu_reader.py ls disc.iso                  # E-mu Emulator III / IIIx / ESI-32 (EMU3 discs)
+python tools/emu_reader.py ls disc.iso                  # E-mu Emulator III / IIIx / ESI-32 / IV / E4 (EMU3 discs)
 python tools/emu_reader.py wav disc.iso out/            # every sample -> WAV (stereo samples as stereo)
 python tools/stereo_join.py out/                        # L/R pairs -> out/.../stereo/ (run by akai and roland export)
 python tools/test_akai_reader.py && python tools/test_ensoniq_reader.py && python tools/test_roland_reader.py && python tools/test_roland12_reader.py && python tools/test_emu_reader.py
@@ -217,8 +217,29 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   "hard" one; that choice is not found, so the secondary is (the manual's description). Not played:
   levels, velocity-to-level amounts, filter and its envelope, LFO, aux envelope, positional and realtime
   (wheel / footswitch) crossfades, which sound both layers and say so. Not seen on
-  a real disc: "EMU SI-32 v3" banks (read with the EIIIx layout, as emu3bm does), EIV / E4 discs (another
-  bank format; not read).
+  a real disc: "EMU SI-32 v3" banks (read with the EIIIx layout, as emu3bm does).
+- E-mu Emulator IV / E4 banks (FORM / E4B0, on the same EMU3 filesystem): container, preset, voice and zone
+  layout from mpc2emu's E4B_FORMAT.md (GPL; measured there on an E4XT) and samplerdisc's emu3.md; the
+  samples are Emulator III sample records. Real disc: E-mu's Producer Series Vol. 1, Studio Essentials
+  (archive.org): 230 banks, 3,828 samples, 487 presets (all of them parse to their exact chunk size), 446
+  with something to play, read the same by Python and C++. Measured on it:
+  - Pitch: 1,879 of 1,946 pitched samples sound within half a semitone of the root key their zones give,
+    after the voice's transpose and tune (median +0.004 semitone); most of the rest are pads and effects a
+    fourth or fifth off, as made.
+  - Rate: each sample also stores a pitch offset (1/64 semitone from 44.1 kHz, which mpc2emu found the
+    E4XT plays by); on 3,822 of 3,828 it is the stored rate within 3 cents, so the rate is used.
+  - Loop end: the stored loop end is the loop's last frame, as on the Emulator III (the frame after it
+    equals the loop start on 74 % of 2,373 loops here and 85 % of 1,236 on the General MIDI disc; one
+    frame later fits 9 % and 5 %). mpc2emu and ConvertWithMoss read one frame later; these discs do not.
+  - Drum kits put one voice on each key (voice key windows 36-36, 37-37, ...), which the reader keeps.
+  Played: every voice's zones inside the voice's key and velocity windows, root key, tune (transpose,
+  cents, zone 1/64 semitones), pan and level (voice + zone dB: hardware-measured by mpc2emu), nontranspose,
+  loops, stereo, and the amp envelope folded into attack (both attack stages), decay (to decay 2's level),
+  sustain and release, with mpc2emu's hardware fits: rate r = 0.031 e^(0.0581 r) s, level byte b =
+  96 (b / 127 - 1) dB (their E4XT measured 50 % at -46.5 dB). Voices at -96 dB (200 presets have them,
+  e.g. the second and third layers of "C3 Grand") are silent until a MIDI controller cord brings them in:
+  left out, and the program says so. Not played: velocity-to-level and other modulation cords, filter, LFOs,
+  filter and aux envelopes, crossfade widths (6 zones and 12 voices on this disc set one).
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; emu3fs, emu3bm: GPL; epstool: no licence; samplerdisc: MIT;
 S-760 Emulator: BSD) were used as documentation only. No code was copied from them.
