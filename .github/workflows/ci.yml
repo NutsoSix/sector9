@@ -1,0 +1,69 @@
+# Build SECTOR-9 and run its tests on every push and pull request.
+# The fixtures are the synthetic ones from tools/make_fixtures.py; the real commercial disks the local runs
+# also use are not in the repository, and the tests that need them skip.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Python reader tests
+        shell: pwsh
+        run: |
+          $failed = 0
+          foreach ($t in Get-ChildItem tools\test_*.py) {
+            python -I $t.FullName
+            if ($LASTEXITCODE -ne 0) { Write-Host "::error::$($t.Name) failed"; $failed++ }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Synthetic disk fixtures
+        run: python -I tools/make_fixtures.py out/fixtures
+
+      - name: Cache JUCE and CLAP sources
+        uses: actions/cache@v4
+        with:
+          path: plugin/build/_deps/*-src
+          key: deps-${{ runner.os }}-${{ hashFiles('plugin/CMakeLists.txt') }}
+
+      - name: Configure
+        run: cmake -S plugin -B plugin/build -A x64
+
+      - name: Build
+        run: cmake --build plugin/build --config Release --parallel --target Sector9_VST3 Sector9_CLAP Sector9_Standalone Sector9Tests Sector9DiskTests Sector9HostTest
+
+      - name: Disk tests (C++ readers against the Python ones)
+        shell: pwsh
+        working-directory: plugin/build
+        run: |
+          .\Sector9DiskTests_artefacts\Release\Sector9DiskTests.exe ../../out/fixtures
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Engine and interface tests
+        shell: pwsh
+        working-directory: plugin/build
+        run: |
+          .\Sector9Tests_artefacts\Release\Sector9Tests.exe ../../out/fixtures
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Host test (the VST3 loaded as a DAW does)
+        shell: pwsh
+        working-directory: plugin
+        run: |
+          .\build\Sector9HostTest_artefacts\Release\Sector9HostTest.exe build/Sector9_artefacts/Release/VST3/SECTOR-9.vst3 ../out/fixtures Tests/sessions/session_v10.xml
+          if ($LASTEXITCODE -ne 0) { exit 1 }

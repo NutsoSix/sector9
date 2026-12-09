@@ -1,7 +1,29 @@
 # SECTOR-9 Legacy Disk Sampler
 
+[![CI](https://github.com/NutsoSix/sector9/actions/workflows/ci.yml/badge.svg)](https://github.com/NutsoSix/sector9/actions/workflows/ci.yml)
+
 A sampler plugin that reads Akai, E-mu, Ensoniq, Kurzweil and Roland sampler disks and plays them
 through models of the original converters.
+
+![SECTOR-9's ENGINE page with four test disks mounted and pads loaded](docs/images/engine.png)
+
+Drop a disk image (CD-ROM, hard disk or floppy image, or an HFE floppy capture) on the window: its
+samples load onto 16 pads, and its programs, presets and performances play across the keyboard with
+their key and velocity splits, layers and tuning (and, for E-mu and Kurzweil, their amp envelopes). Every
+format detail below says whether it was measured, documented or not checked yet.
+
+## Download and install
+
+Windows 10 / 11, 64-bit: get `SECTOR-9-<version>-win64.zip` from the
+[latest release](https://github.com/NutsoSix/sector9/releases/latest), then
+
+- VST3: copy `VST3\SECTOR-9.vst3` to `C:\Program Files\Common Files\VST3\`
+- CLAP: copy `CLAP\SECTOR-9.clap` to `C:\Program Files\Common Files\CLAP\`
+- Standalone: run `Standalone\SECTOR-9.exe` from anywhere
+
+and rescan plugins in your DAW (SECTOR-9 is an instrument, vendor Sector9). Nothing else is needed.
+Building from source: see [Plugin](#plugin-plugin) below. The build files also name the macOS formats
+(AU, VST3, CLAP), but no macOS build has been made or tested.
 
 ## Licence
 
