@@ -5,8 +5,8 @@
 ### Checked so far
 
 - pluginval 1.0.4, strictness 5, on the built VST3 (not installed; GUI tests skipped): SUCCESS.
-- 172 engine tests, 23 host tests (the VST3 loaded as a DAW does), 39,713 disk checks: the C++ and the
-  Python readers read the same 16,744 samples and 5,460 programs.
+- 172 engine tests, 23 host tests (the VST3 loaded as a DAW does), 61,803 disk checks: the C++ and the
+  Python readers read the same 25,961 samples and 9,099 programs.
 - Not yet: docs/HOST_CHECK.md in Ableton Live with an E-mu disc.
 
 ### New
@@ -19,6 +19,12 @@
 - E-mu Emulator IV / E4 banks on the same discs: samples, presets (voices, zones, key and velocity
   windows, tune, pan, level, nontranspose, amp envelope). Checked on E-mu's Producer Series Vol. 1 CD-ROM
   (3,828 samples, 487 presets). Layers a MIDI controller brings in are left out, and the program says so.
+- Kurzweil K2000 / K2500 / K2600: FAT discs (CD-ROM, hard disk, floppy) and bare .KRZ / .K25 / .K26
+  banks. Samples (mono, stereo, multi-header), programs with their layers' keymaps: key ranges, velocity
+  levels, root, keymap tuning (drum maps play fixed pitch), volume adjust, loops. Checked on two Kurzweil
+  CD-ROMs (4,841 sample channels, 10,098 programs). ROM sounds, DSP algorithms, envelopes and LFOs are not
+  played yet.
+- E-mu Emulator IV: checked on three more Producer Series discs (3,143 samples, 843 presets).
 - Program zones can carry their own amp envelope, used in place of the keys pad's ENV (E-mu sets it).
 - Roland S-7xx: samples with rate code 16 (221 on the L7xx floppies) play at 48 kHz, not 44.1 kHz:
   measured, their pitched percussion is in tune within 6 cents at 48 kHz and 1.47 semitones flat at 44.1.

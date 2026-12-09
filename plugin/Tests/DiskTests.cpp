@@ -84,6 +84,12 @@ int main (int argc, char** argv)
                                && std::abs (z.envRelease - (double) em["env"]["r"]) < 1e-4
                                && std::abs (z.level - (double) em["lvl"]) < 1e-5;
                     }
+                    if (same && w.hasProperty ("kz"))                // Kurzweil: root, tune, fixed pitch, level
+                    {
+                        const auto& kz = w["kz"];
+                        same = z.root == (int) kz["root"] && std::abs (z.tune - (double) kz["tune"]) < 1e-6
+                               && z.fixedPitch == (bool) kz["fix"] && std::abs (z.level - (double) kz["lvl"]) < 1e-5;
+                    }
                     if (same && w.hasProperty ("s9"))                // S900: tune, loudness, transpose off, one-shot, crossfade
                     {
                         const auto& s9 = w["s9"];
@@ -318,6 +324,24 @@ int main (int argc, char** argv)
             check (mono != nullptr && mono->loopType == 0 && mono->loopStart == 1000 && mono->loopEnd == 2999 && mono->root == 60
                      && st != nullptr && st->loopType == 2 && st->rate == 32000 && st->root == 48 && e->find ("1/1/005") == nullptr,
                    "emu.iso: loop in release plays on looping, without it the loop ends at key-up; roots from the first zone; out-of-range rate left out");
+        }
+        {
+            // Kurzweil (test_kurz_reader.build): what the manifest cannot say
+            auto k = disk::open (dir.getChildFile ("krz_disc.iso"), error);
+            auto fl = disk::open (dir.getChildFile ("krz_floppy.img"), error);
+            auto bare = disk::open (dir.getChildFile ("krz_demo.krz"), error);
+            const auto* pair = k != nullptr ? k->find ("2/201L|") : nullptr;
+            const auto* stereo = k != nullptr ? k->findProgram ("P:2/2") : nullptr;
+            const auto* rom = k != nullptr ? k->findProgram ("P:2/5") : nullptr;
+            juce::AudioBuffer<float> buf;
+            juce::String err;
+            check (k != nullptr && k->format == "Kurzweil K2000 / K2500 / K2600 disc (KMSI)" && k->notes.joinIntoString ("|").contains ("NOTBANK.KRZ: not a PRAM bank")
+                     && fl != nullptr && fl->format == "Kurzweil K2000 / K2500 / K2600 disc" && bare != nullptr && bare->format == "Kurzweil K2000 bank"
+                     && stereo != nullptr && stereo->zones.size() == 1 && stereo->zones[0].sampleId == "2/201L|"
+                     && stereo->note == "layers using keymaps not on the disc (ROM) left out" && stereo->folder == "BANKS/DEMO.KRZ" && rom == nullptr
+                     && pair != nullptr && pair->rightId == "2/201R" && k->load (*pair, buf, err) && buf.getNumChannels() == 2 && buf.getNumSamples() == 2000,
+                   "krz: KMSI FAT16 disc, DOS floppy, bare bank; a file that is no bank noted; a stereo layer plays the pair; "
+                   "a ROM layer noted; a program of ROM samples only left out");
         }
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;

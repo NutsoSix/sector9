@@ -24,8 +24,10 @@ python tools/roland_reader.py wav disk.iso out/         # every sample -> WAV at
 python tools/roland12_reader.py wav disk.out out/       # Roland S-50 / S-550 / S-330 / W-30 (12-bit)
 python tools/emu_reader.py ls disc.iso                  # E-mu Emulator III / IIIx / ESI-32 / IV / E4 (EMU3 discs)
 python tools/emu_reader.py wav disc.iso out/            # every sample -> WAV (stereo samples as stereo)
+python tools/kurz_reader.py ls disc.iso                 # Kurzweil K2000 / K2500 / K2600 (FAT discs, floppies, .KRZ banks)
+python tools/kurz_reader.py wav disc.iso out/           # every sample -> WAV (stereo samples as stereo)
 python tools/stereo_join.py out/                        # L/R pairs -> out/.../stereo/ (run by akai and roland export)
-python tools/test_akai_reader.py && python tools/test_ensoniq_reader.py && python tools/test_roland_reader.py && python tools/test_roland12_reader.py && python tools/test_emu_reader.py
+python tools/test_akai_reader.py && python tools/test_ensoniq_reader.py && python tools/test_roland_reader.py && python tools/test_roland12_reader.py && python tools/test_emu_reader.py && python tools/test_kurz_reader.py
 ```
 
 Verification status:
@@ -241,9 +243,38 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   left out, and the program says so. Not played: velocity-to-level and other modulation cords, filter, LFOs,
   filter and aux envelopes, crossfade widths (on this disc: velocity fades on 6 zones and 11 voices,
   key fades on 93 voices).
+  Three more Producer Series discs (Vol. 2 More Studio Essentials, Vol. 4 Jaeger, Vol. 6 Analogia 2; 228
+  banks, 3,143 samples, 843 presets) read without a disc or bank note. Pitch, as above: 684 of 755 and 257
+  of 353 pitched samples within half a semitone (the rest mostly tuned drums and toms); Analogia's are
+  phrases and grooves, too few steady to count. Loop end as above on 784 of 954, 86 of 88 and 5 of 6
+  loops. On Jaeger 124 presets play nothing: 122 are credits (the three "Rev A" / "Q Up Arts" / "E-mu
+  Systems 96" presets at the end of most banks, and a Credits bank whose preset names spell them out),
+  naming samples their bank does not hold; two kit presets name sample 0. All are left out.
+- Kurzweil K2000 / K2500 / K2600 (FAT12 / FAT16 discs: CD-ROM, hard disk, floppy, the OEM name "KMSI",
+  "KCDM..." or a DOS one; banks .KRZ / .K25 / .K26 in any folder, or a bare bank): layout from mpc2emu's
+  KRZ_FORMAT.md (GPL; measured there on a K2000R) and samplerdisc's kurzweil.md / kurzweil-krz.md (MIT).
+  Real discs: Northstar ZDisk Vol. 2 (43 banks, 1,468 sample channels, 1,749 programs, 1,717 with
+  something to play) and Sweetwater's Arsenal (553 banks, 3,373 channels, 8,349 programs, 1,206 with
+  something to play: most of the rest are built on the K2000's ROM sounds), both from archive.org, read
+  the same by Python and C++. Measured on them:
+  - Pitch: 649 of 708 and 1,000 of 1,144 pitched samples sound within half a semitone of their root
+    (medians +0.03 semitone). Per zone, with the keymap's tuning, 95.2 % and 97.1 % of 13,991 and 4,645
+    zone/sample pairs are within half a semitone of the key; on Arsenal the tuning lifts that from 94.3 %.
+  - The tuning's sign: on zones tuned 0.2-3 semitones, reading it as mpc2emu does (key sounds at the root
+    plus the tuning) fits 86 % and 93 %, the opposite sign 21 % and 11 %.
+  - Loop end: mixed, as mpc2emu found. The stored end is the loop's last frame on 451 of 673 ZDisk loops,
+    one frame earlier on 138; on Arsenal 74 and 113 of 233. The reader takes the hardware's definition
+    (inclusive) and keeps the loop inside the sample.
+  Played: every layer's keymap inside the layer's key range and velocity marks, the keymap's velocity
+  levels, the sample per key, its root, the keymap tuning (also the drum-map idiom, a tuning that cancels
+  the key: those keys play fixed pitch), the sample's and the entry's volume adjust, stereo samples as
+  pairs on stereo layers, loops. Entry i of a keymap is key i + 12 (hardware-confirmed by mpc2emu), so keys
+  0-11 play nothing. Not played: the K2000's ROM samples and keymaps (left out, and the program says so),
+  the DSP algorithms (filters, shapers), envelopes, LFOs, FUNs. Velocity: the keymap's 8 levels and the
+  layer's dynamic marks are taken as 16 velocities each; the K2000's velocity map is not read (unchecked).
 
-Format sources (akaiutil, EnsoniqFS: GPL-2.0; emu3fs, emu3bm: GPL; epstool: no licence; samplerdisc: MIT;
-S-760 Emulator: BSD) were used as documentation only. No code was copied from them.
+Format sources (akaiutil, EnsoniqFS: GPL-2.0; emu3fs, emu3bm, mpc2emu: GPL; epstool: no licence; samplerdisc:
+MIT; S-760 Emulator: BSD) were used as documentation only. No code was copied from them.
 
 ## Plugin (`plugin/`)
 
@@ -258,7 +289,7 @@ built from, written by `plugin/cmake/BuildInfo.cmake` at each build. "+" in the 
 in ABOUT) means the plugin's files differed from that commit. Quote the footer when reporting a problem.
 
 - **Reads disks directly**: Akai S900/S950 floppies and S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.gkh/.bin/.efe), Roland S-7xx and
-  Roland S-50/S-550/S-330/W-30, E-mu Emulator III / IIIx / ESI-32 discs, and HFE floppy captures of any of the floppy formats. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
+  Roland S-50/S-550/S-330/W-30, E-mu Emulator III / IIIx / ESI-32 / IV discs, Kurzweil K2000 / K2500 / K2600 discs and banks, and HFE floppy captures of any of the floppy formats. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
 - **ENGINE page** (design/Main.dc.html): disk browser, loop view, machine (DAC) picker, drive /
   release / output, Pads or Keys mode, 16 pads. Drag a sample from the browser or library onto a
   pad, or drop a WAV on one. Drop disk images anywhere to mount them.

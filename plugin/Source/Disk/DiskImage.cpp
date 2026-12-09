@@ -1753,6 +1753,447 @@ public:
     }
 };
 
+// ================================================================ Kurzweil K2000 / K2500 / K2600
+// Layout from mpc2emu's docs/KRZ_FORMAT.md (GPL; checked there on a K2000R) and samplerdisc's
+// docs/formats/kurzweil.md / kurzweil-krz.md (MIT), used as documentation only. A port of tools/kurz_reader.py.
+// Disc: FAT12 / FAT16 (OEM "KMSI", "KCDM..." or a DOS one), banks (.KRZ / .K25 / .K26) in any folder, files
+// through the FAT chain; or a bare bank. Bank, all big-endian: "PRAM", PCM pool offset (+4); from 32,
+// objects: negative length, hash (bit 15: type << 10 | id; 36 program, 37 keymap, 38 sample), size, name
+// offset, name, body at +8 + offset; a non-negative length ends them.
+// Sample: header count - 1 (+2), header offset (+4, from +4), flags (+6, bit 0 stereo); 32-byte headers: root,
+// flags (0x40 loaded, 0x80 one-shot), volume adjust (s8, 0.5 dB), start / loop start / loop end as pool words
+// (+8 / +16 / +20; the loop inclusive), period ns (+28). Audio runs to the next loaded start.
+// Keymap: default sample, method (0x10 tuning i16 | 0x08 tuning i8, 0x04 volume i8, 0x02 sample u16, 0x01
+// subsample u8), base pitch, cents per entry, last entry, entry size, then 8 self-relative table offsets (one
+// per velocity level); entry i is key 12 + (base + i * cents) / 100 (hardware-confirmed by mpc2emu).
+// Program: tagged segments to a 0 tag; LYR (0x09) keys +3 / +4, velocity marks +5, stereo 0x20 at +8; CAL
+// (0x40) keymap +11.
+// Checked on two Kurzweil CD-ROMs (README). Not played: ROM samples / keymaps, the DSP algorithms (filters),
+// envelopes, LFOs; velocity: the keymap's 8 levels and the layer's dynamic marks taken as 16 velocities each.
+class Kurzweil final : public Image
+{
+public:
+    struct Head { int root = 60, flags = 0, vol = 0; long long start = 0, loopStart = 0, loopEnd = 0, end = 0; unsigned period = 0; bool ok = false; };
+    struct Smp { int id = 0; juce::String name; bool stereo = false; std::vector<Head> heads; };
+    struct Km { int def = 0, method = 0, base = 0, cents = 0, last = 0, size = 0; size_t tables[8] {}; };
+    struct Layer { int lo = 0, hi = 127, vlo = 1, vhi = 127; bool stereo = false; int keymap = -1; };
+    struct Prog { int id = 0; juce::String name; std::vector<Layer> layers; };
+    struct Bank
+    {
+        juce::String path; int index = 0;
+        std::vector<unsigned> clusters; size_t size = 0, pool = 0;
+        std::map<int, Smp> samples; std::map<int, Km> keymaps; std::vector<Prog> progs;
+    };
+    struct Rec { size_t bank; long long start; };
+    std::vector<Bank> banks;
+    std::vector<Rec> recs;
+    bool bare = false, fat12 = false;
+    size_t cb = 0, dataAt = 0, fatAt = 0, fatBytes = 0;
+    unsigned nclusters = 0;
+
+    size_t at (const Bank& b, size_t off) const { return bare ? off : dataAt + (size_t) (b.clusters[off / cb] - 2) * cb + off % cb; }
+    unsigned b8 (const Bank& b, size_t off) const { return off < b.size ? bytes[at (b, off)] : 0u; }
+    unsigned be16 (const Bank& b, size_t off) const { return b8 (b, off) << 8 | b8 (b, off + 1); }
+    unsigned be32 (const Bank& b, size_t off) const { return be16 (b, off) << 16 | be16 (b, off + 2); }
+    static int s8 (unsigned v) { return v > 127 ? (int) v - 256 : (int) v; }
+
+    static int segLen (unsigned tag)
+    {
+        if (tag == 0x0F) return 7;
+        struct R { unsigned lo, hi; int n; };
+        static const R r[] { { 0x08, 0x0F, 15 }, { 0x10, 0x17, 7 }, { 0x18, 0x1F, 3 }, { 0x20, 0x3F, 15 }, { 0x40, 0x4F, 31 },
+                             { 0x50, 0x5F, 15 }, { 0x68, 0x6F, 7 }, { 0x78, 0x7F, 31 } };
+        for (auto& x : r) if (tag >= x.lo && tag <= x.hi) return x.n;
+        return -1;
+    }
+
+    static double snapRate (unsigned period)
+    {
+        const double r = 1e9 / period;
+        static const int rates[] { 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000 };
+        int near = rates[0];
+        for (int x : rates) if (std::abs (x - r) < std::abs (near - r)) near = x;
+        return std::abs (near - r) <= 2 ? near : std::nearbyint (r);   // halves to even, as Python rounds
+    }
+
+    std::optional<unsigned> nextCluster (unsigned c) const
+    {
+        if (fat12)
+        {
+            const size_t o = (size_t) c * 3 / 2;
+            if (o + 2 > fatBytes) return std::nullopt;
+            unsigned v = le16 (bytes, fatAt + o);
+            v = (c & 1) ? v >> 4 : v & 0xFFF;
+            return v < 0xFF0 ? std::optional<unsigned> (v) : std::nullopt;
+        }
+        if (2 * (size_t) c + 2 > fatBytes) return std::nullopt;
+        const unsigned v = le16 (bytes, fatAt + 2 * (size_t) c);
+        return v < 0xFFF0 ? std::optional<unsigned> (v) : std::nullopt;
+    }
+
+    std::vector<unsigned> chain (unsigned c, size_t limit) const
+    {
+        std::vector<unsigned> out;
+        std::set<unsigned> seen;
+        std::optional<unsigned> cur = c;
+        while (cur && *cur >= 2 && *cur < nclusters && seen.insert (*cur).second && out.size() < limit)
+        {
+            out.push_back (*cur);
+            cur = nextCluster (*cur);
+        }
+        return out;
+    }
+
+    void walk (const std::vector<u8>& entries, const juce::String& path, std::vector<Bank>& found, std::set<unsigned>& seen, int depth)
+    {
+        for (size_t k = 0; k + 32 <= entries.size(); k += 32)
+        {
+            const u8* e = entries.data() + k;
+            if (e[0] == 0) break;
+            if (e[0] == 0xE5 || e[11] == 0x0F || (e[11] & 8)) continue;
+            juce::String base, ext;
+            for (int i = 0; i < 8; ++i) base += (juce::juce_wchar) (i == 0 && e[0] == 0x05 ? 0xE5 : e[i]);
+            for (int i = 8; i < 11; ++i) ext += (juce::juce_wchar) e[i];
+            base = base.trimEnd(); ext = ext.trimEnd();
+            const auto name = base + (ext.isNotEmpty() ? "." + ext : juce::String());
+            if (name == "." || name == "..") continue;
+            const unsigned c = le16 (e + 26);
+            const size_t size = le32 (e + 28);
+            if (e[11] & 0x10)
+            {
+                if (depth > 16 || ! seen.insert (c).second) continue;
+                std::vector<u8> sub;
+                for (auto x : chain (c, 4096))
+                {
+                    const size_t o = dataAt + (size_t) (x - 2) * cb;
+                    if (! bytes.has (o, cb)) break;
+                    sub.insert (sub.end(), bytes.p + o, bytes.p + o + cb);
+                }
+                walk (sub, path + name + "/", found, seen, depth + 1);
+            }
+            else
+            {
+                const auto up = ext.toUpperCase();
+                if ((up == "KRZ" || up == "K25" || up == "K26") && size >= 36)
+                {
+                    Bank b; b.path = path + name; b.size = size; b.clusters = { c };
+                    found.push_back (std::move (b));
+                }
+            }
+        }
+    }
+
+    bool parse (juce::String& error)
+    {
+        if (bytes.n >= 36 && std::memcmp (bytes.p, "PRAM", 4) == 0)
+        {
+            bare = true;
+            format = "Kurzweil K2000 bank";
+            Bank b; b.path = source.getFileName(); b.size = bytes.n; b.index = 1;
+            banks.push_back (std::move (b));
+            readBank (0);
+            return finish();
+        }
+        if (bytes.n < 512) { error = "too small for a Kurzweil disc"; return false; }
+        const bool kmsi = std::memcmp (bytes.p + 3, "KMSI", 4) == 0;
+        if (! (bytes[510] == 0x55 && bytes[511] == 0xAA) && ! kmsi && std::memcmp (bytes.p + 3, "KCDM", 4) != 0)
+        { error = "no FAT boot sector"; return false; }
+        const unsigned bps = le16 (bytes, 11), spc = bytes[13], rsvd = le16 (bytes, 14), nfat = bytes[16], nroot = le16 (bytes, 17);
+        const unsigned spf = le16 (bytes, 22), total = le16 (bytes, 19) != 0 ? le16 (bytes, 19) : le32 (bytes, 32);
+        if ((bps != 512 && bps != 1024 && bps != 2048) || spc == 0 || (spc & (spc - 1)) != 0 || nfat < 1 || nfat > 2 || nroot == 0 || spf == 0 || total == 0)
+        { error = "FAT boot sector out of range"; return false; }
+        cb = (size_t) spc * bps;
+        const size_t rootAt = ((size_t) rsvd + (size_t) nfat * spf) * bps;
+        dataAt = rootAt + (((size_t) nroot * 32 + bps - 1) / bps) * bps;
+        if ((size_t) total * bps <= dataAt) { error = "FAT boot sector out of range"; return false; }
+        const size_t clusters = ((size_t) total * bps - dataAt) / cb;
+        if (clusters >= 65525) { error = "FAT32 is not a Kurzweil format"; return false; }
+        fat12 = clusters < 4085;
+        nclusters = (unsigned) clusters + 2;
+        fatAt = (size_t) rsvd * bps;
+        fatBytes = (size_t) spf * bps;
+        if (! bytes.has (fatAt, fatBytes) || ! bytes.has (rootAt, (size_t) nroot * 32)) { error = "FAT volume cut short"; return false; }
+        format = juce::String ("Kurzweil K2000 / K2500 / K2600 disc") + (kmsi ? " (KMSI)" : "");
+        std::vector<Bank> found;
+        std::set<unsigned> seen;
+        walk (std::vector<u8> (bytes.p + rootAt, bytes.p + rootAt + (size_t) nroot * 32), {}, found, seen, 0);
+        for (auto& b : found)
+        {
+            const auto need = (b.size + cb - 1) / cb;
+            b.clusters = chain (b.clusters[0], need);
+            bool ok = b.clusters.size() == need;
+            for (auto c : b.clusters) ok = ok && bytes.has (dataAt + (size_t) (c - 2) * cb, cb);
+            if (! ok) { notes.add (b.path + ": clusters missing"); continue; }
+            if (b8 (b, 0) != 'P' || b8 (b, 1) != 'R' || b8 (b, 2) != 'A' || b8 (b, 3) != 'M') { notes.add (b.path + ": not a PRAM bank"); continue; }
+            b.index = (int) banks.size() + 1;
+            banks.push_back (std::move (b));
+            readBank (banks.size() - 1);
+        }
+        if (banks.empty()) { error = "FAT volume with no Kurzweil banks"; return false; }
+        return finish();
+    }
+
+    bool finish()
+    {
+        for (size_t bi = 0; bi < banks.size(); ++bi) addSamples (bi);
+        for (size_t bi = 0; bi < banks.size(); ++bi) addPrograms (bi);
+        notes.add ("Kurzweil programs: ROM samples and keymaps, the DSP algorithms (filters), envelopes and LFOs are not played; "
+                   "velocity levels are taken as 16 velocities each");
+        return true;
+    }
+
+    void readBank (size_t bi)
+    {
+        auto& b = banks[bi];
+        const size_t n = b.size;
+        b.pool = be32 (b, 4);
+        if (b.pool < 32 || b.pool > n) { notes.add (b.path + ": PCM pool outside the bank"); return; }
+        size_t o = 32;
+        while (o + 10 <= b.pool)
+        {
+            const auto len = (juce::int32) be32 (b, o);
+            if (len >= 0) break;
+            const size_t end = o + (size_t) (-(juce::int64) len);
+            if (end > n || -(juce::int64) len < 12) { notes.add (b.path + ": object list runs past the bank"); break; }
+            const unsigned h = be16 (b, o + 4), ofs = be16 (b, o + 8);
+            juce::String name;
+            for (size_t i = 0; i < 16; ++i) { const auto c = b8 (b, o + 10 + i); if (c == 0) break; name += (juce::juce_wchar) c; }
+            name = name.trimEnd();
+            const int typ = (int) ((h & 0x8000) ? h >> 10 : h >> 8), oid = (int) ((h & 0x8000) ? h & 0x3FF : h & 0xFF);
+            const size_t body = o + 8 + ofs;
+            if (body > end) { o = end; continue; }
+            if (typ == 38 && body + 12 <= end)
+            {
+                Smp s; s.id = oid; s.name = name;
+                const unsigned nh = be16 (b, body + 2) + 1;
+                const bool st = (b8 (b, body + 6) & 1) != 0;
+                for (unsigned k = 0; k < nh; ++k)
+                {
+                    const size_t q = body + 4 + be16 (b, body + 4) + 32 * (size_t) k;
+                    if (q + 32 > end) break;
+                    Head hd;
+                    hd.root = (int) b8 (b, q); hd.flags = (int) b8 (b, q + 1); hd.vol = s8 (b8 (b, q + 2));
+                    hd.start = (juce::int32) be32 (b, q + 8); hd.loopStart = (juce::int32) be32 (b, q + 16);
+                    hd.loopEnd = (juce::int32) be32 (b, q + 20); hd.period = be32 (b, q + 28);
+                    hd.ok = (hd.flags & 0x40) != 0 && hd.period != 0 && hd.start >= 0;
+                    s.heads.push_back (hd);
+                }
+                s.stereo = st && s.heads.size() == 2 && s.heads[0].ok && s.heads[1].ok;
+                b.samples[oid] = std::move (s);
+            }
+            else if (typ == 37 && body + 28 <= end)
+            {
+                Km km;
+                km.def = (int) be16 (b, body); km.method = (int) be16 (b, body + 2); km.base = (int) (juce::int16) be16 (b, body + 4);
+                km.cents = (int) be16 (b, body + 6); km.last = (int) be16 (b, body + 8); km.size = (int) be16 (b, body + 10);
+                for (size_t j = 0; j < 8; ++j) km.tables[j] = body + 12 + 2 * j + be16 (b, body + 12 + 2 * j);
+                b.keymaps[oid] = km;
+            }
+            else if (typ == 36)
+            {
+                Prog p; p.id = oid; p.name = name;
+                Layer* ly = nullptr;
+                for (size_t q = body; q < end;)
+                {
+                    const unsigned tag = b8 (b, q);
+                    if (tag == 0) break;
+                    const int sl = segLen (tag);
+                    if (sl < 0 || q + 1 + (size_t) sl > end) break;
+                    if (tag == 0x09)
+                    {
+                        const unsigned v = b8 (b, q + 6);
+                        Layer l;
+                        l.lo = (int) b8 (b, q + 4); l.hi = (int) b8 (b, q + 5);
+                        l.vlo = juce::jmax (1, 16 * (int) ((v >> 3) & 7)); l.vhi = 16 * (7 - (int) (v & 7)) + 15;
+                        l.stereo = (b8 (b, q + 9) & 0x20) != 0;
+                        p.layers.push_back (l);
+                        ly = &p.layers.back();
+                    }
+                    else if (tag == 0x40 && ly != nullptr && ly->keymap < 0)
+                        ly->keymap = (int) be16 (b, q + 12);
+                    q += 1 + (size_t) sl;
+                }
+                b.progs.push_back (std::move (p));
+            }
+            o = end;
+        }
+        // Each loaded header's audio runs to the next loaded start above it, or the pool's end.
+        const long long poolWords = (long long) (n - b.pool) / 2;
+        std::vector<long long> starts;
+        for (auto& [id, s] : b.samples) for (auto& h : s.heads) if (h.ok) starts.push_back (h.start);
+        std::sort (starts.begin(), starts.end());
+        for (auto& [id, s] : b.samples)
+            for (auto& h : s.heads)
+            {
+                if (! h.ok) continue;
+                const auto it = std::upper_bound (starts.begin(), starts.end(), h.start);
+                h.end = juce::jmin (it != starts.end() ? *it : poolWords, poolWords);
+            }
+    }
+
+    static juce::String sampleId (const Bank& b, const Smp& s, size_t k, char side)
+    {
+        auto id = juce::String (b.index) + "/" + juce::String (s.id);
+        if (s.stereo) return id + (side != 0 ? juce::String::charToString (side) : juce::String());
+        return id + (s.heads.size() > 1 ? "." + juce::String ((int) k + 1) : juce::String());
+    }
+
+    static bool playable (const Head& h) { return h.ok && h.end > h.start; }
+
+    void addSamples (size_t bi)
+    {
+        const auto& b = banks[bi];
+        for (auto& [id, s] : b.samples)
+        {
+            std::vector<size_t> made;
+            for (size_t k = 0; k < s.heads.size(); ++k)
+            {
+                const auto& h = s.heads[k];
+                if (! playable (h)) continue;
+                SampleInfo si;
+                si.id = sampleId (b, s, k, s.stereo ? "LR"[k] : 0);
+                si.name = s.name + (s.stereo ? juce::String (" ") + "LR"[k] : s.heads.size() > 1 ? " " + juce::String ((int) k + 1) : juce::String());
+                si.folder = b.path;
+                si.rate = snapRate (h.period);
+                si.root = h.root;
+                si.frames = (int) (h.end - h.start);
+                // [loop start, sample end], inclusive; held to this sample's last word (kurz_reader.loop).
+                if (! (h.flags & 0x80) && h.start <= h.loopStart && h.loopStart < h.end && h.loopEnd >= h.loopStart)
+                {
+                    si.loopStart = (int) (h.loopStart - h.start);
+                    si.loopEnd = (int) (juce::jmin (h.loopEnd, h.end - 1) - h.start);
+                }
+                si.index = (int) recs.size();
+                recs.push_back ({ bi, h.start });
+                made.push_back (samples.size());
+                samples.push_back (si);
+            }
+            if (s.stereo && made.size() == 2)
+            {
+                SampleInfo st = samples[made[0]];
+                st.id = sampleId (b, s, 0, 'L') + "|";
+                st.rightId = samples[made[1]].id;
+                st.name = s.name + " (stereo)";
+                st.frames = juce::jmax (samples[made[0]].frames, samples[made[1]].frames);
+                samples.push_back (st);
+            }
+        }
+    }
+
+    struct Entry { int tune, vol, sid, ss; };
+    std::optional<Entry> entry (const Bank& b, const Km& km, size_t table, int i) const
+    {
+        size_t q = table + (size_t) i * (size_t) km.size;
+        if (q + (size_t) km.size > b.size) return std::nullopt;
+        Entry e { 0, 0, km.def, 1 };
+        if (km.method & 0x10) { e.tune = (int) (juce::int16) be16 (b, q); q += 2; }
+        else if (km.method & 0x08) { e.tune = s8 (b8 (b, q)); q += 1; }
+        if (km.method & 0x04) { e.vol = s8 (b8 (b, q)); q += 1; }
+        if (km.method & 0x02) { e.sid = (int) be16 (b, q); q += 2; }
+        if (km.method & 0x01) e.ss = (int) b8 (b, q);
+        return e;
+    }
+
+    // kurz_reader.program_zones: per layer, the keymap's entries in the layer's key and velocity windows; one zone
+    // per run of keys playing the same sample at the same level, tracking (same tuning) or fixed (the tuning
+    // cancelling the key).
+    void addPrograms (size_t bi)
+    {
+        const auto& b = banks[bi];
+        for (auto& pr : b.progs)
+        {
+            Program prog;
+            prog.id = "P:" + juce::String (b.index) + "/" + juce::String (pr.id);
+            if (findProgram (prog.id) != nullptr) continue;
+            prog.name = pr.name;
+            prog.folder = b.path;
+            std::set<juce::String> why;
+            for (auto& ly : pr.layers)
+            {
+                const auto kmIt = b.keymaps.find (ly.keymap);
+                if (kmIt == b.keymaps.end()) { why.insert ("layers using keymaps not on the disc (ROM) left out"); continue; }
+                const auto& km = kmIt->second;
+                if (km.cents == 0) continue;
+                struct G { int v0, v1; size_t tab; };
+                std::vector<G> groups;
+                for (int j = 0; j < 8; ++j)
+                {
+                    const int v0 = juce::jmax (1, 16 * j), v1 = 16 * j + 15;
+                    if (! groups.empty() && groups.back().tab == km.tables[j]) groups.back().v1 = v1;
+                    else groups.push_back ({ v0, v1, km.tables[j] });
+                }
+                for (auto& g : groups)
+                {
+                    const int vlo = juce::jmax (g.v0, ly.vlo), vhi = juce::jmin (g.v1, ly.vhi);
+                    if (vlo > vhi) continue;
+                    struct Run { juce::String id; int root, tune; double db; int c, hi, mode; size_t zone; };   // mode 0 none, 1 track, 2 fix
+                    std::optional<Run> run;
+                    for (int key = juce::jmax (0, ly.lo); key <= juce::jmin (127, ly.hi); ++key)
+                    {
+                        const double x = ((key - 12) * 100.0 - km.base) / km.cents;
+                        const int i = (int) std::floor (x + 0.5);
+                        std::optional<Entry> e;
+                        if (i >= 0 && i <= km.last) e = entry (b, km, g.tab, i);
+                        struct Z { juce::String id; int root, tune; double db; };
+                        std::optional<Z> z;
+                        if (e && e->sid != 0)
+                        {
+                            const auto sIt = b.samples.find (e->sid);
+                            if (sIt == b.samples.end()) why.insert ("samples not on the disc (ROM or another bank) left out");
+                            else
+                            {
+                                const auto& s = sIt->second;
+                                const size_t k = s.stereo ? 0 : (e->ss >= 1 && e->ss <= (int) s.heads.size() ? (size_t) e->ss - 1 : 0);
+                                if (k < s.heads.size() && s.heads[k].ok && s.heads[k].end > s.heads[k].start)
+                                {
+                                    const auto& h = s.heads[k];
+                                    z = Z { sampleId (b, s, k, 'L') + (s.stereo && ly.stereo ? "|" : ""), h.root, e->tune, (h.vol + e->vol) * 0.5 };
+                                }
+                            }
+                        }
+                        if (! z) { run.reset(); continue; }
+                        const int c = (key - z->root) * 100 + z->tune;
+                        if (run && run->id == z->id && run->root == z->root && run->db == z->db && run->hi == key - 1)
+                        {
+                            if ((run->mode == 0 || run->mode == 1) && z->tune == run->tune) run->mode = 1;
+                            else if ((run->mode == 0 || run->mode == 2) && c == run->c) run->mode = 2;
+                            else run.reset();
+                            if (run)
+                            {
+                                run->hi = key;
+                                auto& zz = prog.zones[run->zone];
+                                zz.hiKey = key;
+                                if (run->mode == 2) { zz.fixedPitch = true; zz.tune = run->c / 100.0; }
+                                continue;
+                            }
+                        }
+                        Zone zn;
+                        zn.sampleId = z->id; zn.loKey = zn.hiKey = key; zn.loVel = vlo; zn.hiVel = vhi;
+                        zn.root = z->root; zn.tune = z->tune / 100.0;
+                        zn.level = juce::Decibels::decibelsToGain ((float) juce::jmin (z->db, 18.75));
+                        run = Run { z->id, z->root, z->tune, z->db, c, key, 0, prog.zones.size() };
+                        prog.zones.push_back (zn);
+                    }
+                }
+            }
+            if (prog.zones.empty()) continue;
+            for (auto& w : why) prog.note += (prog.note.isEmpty() ? "" : "; ") + w;
+            programs.push_back (std::move (prog));
+        }
+    }
+
+    bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String& error) const override
+    {
+        if (s.index < 0 || (size_t) s.index >= recs.size()) { error = "no audio for this entry"; return false; }
+        const auto& r = recs[(size_t) s.index];
+        const auto& b = banks[r.bank];
+        out.resize ((size_t) s.frames);
+        const size_t base = b.pool + 2 * (size_t) r.start;
+        for (size_t j = 0; j < out.size(); ++j) out[j] = (juce::int16) be16 (b, base + 2 * j);
+        return true;
+    }
+};
+
 } // namespace
 
 // ================================================================ shared
@@ -1853,6 +2294,7 @@ namespace
         error.clear();
         // Strongest signatures first: an Ensoniq floppy is the same size as an Akai one.
         if (auto i = attempt (std::make_unique<Emu3>())) return i;
+        if (auto i = attempt (std::make_unique<Kurzweil>())) return i;
         if (auto i = attempt (std::make_unique<RolandS7>())) return i;
         if (auto i = attempt (std::make_unique<Ensoniq>())) return i;
         if (auto i = attempt (std::make_unique<Akai>())) return i;

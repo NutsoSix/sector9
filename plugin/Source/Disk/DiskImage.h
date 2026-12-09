@@ -4,8 +4,8 @@
 #include <memory>
 #include <vector>
 
-// Sampler disk images, read in place: Akai S1000/S3000, Ensoniq EPS/ASR, Roland S-7xx and
-// Roland S-50/S-550/S-330/W-30. A C++ port of tools/*_reader.py, tested against them sample for
+// Sampler disk images, read in place: Akai S900/S1000/S3000, Ensoniq EPS/ASR, Roland S-7xx,
+// Roland S-50/S-550/S-330/W-30, E-mu Emulator III / IV and Kurzweil K2000 / K2500 / K2600. A C++ port of tools/*_reader.py, tested against them sample for
 // sample (Tests/DiskTests.cpp + tools/make_fixtures.py). Format notes and sources: those files.
 namespace disk
 {

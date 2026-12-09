@@ -11,9 +11,9 @@ implementations must agree sample for sample.
 """
 import json, math, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import akai_reader as ar, ensoniq_reader as er, roland_reader as r7, roland12_reader as r12, emu_reader as em
+import akai_reader as ar, ensoniq_reader as er, roland_reader as r7, roland12_reader as r12, emu_reader as em, kurz_reader as kz
 import test_akai_reader as ta, test_ensoniq_reader as te, test_roland_reader as t7, test_roland12_reader as t12
-import test_emu_reader as tm
+import test_emu_reader as tm, test_kurz_reader as tk
 
 
 def fnv(pcm16le: bytes) -> str:
@@ -318,6 +318,32 @@ def emu_zones(path):
     return out
 
 
+
+def kurz_manifest(path):
+    """Each channel: a stereo sample's sides are ids ...L and ...R (the plugin also joins them)."""
+    img, out = kz.KrzImage(path), []
+    for bk in img.banks:
+        for sid, s, k in kz.side_entries(bk):
+            h = s.heads[k]
+            out.append(entry(sid, kz.sample_rate(h), h.root, kz.loop(bk, s, k), kz.words(bk, s, k)))
+    return out
+
+
+def kurz_zones(path):
+    """Every program's zones (kurz_reader.program_zones): sample id, keys, velocities, root, tune, fixed pitch,
+    level. A program with no zone left is not listed (nor is it by the plugin); a repeated id keeps the first."""
+    img, out = kz.KrzImage(path), {}
+    for bk in img.banks:
+        for p in bk.programs:
+            key = f'P:{bk.index}/{p.id}'
+            if key in out: continue
+            zones = [{'id': z['id'], 'lo': z['lo'], 'hi': z['hi'], 'up': False, 'vlo': z['vlo'], 'vhi': z['vhi'],
+                      'kz': {'root': z['key'], 'tune': z['tune'], 'fix': z['fix'], 'lvl': z['lvl']}}
+                     for z in kz.program_zones(bk, p)]
+            out[key] = zones
+    return {k: v for k, v in out.items() if v}
+
+
 # ---------- images ----------
 def ensoniq_instrument(name, wavesamples):
     """wavesamples: list of (audio words, root, loop mode, period, loop start, loop end). Layer 1 spreads them over
@@ -384,7 +410,7 @@ def akai_program(name, keygroups):
 
 def real_manifest(path):
     """Whichever Python reader accepts the image (same order of signature strength as the plugin)."""
-    for read in (emu_manifest, roland7_manifest, ensoniq_manifest, akai_manifest, roland12_manifest):
+    for read in (emu_manifest, kurz_manifest, roland7_manifest, ensoniq_manifest, akai_manifest, roland12_manifest):
         try:
             got = read(path)
             if got: return got
@@ -553,6 +579,13 @@ def build(out, efe_dir=None, real_dir=None):
     man['emu.iso'] = emu_manifest(os.path.join(out, 'emu.iso'))
     man['emu.iso#zones'] = emu_zones(os.path.join(out, 'emu.iso'))
 
+    # Kurzweil: a FAT16 "KMSI" disc (a bank fragmented in a folder, a file that is no bank), a DOS FAT12
+    # floppy and a bare bank (test_kurz_reader.build).
+    for fn, data in zip(('krz_disc.iso', 'krz_floppy.img', 'krz_demo.krz'), tk.build()):
+        open(os.path.join(out, fn), 'wb').write(data)
+        man[fn] = kurz_manifest(os.path.join(out, fn))
+        man[fn + '#zones'] = kurz_zones(os.path.join(out, fn))
+
     if real_dir:
         for fn in sorted(os.listdir(real_dir)):
             src = os.path.join(real_dir, fn)
@@ -561,6 +594,11 @@ def build(out, efe_dir=None, real_dir=None):
             if got is None: print('real: no reader accepts', fn); continue
             man['real/' + fn] = got
             man['real/' + fn + '#path'] = os.path.abspath(src)
+            try:                                            # Kurzweil discs and banks: every program's zones
+                kz.KrzImage(src)
+                man['real/' + fn + '#zones'] = kurz_zones(src)
+            except Exception:
+                pass
             if open(src, 'rb').read(4) == b'EMU3':
                 man['real/' + fn + '#zones'] = emu_zones(src)                 # E-mu presets
             if open(src, 'rb').read(16)[4:14] == b'S770 MR25A' and open(src, 'rb').read(16)[15] in (0, ord('2'), ord('3')):
