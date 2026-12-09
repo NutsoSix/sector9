@@ -1750,16 +1750,12 @@ public:
         return t[juce::jmin (127u, v)];
     }
 
+    // Pan byte 0..127 -> percent -100..100, 64 = centre: 64 steps left, 63 right, rounded toward the left
+    // (emu_reader.pan_percent; equal to emu3bm's table for all 128 values).
     static int panPercent (unsigned v)
     {
-        static const int table[128] = {
-            -100, -99, -97, -96, -94, -93, -91, -90, -88, -86, -85, -83, -82, -80, -79, -77, -75, -74, -72, -71, -69, -68,
-            -66, -65, -63, -61, -60, -58, -57, -55, -54, -52, -50, -49, -47, -46, -44, -43, -41, -40, -38, -36, -35, -33,
-            -32, -30, -29, -27, -25, -24, -22, -21, -19, -18, -16, -15, -13, -11, -10, -8, -7, -5, -4, -2, 0, 1, 3, 4, 6,
-            7, 9, 11, 12, 14, 15, 17, 19, 20, 22, 23, 25, 26, 28, 30, 31, 33, 34, 36, 38, 39, 41, 42, 44, 46, 47, 49, 50,
-            52, 53, 55, 57, 58, 60, 61, 63, 65, 66, 68, 69, 71, 73, 74, 76, 77, 79, 80, 82, 84, 85, 87, 88, 90, 92, 93,
-            95, 96, 98, 100 };
-        return table[juce::jmin (127u, v)];
+        const int b = (int) juce::jmin (127u, v);
+        return (int) std::floor ((b - 64) * 100.0 / (b < 64 ? 64.0 : 63.0));
     }
 
     bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String& error) const override
