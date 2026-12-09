@@ -3067,9 +3067,9 @@ struct PrefsPage : juce::Component, juce::ListBoxModel
         g.setFont (Fonts::text (11.0f));
         g.drawText ("LEGACY DISK SAMPLER - VERSION " + Sector9Editor::buildText().toUpperCase(), a.removeFromTop (18), juce::Justification::left);
         for (auto* l : { "VST3 - CLAP - STANDALONE (AU ON MACOS) - 64-BIT",
-                         "READS AKAI S900/S950/S1000/S3000, ENSONIQ EPS/EPS-16+/ASR, ROLAND S-7XX AND S-50/550/330/W-30 DISKS",
+                         "READS AKAI S900-S3000, E-MU EIII/E4, ENSONIQ EPS/ASR, KURZWEIL K2000-K2600, ROLAND S-7XX/S-50/550/330/W-30",
                          "MACHINE MODELS ARE BEHAVIOURAL, NOT CIRCUIT MODELS. NAMES BELONG TO THEIR OWNERS.",
-                         "FONTS: CHAKRA PETCH, VT323 (SIL OPEN FONT LICENSE)",
+                         "FREE SOFTWARE UNDER THE GNU AGPLV3, WITH NO WARRANTY. FONTS: CHAKRA PETCH, VT323 (SIL OFL)",
                          "PREFS APPLY TO EVERY INSTANCE, SAVED TO YOUR USER FOLDER, NOT TO THE PROJECT." })
             g.drawText (l, a.removeFromTop (18), juce::Justification::left);
     }

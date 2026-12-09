@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- PREFS > ABOUT shows the licence (GNU AGPLv3, no warranty) and lists the E-mu and Kurzweil formats.
+- E-mu Emulator III: the pan steps are computed (64 left, 63 right), no longer a table copied from emu3bm;
+  the same values for all 128 settings.
+
 ## 0.3.0 (2026-12-08)
 
 ### Licence
