@@ -1262,7 +1262,8 @@ public:
 };
 
 // ================================================================ E-mu Emulator IIIx / ESI-32
-// Layout from David García Goñi's emu3fs (filesystem) and emu3bm (banks), GPL, used as documentation only.
+// Layout from David García Goñi's emu3fs (filesystem) and emu3bm (banks), GPL, used as documentation; the
+// envelope time and pan tables below are emu3bm's (GPLv3, combinable with SECTOR-9's AGPLv3).
 // Block 0: "EMU3", then u32s: blocks - 1, root directory block and count, directory content blocks and
 // count, cluster list block and count, first data block; byte 0x28 sets clusters of 32 KB << n. Root
 // entries (32 bytes) are folders: id 0x40 / 0x80 at +17, then seven s16 blocks of file entries; a file

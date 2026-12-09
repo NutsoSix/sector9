@@ -1,5 +1,8 @@
 # Licensing SECTOR-9: the options
 
+**Decided 2026-12-08: option B, the GNU AGPLv3, from v0.3.0.** The rest of this page is the comparison
+that led to it, kept for reference.
+
 Written 2026-12-08 to help decide SECTOR-9's own licence before any build is given to anyone. It is a
 summary of the licences involved, not legal advice: for selling, or if anything here is unclear, ask a
 lawyer who knows software licences. Licence terms change; the sources are listed at the end.

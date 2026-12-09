@@ -1,7 +1,17 @@
 # SECTOR-9 Legacy Disk Sampler
 
-A sampler plugin that reads Akai, Ensoniq and Roland sampler disks and plays them through
-models of the original converters.
+A sampler plugin that reads Akai, E-mu, Ensoniq, Kurzweil and Roland sampler disks and plays them
+through models of the original converters.
+
+## Licence
+
+Copyright (C) 2026 the SECTOR-9 authors. SECTOR-9 is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License, version 3, as published by the Free Software
+Foundation (`LICENSE`). It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the licence
+for details. It is built with JUCE under JUCE's AGPLv3 option; what else it is built with, and under which
+licences, is in THIRD-PARTY.txt in each package (written by `tools/package.ps1`) and in
+`docs/LICENSING.md`, which records why this licence was chosen.
 
 ## Layout
 
@@ -303,13 +313,15 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   (filters, shapers), LFOs, FUNs.
 
 Format sources (akaiutil, EnsoniqFS: GPL-2.0; emu3fs, emu3bm, mpc2emu: GPL; epstool: no licence; samplerdisc:
-MIT; S-760 Emulator: BSD) were used as documentation only. No code was copied from them.
+MIT; S-760 Emulator: BSD) were used as documentation. One exception: the E-mu Emulator III's envelope time
+table and pan steps come from emu3bm (David García Goñi, GPLv3), which the AGPLv3 allows combining with
+(section 13); the pan steps are computed by a formula in the Python reader. No other code was copied.
 
 ## Plugin (`plugin/`)
 
 JUCE 8.0.15 (fetched by CMake). VST3, CLAP (via clap-juce-extensions) and Standalone; AU on macOS.
 The standalone offers ASIO drivers on Windows (`JUCE_ASIO=1`, with the ASIO SDK headers JUCE ships under
-GPLv3: a build given to others must follow GPLv3, or use Steinberg's proprietary SDK licence instead). Its
+GPLv3, which combines with SECTOR-9's AGPLv3). Its
 icon, `plugin/Resources/icon.png`, is drawn by `Sector9Tests --icon plugin/Resources/icon.png [sizes.png]`
 from the theme (the orange 9 in Chakra Petch on the LCD), so it can be redrawn after a style change.
 Every build is stamped with the version (`project(SECTOR9 VERSION ...)` in `plugin/CMakeLists.txt`, the one

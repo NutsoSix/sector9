@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.3.0 (2026-12-08, release candidate: not yet checked in a DAW)
+## 0.3.0 (2026-12-08)
 
-### Checked so far
+### Licence
+
+SECTOR-9 is now free software under the GNU AGPLv3 (LICENSE). Each Windows package is published
+with a source package of the same commit (SECTOR-9-0.3.0-source.zip). THIRD-PARTY.txt credits the
+two E-mu Emulator III tables taken from emu3bm (GPLv3); docs/LICENSING.md records the options weighed.
+
+### Checked for this release
 
 - pluginval 1.0.4, strictness 5, on the built VST3 (not installed; GUI tests skipped): SUCCESS.
 - 174 engine tests, 23 host tests (the VST3 loaded as a DAW does), 74,442 disk checks: the C++ and the
@@ -12,7 +18,8 @@
   sample; the slowest case 1.3 s (budget 2 s).
 - The largest disc so far, Kurzweil Arsenal (553 banks), mounts in 0.4 s; LIBRARY search with it mounted
   takes at most about 5 ms per keystroke (tested, budget 50 ms).
-- Not yet: docs/HOST_CHECK.md in Ableton Live, including the new step 5b (E-mu and Kurzweil).
+- In Ableton Live: every step of docs/HOST_CHECK.md, including the new step 5b (E-mu and Kurzweil), on
+  the release candidate's binaries (commit c33ffa1; the plugin's source is unchanged since): all OK.
 
 ### New
 

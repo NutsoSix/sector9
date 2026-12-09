@@ -12,8 +12,10 @@
 
     The zip holds the VST3, the CLAP plugin and the standalone app, with README.md, CHANGELOG.md, an
     INSTALL.txt, BUILD.txt (version, commit, checksums), THIRD-PARTY.txt and the licence texts of what the
-    build contains (JUCE and its bundled libraries, the ASIO and VST3 SDKs, CLAP, the fonts). A .sha256 file
-    beside the zip holds its checksum. Nothing is installed or uploaded.
+    build contains (JUCE and its bundled libraries, the ASIO and VST3 SDKs, CLAP, the fonts), and SECTOR-9's
+    own LICENSE (AGPLv3). Beside it, dist\SECTOR-9-<version>-source.zip holds the complete source of the
+    commit (git archive), which the AGPLv3 asks to be published with the binaries. A .sha256 file beside
+    each zip holds its checksum. Nothing is installed or uploaded.
 
 .PARAMETER NoBuild
     Pack what was built last, without building (it must still come from the current commit).
@@ -48,7 +50,9 @@ $short = (& git -C $repo rev-parse --short HEAD).Trim()
 $dirty = & git -C $repo status --porcelain
 if ($dirty -and -not $AllowDirty) { Fail "uncommitted changes (git status); commit them first, or pass -AllowDirty for a test package.`n$($dirty -join "`n")" }
 $tag = & git -C $repo tag --points-at HEAD 2>$null | Where-Object { $_ -eq "v$version" }
-$name = "SECTOR-9-$version-win64" + $(if ($dirty) { "-$short-dirty" } elseif (-not $tag) { "-$short" } else { '' })
+$suffix = $(if ($dirty) { "-$short-dirty" } elseif (-not $tag) { "-$short" } else { '' })
+$name = "SECTOR-9-$version-win64" + $suffix
+$srcName = "SECTOR-9-$version-source" + $suffix
 
 if (-not (Test-Path $build)) { Fail "no build folder at $build - configure first: cmake -S plugin -B plugin/build" }
 if (-not $NoBuild) {
@@ -86,7 +90,7 @@ foreach ($b in $binaries.GetEnumerator()) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
     Copy-Item -Recurse -Force -Path $b.Value -Destination $dest
 }
-Copy-Item (Join-Path $repo 'README.md'), (Join-Path $repo 'CHANGELOG.md') $stage
+Copy-Item (Join-Path $repo 'README.md'), (Join-Path $repo 'CHANGELOG.md'), (Join-Path $repo 'LICENSE') $stage
 
 # Licence texts: JUCE and the libraries inside its modules (not the Mac, Android and AAX ones, which a
 # Windows build leaves out), the ASIO and VST3 SDKs among them; CLAP and its JUCE extensions; the fonts.
@@ -123,13 +127,16 @@ The licence texts are in the licenses folder.
 - clap-juce-extensions (Paul Walker): MIT. licenses\clap-juce-extensions-LICENSE.md
 - Fonts Chakra Petch and VT323: SIL Open Font License 1.1. licenses\OFL-*.txt
 
-Because of JUCE's AGPLv3 and the ASIO SDK's GPLv3, giving this build to others needs either SECTOR-9's
-own source released under the AGPLv3, or JUCE's commercial licence together with Steinberg's ASIO
-agreement (or a build without ASIO). SECTOR-9's own licence has not been chosen yet.
+SECTOR-9 is free software under the GNU Affero General Public License, version 3: see LICENSE. Its
+complete source, with what is needed to build this package, is $srcName.zip, published beside this
+package. JUCE is used under its AGPLv3 option and the ASIO SDK under GPLv3, which the AGPLv3 allows
+combining with it (section 13).
 
 The disk formats were read from documentation and from the sources of akaiutil and EnsoniqFS (GPL-2.0),
 emu3fs and emu3bm (GPL), mpc2emu (GPL), epstool (no licence), samplerdisc (MIT) and the S-760 Emulator
-(BSD), as documentation only: no code from them is in SECTOR-9.
+(BSD), as documentation, with one exception: two tables of the E-mu Emulator III's values, its envelope
+times and pan steps, are taken from emu3bm (David Garcia Goni, GPLv3), whose licence combines with the
+AGPLv3. No other code from these projects is in SECTOR-9.
 
 The C and C++ runtime (Microsoft Visual C++) is linked into the binaries, under Microsoft's licence for
 the Visual Studio runtime libraries; nothing else needs installing.
@@ -150,6 +157,9 @@ Disk images: drag them onto the plugin window, or set crate folders on PREFS. Th
 format it reads and what has been checked on real disks.
 
 When reporting a problem, quote the footer at the bottom of the window (version and commit).
+
+Licence: GNU AGPLv3 (LICENSE); the source is $srcName.zip, beside this package. THIRD-PARTY.txt lists
+what SECTOR-9 is built with.
 "@ | Set-Content -Encoding UTF8 (Join-Path $stage 'INSTALL.txt')
 
 $sums = foreach ($b in $binaries.Keys) {
@@ -173,6 +183,15 @@ $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
 "$hash  $name.zip" | Set-Content -Encoding ASCII "$zip.sha256"
 Remove-Item -Recurse -Force $stage
 
+# The complete source of this commit (git archive: tracked files only), for the AGPLv3: it is published with
+# the binary package. A dirty tree packs HEAD's source, which the -dirty name already flags.
+$srcZip = Join-Path $OutDir "$srcName.zip"
+if (Test-Path $srcZip) { Remove-Item -Force $srcZip }
+& git -C $repo archive --format=zip --prefix="$srcName/" -o $srcZip HEAD
+if ($LASTEXITCODE -ne 0) { Fail 'git archive failed: no source package.' }
+"{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $srcZip).Hash.ToLower(), "$srcName.zip" | Set-Content -Encoding ASCII "$srcZip.sha256"
+
 Write-Host "packed $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)" -ForegroundColor Green
 Write-Host "sha256 $hash"
+Write-Host "source $srcZip ($([math]::Round((Get-Item $srcZip).Length / 1MB, 1)) MB)"
 if (-not $tag -and -not $dirty) { Write-Host "note: HEAD is not tagged v$version; the name carries the commit ($short)." -ForegroundColor Yellow }
