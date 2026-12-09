@@ -65,6 +65,36 @@ def bank(name, presets, samples, fmt=b'EMULATOR 3X    '):
     return bytes(b) + P + b'\xee' + S
 
 
+def e4voice(zones, keys=(0, 127), vels=(0, 127), transpose=0, cents=0, fixed=0, vol=0, pan=0, env=(0,) * 12, depth=0):
+    """An Emulator IV voice: 284 bytes (its size at +2), then 22 bytes per zone. zones: (lo key, hi key,
+    lo vel, hi vel, sample, fine 1/64 semitones, root, vol dB, pan)."""
+    v = bytearray(284)
+    struct.pack_into('>H', v, 2, 284 + 22 * len(zones)); v[4] = len(zones)
+    v[14], v[17], v[18], v[21] = keys[0], keys[1], vels[0], vels[1]
+    v[34], v[36], v[38], v[54], v[55], v[57] = transpose & 0xFF, cents & 0xFF, fixed, vol & 0xFF, pan & 0xFF, depth
+    v[110:122] = bytes(env); v[122:124] = b'\x03\0'
+    out = bytes(v)
+    for lo, hi, vlo, vhi, smp, fine, root, zvol, zpan in zones:
+        e = bytearray(22)
+        e[2], e[5], e[6], e[9] = lo, hi, vlo, vhi
+        struct.pack_into('>Hh', e, 10, smp, fine)
+        e[14], e[15], e[16] = root, zvol & 0xFF, zpan & 0xFF
+        out += bytes(e)
+    return out
+
+
+def e4bank(presets, samples):
+    """FORM / E4B0: an E4Ma chunk, E4P1 presets (index, name, voices + 2 zero bytes), E3S1 samples (number,
+    then the record); a FORM size a few bytes short of the last chunk (as on real discs), then leftovers."""
+    def chunk(tag, body): return tag + struct.pack('>I', len(body)) + body + (b'\0' if len(body) & 1 else b'')
+    body = chunk(b'E4Ma', bytes(256))
+    for i, (name, voices) in enumerate(presets):
+        h = bytearray(82); struct.pack_into('>H', h, 0, i); h[2:18] = name.ljust(16).encode(); struct.pack_into('>H', h, 20, len(voices))
+        body += chunk(b'E4P1', bytes(h) + b''.join(voices) + b'\0\0')
+    for num, rec in samples: body += chunk(b'E3S1', struct.pack('>H', num) + rec)
+    return b'FORM' + struct.pack('>I', len(body) + 4 - 6) + b'E4B0' + body + b'3c3c\xff\xff\xff\xff' + b'\0' * 40
+
+
 def fattrs(size):
     """emu3fs's size encoding: clusters, then the last cluster's blocks and the last block's bytes."""
     c = size // CS; rem = size - c * CS
@@ -125,10 +155,18 @@ def build():
     odd = bank('Odd Bank', [], [], fmt=b'SOMETHING ELSE ')
     three = bank('Three Bank', [preset('Three', keymap2, [(0, 0xFF)], [zone(1, 57, tune=-8)])],
                  [(1, sample('E3 Sine', 31250, 0x20 | 1 | 8, left=words(500, 5), loop=(100, 499)))], fmt=b'EMULATOR THREE ')
+    env = (0, 0, 10, 127, 20, 127, 40, 64, 30, 0, 0, 0)
+    four = e4bank([('E4 Keys', [e4voice([(36, 59, 0, 127, 2, 32, 48, 3, 10), (60, 96, 0, 127, 7, 0, 60, 0, 0)],
+                                        transpose=12, cents=-20, vol=-6, pan=-32, env=env),
+                                e4voice([(0, 127, 0, 127, 1, 0, 60, 0, 0)], vol=-96),
+                                e4voice([(0, 127, 0, 127, 1, 0, 60, 0, 0)], keys=(50, 55), vels=(100, 127), fixed=1)])],
+                  [(1, sample('E4 Mono', 44100, 0x20 | 1, left=words(600, 9), loop=(100, 599))),
+                   (2, sample('E4 Stereo', 48000, 0x60, left=words(300, 11), right=words(300, 19)))])
     img = disc([('E3X Main Code', 0x80, 107, os_file, [2]),
                 ('Bank One', 0x81, 1, b, [1, 3]),          # split around the OS file's cluster
                 ('Odd Bank', 0x81, 2, odd, [4]),
-                ('Three Bank', 0x81, 3, three, [5])])
+                ('Three Bank', 0x81, 3, three, [5]),
+                ('E4 Bank', 0x81, 4, four, [6])])
     return img, dict(mono=mono, st_l=st_l, st_r=st_r, right=right)
 
 
@@ -142,7 +180,22 @@ def run():
     img, w = build()
     p = os.path.join(tmp, 'emu.iso'); open(p, 'wb').write(img)
     e = er.EmuImage(p)
-    check([b.name for b in e.banks] == ['Bank One', 'Three Bank'] and e.banks[0].folder == 'TEST FOLDER', 'two banks read, the OS file skipped')
+    check([b.name for b in e.banks] == ['Bank One', 'Three Bank', 'E4 Bank'] and e.banks[0].folder == 'TEST FOLDER', 'three banks read, the OS file skipped')
+    b4 = e.banks[2]
+    check(b4.format == 'E4B0' and sorted(b4.samples) == [1, 2] and b4.samples[2].stereo and b4.samples[2].rate == 48000
+          and e.words(b4, b4.samples[1], 'L') == struct.pack('<600h', *words(600, 9)) and e.loop(b4.samples[1], 'L') == (100, 599)
+          and b4.notes == [], 'an Emulator IV bank: its sample chunks, past the short FORM size, leftovers ignored')
+    n4 = set(); z4 = er.preset_zones(b4, b4.presets[0], n4)
+    t = er.e4_time
+    check([(x['id'], x['lo'], x['hi'], x['vlo'], x['vhi'], x['key'], x['fix']) for x in z4] == [('1/4/002L|', 36, 59, 1, 127, 48, False), ('1/4/001', 50, 55, 100, 127, 60, True)]
+          and n4 == {'voices at -96 dB (brought in by a controller) not played'},
+          'EIV zones inside their voice windows; a missing sample and a -96 dB voice left out')
+    a = z4[0]
+    check(abs(a['tune'] - 12.3) < 1e-9 and a['pan'] == round(-22 / 64, 6) and a['lvl'] == round(10 ** (-3 / 20), 6),
+          'EIV tune (transpose + cents + 1/64 semitones), pan and level (voice + zone)')
+    check(a['env'] == dict(a=round(t(10), 6), h=0.0, d=round(t(20) + t(40), 6), s=round(10 ** (96 * (64 / 127 - 1) / 20), 6), r=round(t(30), 6))
+          and z4[1]['env'] == dict(a=0.0, h=0.0, d=0.0, s=0.0, r=0.0), 'EIV amp envelope: rates in seconds, dB-law sustain')
+    check(er.sample_roots(b4) == {2: 48, 1: 60}, 'EIV roots from the zones')
     check(any("SOMETHING ELSE" in n for n in e.notes), 'a bank in another format is noted')
     t3 = e.banks[1]
     check(list(t3.samples) == [1] and t3.samples[1].rate == 31250 and e.words(t3, t3.samples[1], 'L') == struct.pack('<500h', *words(500, 5))
@@ -186,7 +239,7 @@ def run():
     pf = os.path.join(tmp, 'full.iso'); open(pf, 'wb').write(full)
     check(len(er.EmuImage(pf).banks[0].data) == CS, 'a file of whole clusters (0 blocks, 0 bytes) keeps them all')
     out = os.path.join(tmp, 'wav'); er.cmd_wav(e, out)
-    check(len(os.listdir(out)) == 4, 'WAV export')
+    check(len(os.listdir(out)) == 6, 'WAV export')
     try: er.EmuImage(os.path.join(os.path.dirname(__file__), 'emu_reader.py')); check(False, 'non-EMU3 file refused')
     except ValueError: check(True, '')
     print(f'{ok} checks passed')

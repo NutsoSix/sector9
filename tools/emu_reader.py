@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""SECTOR-9 E-mu reader: Emulator IIIx / ESI-32 discs (CD-ROM and hard-disk images, "EMU3" filesystem).
+"""SECTOR-9 E-mu reader: Emulator III / IIIx / ESI-32 and Emulator IV / E4 discs (CD-ROM and hard-disk
+images, "EMU3" filesystem).
 
 Read-only. Layout from David García Goñi's emu3fs (Linux filesystem driver) and emu3bm (bank manager),
 both GPL, used as format documentation only; this file shares no code with them.
@@ -19,10 +20,18 @@ for each of the 88 keys A0-C8 a note zone; a note zone names a primary and a sec
 its sample (1-based), original key (0 = A0), tune (1.5625 cents a step), pan (0..127 through emu3bm's
 table) and flags (2 nontranspose, 0x20 loop off, 0x40 / 0x80 left / right side off).
 
+Emulator IV bank ("FORM" ... "E4B0", big-endian IFF chunks): layout from mpc2emu's E4B_FORMAT.md (GPL,
+documentation only) and samplerdisc's emu3.md (MIT). Each "E3S1" chunk is a 2-byte sample number and an
+Emulator III sample record; each "E4P1" chunk a preset: 82-byte header (name at +2, voice count at +20),
+then its voices, each 284 bytes (key window +14..+17, velocity window +18..+21, transpose +34, fine
+cents +36, nontranspose +38, volume dB +54, pan +55, amp envelope depth +57, amp envelope at +110: six
+rate / level pairs) and 22 bytes per zone (keys +2 / +5, velocities +6 / +9, sample +10, fine tune in
+1/64 semitone +12, root key +14, volume dB +15, pan +16). The voice's own size is at +2.
+
   python emu_reader.py ls  IMAGE          list banks, samples and presets
   python emu_reader.py wav IMAGE OUTDIR   export every sample as 16-bit WAV
 """
-import argparse, os, struct, sys
+import argparse, math, os, struct, sys
 from dataclasses import dataclass, field
 
 BLOCK = 512
@@ -54,6 +63,8 @@ PAN_PERCENT = [
 def u16(b, o): return struct.unpack_from('<H', b, o)[0]
 def s16(b, o): return struct.unpack_from('<h', b, o)[0]
 def u32(b, o): return struct.unpack_from('<I', b, o)[0]
+def be16(b, o): return struct.unpack_from('>H', b, o)[0]
+def be32(b, o): return struct.unpack_from('>I', b, o)[0]
 def s8(v): return v - 256 if v > 127 else v
 def text(b): return b.split(b'\0')[0].decode('latin-1').rstrip()
 
@@ -94,6 +105,19 @@ class Preset:
     link: int                   # 0 none, else the linked preset's number + 1 (byte 49)
     xswitch: int                # byte 50: the velocity switch point (1-127; 0 on presets that switch nowhere)
     runs: list = field(default_factory=list)   # (lo key, hi key, note zone, options, pri Zone|None, sec Zone|None)
+
+
+@dataclass
+class Voice:
+    raw: bytes                  # the 284 fixed bytes
+    zones: list                 # 22-byte zone entries
+
+
+@dataclass
+class Preset4:
+    number: int
+    name: str
+    voices: list = field(default_factory=list)
 
 
 @dataclass
@@ -168,6 +192,11 @@ class EmuImage:
                     data = self.file_bytes(start, nc, nb, nby)
                     if data is None: self.notes.append(f'{folder}/{name}: clusters missing'); continue
                     fmt = data[:15]
+                    if data[:4] == b'FORM' and data[8:12] == b'E4B0':
+                        bank = Bank(folder, fi, blk[q + 17], name, 'E4B0', data)
+                        self._bank4(bank)
+                        self.banks.append(bank)
+                        continue
                     if fmt not in FORMATS:
                         self.notes.append(f'{folder}/{name}: bank format {text(data[:16])!r} not read'); continue
                     bank = Bank(folder, fi, blk[q + 17], name, text(fmt), data)
@@ -185,18 +214,7 @@ class EmuImage:
             if st[i] == 0: continue
             o = sbase + st[i] - SAMPLE_BIAS
             if not 0 <= o <= len(d) - SAMPLE_HEADER: bk.notes.append(f'sample {i + 1}: outside the bank'); continue
-            v = struct.unpack_from('<9I', d, o + 20)
-            rate, opt = u32(d, o + 52), u16(d, o + 58) & 0xFF
-            sides = []
-            for side, bit, k in (('L', 0x20, 0), ('R', 0x40, 1)):
-                if not opt & bit: continue
-                first, last, ls, le = v[0 + k], v[2 + k], v[4 + k], v[6 + k]
-                if first < SAMPLE_HEADER or last < first or o + last + 2 > len(d) or (last - first) % 2:
-                    bk.notes.append(f'sample {i + 1} side {side}: points outside its data'); continue
-                sides.append((side, first, last, ls, le))
-            if not sides: continue
-            if not 4000 <= rate <= 96000: bk.notes.append(f'sample {i + 1}: rate {rate} out of range'); continue
-            bk.samples[i + 1] = Sample(i + 1, text(d[o:o + 16]), rate, opt, sides, o)
+            self._sample(bk, i + 1, o)
         for p in range(npre):
             if pt[p] == pt[p + 1]: continue
             o = pbase + pt[p]
@@ -218,6 +236,52 @@ class EmuImage:
                     pr.runs.append((k + KEY0, e + KEY0, m, d[n] | d[n + 1] << 8, zone(d[n + 2]), zone(d[n + 3])))
                 k = e + 1
             bk.presets.append(pr)
+
+    def _sample(self, bk, num, o):
+        """The sample record at o: 16-byte name, each side's first / last word and loop (byte offsets from
+        the record), rate, options."""
+        d = bk.data
+        v = struct.unpack_from('<9I', d, o + 20)
+        rate, opt = u32(d, o + 52), u16(d, o + 58) & 0xFF
+        sides = []
+        for side, bit, k in (('L', 0x20, 0), ('R', 0x40, 1)):
+            if not opt & bit: continue
+            first, last, ls, le = v[0 + k], v[2 + k], v[4 + k], v[6 + k]
+            if first < SAMPLE_HEADER or last < first or o + last + 2 > len(d) or (last - first) % 2:
+                bk.notes.append(f'sample {num} side {side}: points outside its data'); continue
+            sides.append((side, first, last, ls, le))
+        if not sides: return
+        if not 4000 <= rate <= 96000: bk.notes.append(f'sample {num}: rate {rate} out of range'); return
+        bk.samples[num] = Sample(num, text(d[o:o + 16]), rate, opt, sides, o)
+
+    def _bank4(self, bk):
+        """An Emulator IV bank: chunks from 12 on, each starting inside the FORM's declared size (its body may
+        run past it: samplerdisc), until a chunk does not fit or its tag is not four letters / digits."""
+        d = bk.data
+        end = min(len(d), 8 + be32(d, 4))
+        o = 12
+        while o + 8 <= end:
+            tag, sz = d[o:o + 4], be32(d, o + 4)
+            if not all(48 <= c < 58 or 65 <= c < 91 or 97 <= c < 123 for c in tag): break
+            if o + 8 + sz > len(d):                 # past the bank: leftovers after the last chunk, unless it is one we read
+                if tag in (b'E3S1', b'E4P1'): bk.notes.append(f'chunk {tag.decode("latin-1")} runs past the bank')
+                break
+            if tag == b'E3S1' and sz >= 2 + SAMPLE_HEADER:
+                num = be16(d, o + 8)
+                if num in bk.samples: bk.notes.append(f'sample {num} written twice: the first kept')
+                else: self._sample(bk, num, o + 10)
+            elif tag == b'E4P1' and sz >= 82:
+                p = d[o + 8:o + 8 + sz]
+                pr = Preset4(be16(p, 0), text(p[2:18]))
+                q = 82
+                for _ in range(be16(p, 20)):
+                    size = be16(p, q + 2) if q + 4 <= len(p) else 0
+                    if size < 284 or (size - 284) % 22 or q + size > len(p):
+                        bk.notes.append(f'preset {pr.number}: voice {len(pr.voices) + 1} does not fit'); break
+                    pr.voices.append(Voice(p[q:q + 284], [p[q + 284 + 22 * z:q + 306 + 22 * z] for z in range((size - 284) // 22)]))
+                    q += size
+                bk.presets.append(pr)
+            o += 8 + sz + (sz & 1)
 
     def words(self, bk, s, side):
         _, first, last, _, _ = next(x for x in s.sides if x[0] == side)
@@ -263,7 +327,7 @@ def zone_for(bk, z):
     elif z.flags & 0x80: sid = sample_id(bk, s, 'L')
     else: sid = sample_id(bk, s, 'L') + '|'
     return dict(id=sid, key=z.key, tune=z.tune, pan=z.pan, fix=bool(z.flags & 2), pm=3 if z.flags & 0x20 else 0,
-                vlo=1, vhi=127, vf=0, mid=64, env=envelope(z))
+                vlo=1, vhi=127, vf=0, mid=64, env=envelope(z), lvl=1.0)
 
 
 def own_zones(bk, p, notes):
@@ -288,10 +352,65 @@ def own_zones(bk, p, notes):
     return out
 
 
+MAX_LEVEL_DB = 18.75          # the plugin's zone level limit (maxZoneLevel)
+
+
+def e4_time(r):
+    """An Emulator IV envelope rate byte in seconds: mpc2emu's fit to hardware decays, 0.031 * e^(0.0581 r);
+    0 is immediate."""
+    return 0.0 if r == 0 else 0.0310 * math.exp(0.0581 * min(r, 127))
+
+
+def e4_level(b, depth):
+    """An amp envelope level byte as gain: dB-law over the voice's envelope depth (0-16: 96 dB down to 48 in
+    3 dB steps, EOS manual), measured on hardware by mpc2emu (byte 50 % = -46.5 dB); 0 is silence."""
+    b = s8(b)
+    if b <= 0: return 0.0
+    rng = 96 - 3 * min(depth, 16)
+    return 10 ** (rng * (min(b, 127) / 127 - 1) / 20)
+
+
+def e4_envelope(v):
+    """The voice's 6-stage amp envelope (+110: attack 1, 2, decay 1, 2, release 1, 2 as rate / level pairs)
+    as attack (both attack stages), decay (to decay 2's level, through both stages when the levels differ),
+    sustain and release (release 1)."""
+    e, depth = v[110:122], v[57]
+    a1, l1, a2, l2, d1, dl1, d2, dl2, r1 = e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8]
+    if dl2 != dl1: dec, sus = e4_time(d1) + e4_time(d2), e4_level(dl2, depth)
+    else: dec, sus = e4_time(d1), e4_level(dl1, depth)
+    return dict(a=round(e4_time(a1) + e4_time(a2), 6), h=0.0, d=round(dec, 6), s=round(sus, 6), r=round(e4_time(r1), 6))
+
+
+def e4_zones(bk, p, notes):
+    """An Emulator IV preset's zones: every voice's zones inside its key and velocity windows. Tune: voice
+    transpose and cents plus the zone's 1/64 semitones; pan, voice plus zone (-64 left .. +63 right); level,
+    voice plus zone dB. A voice at -96 dB is silent until a controller cord brings it in: left out, noted."""
+    out = []
+    for v in p.voices:
+        r = v.raw
+        vdb = s8(r[54])
+        if vdb <= -96: notes.add('voices at -96 dB (brought in by a controller) not played'); continue
+        env = e4_envelope(r)
+        for e in v.zones:
+            lo, hi = max(e[2], r[14]), min(e[5], r[17])
+            vlo, vhi = max(e[6], r[18], 1), min(e[9], r[21])
+            sm = bk.samples.get(be16(e, 10))
+            if sm is None or lo > hi or vlo > vhi: continue
+            db = vdb + s8(e[15])
+            if db <= -96: continue
+            pan = max(-64, min(63, s8(r[55]) + s8(e[16])))
+            out.append(dict(id=sample_id(bk, sm, 'L') + '|' if sm.stereo else sample_id(bk, sm), lo=lo, hi=hi, key=e[14],
+                            tune=round(s8(r[34]) + s8(r[36]) / 100 + struct.unpack_from('>h', e, 12)[0] / 64, 6),
+                            pan=round(pan / 64 if pan < 0 else pan / 63, 6), fix=r[38] == 1, pm=0,
+                            vlo=vlo, vhi=vhi, vf=0, mid=64, env=env, lvl=round(10 ** (min(db, MAX_LEVEL_DB) / 20), 6)))
+    return out
+
+
 def preset_zones(bk, p, notes=None):
     """The preset's zones, then those of the preset it links, and on down the chain (the ESI-32 manual:
     01 linked to 02, 02 to 08, plays all three); a preset already in the chain ends it."""
     notes = set() if notes is None else notes
+    if bk.format == 'E4B0': return e4_zones(bk, p, notes)
     out, seen, cur = [], set(), p
     by_number = {q.number: q for q in bk.presets}
     while cur is not None and cur.number not in seen:
@@ -305,6 +424,12 @@ def sample_roots(bk):
     """A sample stores no root key: the first zone that plays it gives one (presets in order, keys upward,
     primary before secondary), else C4."""
     roots = {}
+    if bk.format == 'E4B0':
+        for p in bk.presets:
+            for v in p.voices:
+                for e in v.zones:
+                    if be16(e, 10) in bk.samples: roots.setdefault(be16(e, 10), e[14])
+        return roots
     for p in bk.presets:
         for lo, hi, m, opt, pri, sec in p.runs:
             for z in (pri, sec):
@@ -333,6 +458,12 @@ def cmd_ls(img):
             print(f'  S{s.number:03d} {s.name:<16} {s.rate:>6} Hz {"stereo" if s.stereo else "mono " + s.sides[0][0]:<8}'
                   f' {(s.sides[0][2] - s.sides[0][1]) // 2 + 1:>8} words  loop {lp}{" in release" if lp and s.release_loop else ""}')
         for p in bk.presets:
+            if isinstance(p, Preset4):
+                print(f'  P{p.number:03d} {p.name:<16} {len(p.voices)} voices')
+                for z in e4_zones(bk, p, set()):
+                    print(f'    {note(z["lo"])}-{note(z["hi"])} vel {z["vlo"]}-{z["vhi"]} {z["id"]} root {note(z["key"])} tune {z["tune"]:+.3f}'
+                          f' pan {z["pan"]:+.2f} level {z["lvl"]:.3f}')
+                continue
             print(f'  P{p.number:03d} {p.name:<16} vel {p.vel}' + (f' link P{p.link - 1:03d}' if p.link else '')
                   + (f' switch point {p.xswitch}' if p.xswitch else ''))
             for lo, hi, m, opt, pri, sec in p.runs:

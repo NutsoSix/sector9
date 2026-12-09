@@ -1319,12 +1319,13 @@ public:
         if (bytes[0x28] > 8 || nroot == 0 || nroot > 64 || nclist == 0 || nclist > 1024
             || ! bytes.has (root * 512, nroot * 512) || ! bytes.has (clistAt * 512, nclist * 512))
         { error = "EMU3 header out of range"; return false; }
-        format = "E-mu Emulator IIIx / ESI-32 disc";
+        format = "E-mu Emulator III / IIIx / ESI-32 / IV disc";
         dataAt = (size_t) le32 (bytes, 32) * 512;
         clusterBytes = (size_t) 32768 << bytes[0x28];
         std::vector<unsigned> clist (nclist * 256);
         for (size_t i = 0; i < clist.size(); ++i) clist[i] = le16 (bytes, clistAt * 512 + 2 * i);
         int folderIndex = 0;
+        bool eiii = false, eiv = false;
         for (size_t e = 0; e < nroot * 16; ++e)
         {
             const size_t o = root * 512 + e * 32;
@@ -1366,16 +1367,214 @@ public:
                     if (! ok || b.clusters.size() < nc) { notes.add (folder + "/" + b.name + ": clusters missing"); continue; }
                     juce::String fmt;
                     for (size_t i = 0; i < 15; ++i) fmt += (juce::juce_wchar) b8 (b, i);
+                    if (b8 (b, 0) == 'F' && b8 (b, 1) == 'O' && b8 (b, 2) == 'R' && b8 (b, 3) == 'M'
+                        && b8 (b, 8) == 'E' && b8 (b, 9) == '4' && b8 (b, 10) == 'B' && b8 (b, 11) == '0')
+                    {
+                        banks.push_back (std::move (b));
+                        addBank4 (banks.size() - 1);
+                        eiv = true;
+                        continue;
+                    }
                     if (fmt != "EMULATOR 3X    " && fmt != "EMU SI-32 v3   " && fmt != "EMULATOR THREE ")
                     { notes.add (folder + "/" + b.name + ": bank format '" + fmt.trimEnd() + "' not read"); continue; }
                     banks.push_back (std::move (b));
                     addBank (banks.size() - 1);
+                    eiii = true;
                 }
             }
         }
         if (banks.empty()) { error = "EMU3 disc with no readable banks"; return false; }
-        notes.add ("E-mu presets: levels, velocity amounts, filter, LFO and the filter / aux envelopes are not played");
+        if (eiii) notes.add ("E-mu presets: levels, velocity amounts, filter, LFO and the filter / aux envelopes are not played");
+        if (eiv) notes.add ("E-mu Emulator IV presets: velocity amounts, filter, LFOs, modulation cords, the filter / aux envelopes "
+                            "and velocity / key crossfade widths are not played");
         return true;
+    }
+
+    // The sample record at o (Emulator III; also inside an Emulator IV "E3S1" chunk): 16-byte name, each
+    // side's first / last word and loop as byte offsets from the record (L, R pairs from +20), rate (+52),
+    // options (+58). Adds it (and a stereo pair); returns its side count, 0 if none was read.
+    int addSample (size_t bi, int number, size_t o, const juce::String& base, const juce::String& where, int root)
+    {
+        const auto& b = banks[bi];
+        const unsigned rate = b32 (b, o + 52), opt = b16 (b, o + 58) & 0xFF;
+        struct Side { char tag; unsigned first, last, ls, le; };
+        std::vector<Side> sides;
+        for (int k = 0; k < 2; ++k)
+        {
+            if (! (opt & (k == 0 ? 0x20u : 0x40u))) continue;
+            const Side sd { k == 0 ? 'L' : 'R', b32 (b, o + 20 + 4 * (size_t) k), b32 (b, o + 28 + 4 * (size_t) k),
+                            b32 (b, o + 36 + 4 * (size_t) k), b32 (b, o + 44 + 4 * (size_t) k) };
+            if (sd.first < 92 || sd.last < sd.first || o + sd.last + 2 > b.size || (sd.last - sd.first) % 2 != 0)
+            { notes.add (where + ": sample " + juce::String (number) + " side " + juce::String::charToString (sd.tag) + ": points outside its data"); continue; }
+            sides.push_back (sd);
+        }
+        if (sides.empty()) return 0;
+        if (rate < 4000 || rate > 96000) { notes.add (where + ": sample " + juce::String (number) + ": rate " + juce::String (rate) + " out of range"); return 0; }
+        const auto num = juce::String (number).paddedLeft ('0', 3);
+        const auto nm = name16 (b, o);
+        for (auto& sd : sides)
+        {
+            SampleInfo s;
+            s.id = base + num + (sides.size() == 2 ? juce::String::charToString (sd.tag) : juce::String());
+            s.name = nm + (sides.size() == 2 ? juce::String (" ") + sd.tag : juce::String());
+            s.folder = where;
+            s.rate = rate;
+            s.root = root;
+            s.frames = (int) ((sd.last - sd.first) / 2 + 1);
+            if ((opt & 1) && sd.first <= sd.ls && sd.ls <= sd.le && sd.le <= sd.last)
+            {
+                s.loopStart = (int) ((sd.ls - sd.first) / 2); s.loopEnd = (int) ((sd.le - sd.first) / 2);
+                s.loopType = (opt & 8) ? 0 : 2;     // loop in release, or play on to the end at key-up
+            }
+            s.index = (int) recs.size();
+            recs.push_back ({ bi, o + sd.first });
+            samples.push_back (s);
+        }
+        if (sides.size() == 2)
+        {
+            SampleInfo st2 = samples[samples.size() - 2];
+            st2.id = base + num + "L|";
+            st2.rightId = base + num + "R";
+            st2.name = nm + " (stereo)";
+            st2.frames = juce::jmax (samples[samples.size() - 2].frames, samples.back().frames);
+            samples.push_back (st2);
+        }
+        return (int) sides.size();
+    }
+
+    unsigned be16 (const Bank& b, size_t off) const { return b8 (b, off) << 8 | b8 (b, off + 1); }
+    unsigned be32 (const Bank& b, size_t off) const { return be16 (b, off) << 16 | be16 (b, off + 2); }
+
+    // An Emulator IV envelope rate byte in seconds: mpc2emu's fit to hardware decays, 0.031 * e^(0.0581 r);
+    // 0 is immediate.
+    static float e4Time (unsigned r) { return r == 0 ? 0.0f : (float) (0.0310 * std::exp (0.0581 * (double) juce::jmin (127u, r))); }
+    // An amp envelope level byte as gain: dB-law over the voice's envelope depth (0-16: 96 dB down to 48 in 3 dB
+    // steps, EOS manual), measured on hardware by mpc2emu (byte 50 % = -46.5 dB); 0 and below is silence.
+    static float e4Level (unsigned b, unsigned depth)
+    {
+        const int v = (int) (signed char) (juce::uint8) b;
+        if (v <= 0) return 0.0f;
+        const double range = 96.0 - 3.0 * (double) juce::jmin (16u, depth);
+        return (float) std::pow (10.0, range * ((double) v / 127.0 - 1.0) / 20.0);
+    }
+
+    // Emulator IV bank (FORM / E4B0; mpc2emu's E4B_FORMAT.md, samplerdisc's emu3.md): big-endian chunks from 12,
+    // each starting inside the FORM's declared size (its body may run past it), until one does not fit or its
+    // tag is not four letters / digits. "E3S1": a 2-byte sample number, then a sample record. "E4P1": a preset,
+    // 82-byte header (name +2, voice count +20), then voices: 284 bytes (own size +2, key window +14 / +17,
+    // velocity window +18 / +21, transpose +34, cents +36, nontranspose +38, volume dB +54, pan +55, amp
+    // envelope depth +57, amp envelope +110: rate / level pairs for attack 1, 2, decay 1, 2, release 1, 2) and
+    // 22 bytes a zone (keys +2 / +5, velocities +6 / +9, sample +10, 1/64 semitones +12, root +14, dB +15, pan +16).
+    void addBank4 (size_t bi)
+    {
+        const auto& b = banks[bi];
+        const auto where = b.folder + " / " + b.name;
+        const auto base = juce::String (b.folderIndex) + "/" + juce::String (b.id) + "/";
+        const size_t end = juce::jmin (b.size, (size_t) 8 + be32 (b, 4));
+        struct V { size_t at; unsigned zones; };
+        struct P { int number; juce::String name; std::vector<V> voices; };
+        std::vector<P> presets;
+        std::vector<std::pair<int, size_t>> recsAt;      // sample number, record offset
+        for (size_t o = 12; o + 8 <= end;)
+        {
+            juce::String tag;
+            bool word = true;
+            for (size_t i = 0; i < 4; ++i)
+            {
+                const auto c = b8 (b, o + i);
+                word = word && ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
+                tag += (juce::juce_wchar) c;
+            }
+            if (! word) break;
+            const size_t sz = be32 (b, o + 4);
+            if (o + 8 + sz > b.size)               // past the bank: leftovers after the last chunk, unless one we read
+            {
+                if (tag == "E3S1" || tag == "E4P1") notes.add (where + ": chunk " + tag + " runs past the bank");
+                break;
+            }
+            if (tag == "E3S1" && sz >= 2 + 92) recsAt.push_back ({ (int) be16 (b, o + 8), o + 10 });
+            else if (tag == "E4P1" && sz >= 82)
+            {
+                const size_t p = o + 8, pe = p + sz;
+                P pr { (int) be16 (b, p), name16 (b, p + 2), {} };
+                size_t q = p + 82;
+                for (unsigned v = 0, nv = be16 (b, p + 20); v < nv; ++v)
+                {
+                    const size_t size = q + 4 <= pe ? be16 (b, q + 2) : 0;
+                    if (size < 284 || (size - 284) % 22 != 0 || q + size > pe)
+                    { notes.add (where + ": preset " + juce::String (pr.number) + ": voice " + juce::String (v + 1) + " does not fit"); break; }
+                    pr.voices.push_back ({ q, (unsigned) ((size - 284) / 22) });
+                    q += size;
+                }
+                presets.push_back (std::move (pr));
+            }
+            o += 8 + sz + (sz & 1);
+        }
+        std::map<int, size_t> recOf;
+        for (auto& [n, o] : recsAt)
+            if (! recOf.emplace (n, o).second) notes.add (where + ": sample " + juce::String (n) + " written twice: the first kept");
+        std::map<int, int> roots;                          // a sample's root: the first zone that plays it
+        for (auto& pr : presets)
+            for (auto& v : pr.voices)
+                for (unsigned z = 0; z < v.zones; ++z)
+                {
+                    const size_t e = v.at + 284 + 22 * (size_t) z;
+                    if (recOf.count ((int) be16 (b, e + 10))) roots.emplace ((int) be16 (b, e + 10), (int) b8 (b, e + 14));
+                }
+        std::map<int, bool> stereo;
+        for (auto& [n, o] : recOf)
+        {
+            const int got = addSample (bi, n, o, base, where, roots.count (n) ? roots[n] : 60);
+            if (got > 0) stereo[n] = got == 2;
+        }
+        auto s8 = [&] (size_t off) { return (int) (signed char) (juce::uint8) b8 (b, off); };
+        for (auto& pr : presets)
+        {
+            Program p;
+            p.id = "P:" + base + juce::String (pr.number);
+            p.name = pr.name;
+            p.folder = where;
+            bool muted = false;
+            for (auto& v : pr.voices)
+            {
+                const size_t r = v.at;
+                const int vdb = s8 (r + 54);
+                // A voice at -96 dB is silent until a controller cord brings it in: left out, noted.
+                if (vdb <= -96) { muted = true; continue; }
+                // The 6-stage amp envelope as attack (both attack stages), decay (to decay 2's level, through
+                // both stages when the levels differ), sustain and release (release 1).
+                const size_t e0 = r + 110;
+                const unsigned depth = b8 (b, r + 57);
+                const bool twoStep = b8 (b, e0 + 7) != b8 (b, e0 + 5);
+                const float att = e4Time (b8 (b, e0)) + e4Time (b8 (b, e0 + 2));
+                const float dec = twoStep ? e4Time (b8 (b, e0 + 4)) + e4Time (b8 (b, e0 + 6)) : e4Time (b8 (b, e0 + 4));
+                const float sus = e4Level (b8 (b, e0 + (twoStep ? 7 : 5)), depth), rel = e4Time (b8 (b, e0 + 8));
+                for (unsigned z = 0; z < v.zones; ++z)
+                {
+                    const size_t e = r + 284 + 22 * (size_t) z;
+                    const int number = (int) be16 (b, e + 10);
+                    const int lo = (int) juce::jmax (b8 (b, e + 2), b8 (b, r + 14)), hi = (int) juce::jmin (b8 (b, e + 5), b8 (b, r + 17));
+                    const int vlo = (int) juce::jmax (juce::jmax (b8 (b, e + 6), b8 (b, r + 18)), 1u), vhi = (int) juce::jmin (b8 (b, e + 9), b8 (b, r + 21));
+                    if (! stereo.count (number) || lo > hi || vlo > vhi) continue;
+                    const int db = vdb + s8 (e + 15);
+                    if (db <= -96) continue;
+                    const int pan = juce::jlimit (-64, 63, s8 (r + 55) + s8 (e + 16));
+                    Zone zz;
+                    const auto num = base + juce::String (number).paddedLeft ('0', 3);
+                    zz.sampleId = stereo[number] ? num + "L|" : num;
+                    zz.loKey = lo; zz.hiKey = hi; zz.loVel = vlo; zz.hiVel = vhi;
+                    zz.root = (int) b8 (b, e + 14);
+                    zz.tune = s8 (r + 34) + s8 (r + 36) / 100.0 + (double) (juce::int16) be16 (b, e + 12) / 64.0;
+                    zz.pan = pan < 0 ? (float) pan / 64.0f : (float) pan / 63.0f;
+                    zz.level = db > 18 ? maxZoneLevel : (float) std::pow (10.0, db / 20.0);
+                    zz.fixedPitch = b8 (b, r + 38) == 1;
+                    zz.envAttack = att; zz.envHold = 0.0f; zz.envDecay = dec; zz.envSustain = sus; zz.envRelease = rel;
+                    p.zones.push_back (zz);
+                }
+            }
+            if (muted) p.note = "voices at -96 dB (brought in by a controller) not played";
+            if (! p.zones.empty()) programs.push_back (std::move (p));
+        }
     }
 
     void addBank (size_t bi)
@@ -1444,52 +1643,9 @@ public:
         {
             if (st[(size_t) i] == 0) continue;
             const long long so = sbase + (long long) st[(size_t) i] - (long long) sampleBias;
-            const size_t o = so < 0 ? 0 : (size_t) so;
-            if (so < 0 || o + 92 > b.size) { notes.add (where + ": sample " + juce::String (i + 1) + " outside the bank"); continue; }
-            const unsigned rate = b32 (b, o + 52), opt = b16 (b, o + 58) & 0xFF;
-            struct Side { char tag; unsigned first, last, ls, le; };
-            std::vector<Side> sides;
-            for (int k = 0; k < 2; ++k)
-            {
-                if (! (opt & (k == 0 ? 0x20u : 0x40u))) continue;
-                const Side sd { k == 0 ? 'L' : 'R', b32 (b, o + 20 + 4 * (size_t) k), b32 (b, o + 28 + 4 * (size_t) k),
-                                b32 (b, o + 36 + 4 * (size_t) k), b32 (b, o + 44 + 4 * (size_t) k) };
-                if (sd.first < 92 || sd.last < sd.first || o + sd.last + 2 > b.size || (sd.last - sd.first) % 2 != 0)
-                { notes.add (where + ": sample " + juce::String (i + 1) + " side " + juce::String::charToString (sd.tag) + ": points outside its data"); continue; }
-                sides.push_back (sd);
-            }
-            if (sides.empty()) continue;
-            if (rate < 4000 || rate > 96000) { notes.add (where + ": sample " + juce::String (i + 1) + ": rate " + juce::String (rate) + " out of range"); continue; }
-            const auto num = juce::String (i + 1).paddedLeft ('0', 3);
-            const auto nm = name16 (b, o);
-            for (auto& sd : sides)
-            {
-                SampleInfo s;
-                s.id = base + num + (sides.size() == 2 ? juce::String::charToString (sd.tag) : juce::String());
-                s.name = nm + (sides.size() == 2 ? juce::String (" ") + sd.tag : juce::String());
-                s.folder = where;
-                s.rate = rate;
-                s.root = roots.count (i + 1) ? roots[i + 1] : 60;
-                s.frames = (int) ((sd.last - sd.first) / 2 + 1);
-                if ((opt & 1) && sd.first <= sd.ls && sd.ls <= sd.le && sd.le <= sd.last)
-                {
-                    s.loopStart = (int) ((sd.ls - sd.first) / 2); s.loopEnd = (int) ((sd.le - sd.first) / 2);
-                    s.loopType = (opt & 8) ? 0 : 2;     // loop in release, or play on to the end at key-up
-                }
-                s.index = (int) recs.size();
-                recs.push_back ({ bi, o + sd.first });
-                samples.push_back (s);
-            }
-            if (sides.size() == 2)
-            {
-                SampleInfo st2 = samples[samples.size() - 2];
-                st2.id = base + num + "L|";
-                st2.rightId = base + num + "R";
-                st2.name = nm + " (stereo)";
-                st2.frames = juce::jmax (samples[samples.size() - 2].frames, samples.back().frames);
-                samples.push_back (st2);
-            }
-            stereo[i + 1] = sides.size() == 2;
+            if (so < 0 || (size_t) so + 92 > b.size) { notes.add (where + ": sample " + juce::String (i + 1) + " outside the bank"); continue; }
+            const int got = addSample (bi, i + 1, (size_t) so, base, where, roots.count (i + 1) ? roots[i + 1] : 60);
+            if (got > 0) stereo[i + 1] = got == 2;
         }
 
         // A run with both layers: its note zone's crossfade / switch type (low 3 bits of its first byte, in the
