@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-08, release candidate: not yet checked in a DAW)
+
+### Checked so far
+
+- pluginval 1.0.4, strictness 5, on the built VST3 (not installed; GUI tests skipped): SUCCESS.
+- 172 engine tests, 23 host tests (the VST3 loaded as a DAW does), 39,713 disk checks: the C++ and the
+  Python readers read the same 16,744 samples and 5,460 programs.
+- Not yet: docs/HOST_CHECK.md in Ableton Live with an E-mu disc.
+
+### New
 
 - E-mu Emulator III / IIIx / ESI-32 discs (CD-ROM and hard-disk images): samples (mono and stereo, any
   rate up to 50 kHz), presets with both layers, velocity switches and crossfades, linked presets, tune,

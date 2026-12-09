@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SECTOR9 VERSION 0.2.0)      # the one version number: plugin info in hosts, PREFS > ABOUT, the footer
+project(SECTOR9 VERSION 0.3.0)      # the one version number: plugin info in hosts, PREFS > ABOUT, the footer
 
 set(CMAKE_CXX_STANDARD 20)
 
