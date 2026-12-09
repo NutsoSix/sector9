@@ -871,9 +871,23 @@ public:
             }
             if (floppy)
             {
+                // A sample's clusters run on from disk to disk: the disks it needs are a range, checked once each.
+                // A set numbers its disks in one byte (0x100), so a range past disk 256 is a damaged count: up to
+                // 65535 clusters, 2 to a disk on a truncated image, listed one by one took seconds (fuzzing).
                 std::set<int> missing;
-                for (unsigned k = 0; k < r.count; ++k)
-                    if (const int no = floppyCluster (r, k).first; disk (no) == nullptr) missing.insert (no + 1);
+                bool beyond = false;
+                if (r.count > 0)
+                {
+                    const int last = floppyCluster (r, r.count - 1).first;
+                    beyond = last > 255;
+                    for (int no = floppyCluster (r, 0).first; no <= juce::jmin (last, 255); ++no)
+                        if (disk (no) == nullptr) missing.insert (no + 1);
+                }
+                if (beyond)
+                {
+                    notes.add (s.name + ": its audio would run past the 256th disk of a set (a damaged cluster count)");
+                    continue;
+                }
                 if (! missing.empty())
                 {
                     juce::StringArray m;

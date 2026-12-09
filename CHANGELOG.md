@@ -48,6 +48,9 @@
 - E-mu Emulator III: a damaged directory entry giving a bank more bytes than its clusters hold made the
   reader read outside its cluster list (found by fuzzing under AddressSanitizer; no real disc had one).
   Such a bank is now left out with a note, as the Python reader already did.
+- Roland S-7xx floppies: a damaged sample claiming audio on thousands of disks of a set made a floppy take
+  seconds to open, listing them one by one (found by fuzzing). A set numbers its disks in one byte, so
+  such a sample is now left out with one note; the damaged floppies found open in about 0.1 s.
 
 ### Known limits
 
