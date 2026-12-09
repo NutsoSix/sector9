@@ -1,0 +1,44 @@
+# macOS: does SECTOR-9 build there (AU, VST3, CLAP, Standalone), and do the disk readers agree with the
+# Python ones? Kept apart from CI so the Windows release checks stay the project's status. The engine tests
+# run for information only: some of them check Windows things (ASIO, Windows Audio).
+name: macOS build
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Python reader tests
+        run: for t in tools/test_*.py; do python -I "$t" || exit 1; done
+
+      - name: Synthetic disk fixtures
+        run: python -I tools/make_fixtures.py out/fixtures
+
+      - name: Configure
+        run: cmake -S plugin -B plugin/build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build plugin/build --config Release --target Sector9_AU Sector9_VST3 Sector9_CLAP Sector9_Standalone Sector9DiskTests Sector9Tests -- -quiet
+
+      - name: Disk tests (C++ readers against the Python ones)
+        working-directory: plugin/build
+        run: ./Sector9DiskTests_artefacts/Release/Sector9DiskTests ../../out/fixtures
+
+      - name: Engine tests (information only on macOS)
+        continue-on-error: true
+        working-directory: plugin/build
+        run: ./Sector9Tests_artefacts/Release/Sector9Tests ../../out/fixtures
