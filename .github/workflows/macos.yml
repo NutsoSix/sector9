@@ -42,3 +42,40 @@ jobs:
         continue-on-error: true
         working-directory: plugin/build
         run: ./Sector9Tests_artefacts/Release/Sector9Tests ../../out/fixtures
+
+      # An untested Mac package to download from the run's page (not a release): ad-hoc signed only, not
+      # notarized, never loaded in a Mac DAW yet.
+      - name: Pack the Mac build (untested)
+        run: |
+          set -e
+          A=plugin/build/Sector9_artefacts/Release
+          P=pack/SECTOR-9-mac-untested
+          mkdir -p "$P"
+          for b in AU/SECTOR-9.component VST3/SECTOR-9.vst3 CLAP/SECTOR-9.clap Standalone/SECTOR-9.app; do
+            codesign --force --deep --sign - "$A/$b"
+            codesign --verify --deep "$A/$b"
+            ditto "$A/$b" "$P/$(basename "$b")"
+          done
+          lipo -archs "$P/SECTOR-9.vst3/Contents/MacOS/SECTOR-9"
+          cp LICENSE "$P/"
+          cat > "$P/README-mac.txt" <<'TXT'
+          SECTOR-9 for macOS: UNTESTED BUILD from GitHub Actions. It compiles and its disk and engine tests
+          pass on a Mac, but nobody has loaded it in a Mac DAW yet. Ad-hoc signed only, not notarized.
+
+          Install (Intel and Apple Silicon):
+            SECTOR-9.component -> ~/Library/Audio/Plug-Ins/Components/
+            SECTOR-9.vst3      -> ~/Library/Audio/Plug-Ins/VST3/
+            SECTOR-9.clap      -> ~/Library/Audio/Plug-Ins/CLAP/
+            SECTOR-9.app       -> anywhere
+          macOS blocks downloaded unsigned plugins; after copying, run in Terminal:
+            xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/*/SECTOR-9.* /path/to/SECTOR-9.app
+          Problems and reports: https://github.com/NutsoSix/sector9/issues
+          Free software under the GNU AGPLv3 (LICENSE); source: https://github.com/NutsoSix/sector9
+          TXT
+          (cd pack && ditto -c -k --keepParent SECTOR-9-mac-untested ../SECTOR-9-mac-untested.zip)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SECTOR-9-mac-untested
+          path: SECTOR-9-mac-untested.zip
+          retention-days: 30
