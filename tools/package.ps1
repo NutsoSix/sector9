@@ -68,6 +68,16 @@ foreach ($b in $binaries.GetEnumerator()) { if (-not (Test-Path $b.Value)) { Fai
 $exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($binaries['Standalone\SECTOR-9.exe']))
 if (-not $exeText.Contains($short)) { Fail "the built app does not carry commit ${short}: build again (leave out -NoBuild)." }
 
+# The runtime is linked in (/MT, plugin/CMakeLists.txt): no packed binary may import the Visual C++
+# Redistributable's DLLs, or it would not load on a computer without them.
+$modules = @((Join-Path $binaries['VST3\SECTOR-9.vst3'] 'Contents\x86_64-win\SECTOR-9.vst3'), $binaries['CLAP\SECTOR-9.clap'], $binaries['Standalone\SECTOR-9.exe'])
+foreach ($m in $modules) {
+    $t = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($m))
+    foreach ($dll in 'VCRUNTIME140', 'MSVCP140', 'VCRUNTIME140_1', 'CONCRT140') {
+        if ($t.IndexOf("$dll.dll", [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { Fail "$m imports $dll.dll: the runtime is not linked in (reconfigure the build)." }
+    }
+}
+
 $stage = Join-Path $OutDir $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -118,15 +128,17 @@ own source released under the AGPLv3, or JUCE's commercial licence together with
 agreement (or a build without ASIO). SECTOR-9's own licence has not been chosen yet.
 
 The disk formats were read from documentation and from the sources of akaiutil and EnsoniqFS (GPL-2.0),
-epstool (no licence), samplerdisc (MIT) and the S-760 Emulator (BSD), as documentation only: no code from
-them is in SECTOR-9.
+emu3fs and emu3bm (GPL), mpc2emu (GPL), epstool (no licence), samplerdisc (MIT) and the S-760 Emulator
+(BSD), as documentation only: no code from them is in SECTOR-9.
+
+The C and C++ runtime (Microsoft Visual C++) is linked into the binaries, under Microsoft's licence for
+the Visual Studio runtime libraries; nothing else needs installing.
 "@ | Set-Content -Encoding UTF8 (Join-Path $stage 'THIRD-PARTY.txt')
 
 @"
 SECTOR-9 $version for Windows x64
 
-Needs: Windows 10 or 11, 64-bit, and the Microsoft Visual C++ 2015-2022 Redistributable (x64), which most
-music computers already have (learn.microsoft.com: "Latest supported Visual C++ Redistributable").
+Needs: Windows 10 or 11, 64-bit. Nothing else: the C++ runtime is built in.
 
 Install (close your DAW first):
 - VST3: copy the folder VST3\SECTOR-9.vst3 to C:\Program Files\Common Files\VST3\

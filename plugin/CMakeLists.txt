@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.22)
 project(SECTOR9 VERSION 0.3.0)      # the one version number: plugin info in hosts, PREFS > ABOUT, the footer
 
 set(CMAKE_CXX_STANDARD 20)
+# The C/C++ runtime is linked in (/MT), for JUCE and everything else built here: the plugin and the app need
+# no Visual C++ Redistributable. tools/package.ps1 checks that no packed binary imports it.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 include(FetchContent)
 FetchContent_Declare(JUCE

@@ -22,6 +22,8 @@
 - Program zones can carry their own amp envelope, used in place of the keys pad's ENV (E-mu sets it).
 - Roland S-7xx: samples with rate code 16 (221 on the L7xx floppies) play at 48 kHz, not 44.1 kHz:
   measured, their pitched percussion is in tune within 6 cents at 48 kHz and 1.47 semitones flat at 44.1.
+- The C++ runtime is built into the plugin and the app: no Visual C++ Redistributable needed (the package
+  script checks that no binary imports it).
 - Roland S-7xx: the fine-tune byte is confirmed as cents (the "Rc E GT" power chord is in tune within 3
   cents read that way).
 
