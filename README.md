@@ -22,8 +22,10 @@ python tools/ensoniq_reader.py wav disk.img out/        # instruments -> WAV wit
 python tools/roland_reader.py ls disk.iso               # Roland S-750 / S-760 / S-770 / DJ-70
 python tools/roland_reader.py wav disk.iso out/         # every sample -> WAV at its own rate
 python tools/roland12_reader.py wav disk.out out/       # Roland S-50 / S-550 / S-330 / W-30 (12-bit)
+python tools/emu_reader.py ls disc.iso                  # E-mu Emulator III / IIIx / ESI-32 (EMU3 discs)
+python tools/emu_reader.py wav disc.iso out/            # every sample -> WAV (stereo samples as stereo)
 python tools/stereo_join.py out/                        # L/R pairs -> out/.../stereo/ (run by akai and roland export)
-python tools/test_akai_reader.py && python tools/test_ensoniq_reader.py && python tools/test_roland_reader.py && python tools/test_roland12_reader.py
+python tools/test_akai_reader.py && python tools/test_ensoniq_reader.py && python tools/test_roland_reader.py && python tools/test_roland12_reader.py && python tools/test_emu_reader.py
 ```
 
 Verification status:
@@ -186,8 +188,35 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   flat, so the fine byte is cents. Python and C++ read the same zones for all
   of them. Not checked: low-density (720 KB) S-7xx floppies (none found; the reader assumes the same map).
 
-Format sources (akaiutil, EnsoniqFS: GPL-2.0; epstool: no licence; samplerdisc: MIT; S-760 Emulator: BSD) were used as documentation
-only. No code was copied from them.
+- E-mu Emulator III / IIIx / ESI-32 (CD-ROM and hard-disk images whose block 0 starts "EMU3"):
+  filesystem from emu3fs, banks, samples and presets from emu3bm (both by David García Goñi); crossfade /
+  switch types, the velocity switch point and preset link chains from the ESI-32 Operation Manual
+  (Preset Definition 5 and 6). Real discs: four of E-mu's own CD-ROMs from archive.org (EIIIx Sound Library
+  Sampler, ESI-32 General MIDI Collection, Emulator Standards, Twenty Six Studio Drum Kits): 117 banks
+  (72 "EMULATOR 3X", 45 "EMULATOR THREE"), 5,753 samples, 3,029 presets with something to play, all read
+  the same by Python and C++. Measured on them:
+  - Every preset's stored size is exactly what its note-zone and zone counts give (all 3,312).
+  - Pitch: 481 of 497 pitched Emulator Three samples and 52 of 58 pitched General MIDI ones sound within
+    half a semitone of the key their zones give (medians +0.01 and +0.02 semitone), so the audio, its
+    rate (including one 50 kHz vibes sample, in tune within a cent) and the zones' keys read right.
+  - Drum kits land on the General MIDI keys (kick 36, side stick 37, snare 38, toms 41 / 43, hi-hats 42
+    / 44).
+  - Which bytes hold what the manual describes is measured, not documented: a note zone's crossfade type
+    is the low 3 bits of its first byte (type 2, velocity switch, is on every note zone of the presets
+    named "XS", "XSwtch", "VS", "VelX", "X-Switch"; type 1 on the "Xfd" ones; type 4 on the "Wheel" /
+    "OctXF" ones), the switch point is preset byte 50, the linked preset + 1 byte 49 (preset 72 stores
+    72: read directly it would link itself).
+  Played: both layers (primary, secondary), velocity switch (primary below the point, secondary from it;
+  64 when a preset stores 0, as 33 do), velocity crossfade (primary fading out, secondary in, half way at
+  64), linked presets down their chain, tune, pan, nontranspose, loop on / off, one side of a stereo
+  sample. The manual says either layer can be the "hard" one; that choice is not found, so the secondary
+  is (the manual's description). Not played: levels, velocity-to-level amounts, envelopes, filter, LFO,
+  positional and realtime (wheel / footswitch) crossfades, which sound both layers and say so. Not seen on
+  a real disc: "EMU SI-32 v3" banks (read with the EIIIx layout, as emu3bm does), EIV / E4 discs (another
+  bank format; not read).
+
+Format sources (akaiutil, EnsoniqFS: GPL-2.0; emu3fs, emu3bm: GPL; epstool: no licence; samplerdisc: MIT;
+S-760 Emulator: BSD) were used as documentation only. No code was copied from them.
 
 ## Plugin (`plugin/`)
 
@@ -202,7 +231,7 @@ built from, written by `plugin/cmake/BuildInfo.cmake` at each build. "+" in the 
 in ABOUT) means the plugin's files differed from that commit. Quote the footer when reporting a problem.
 
 - **Reads disks directly**: Akai S900/S950 floppies and S1000/S3000, Ensoniq EPS/ASR (.img/.ede/.gkh/.bin/.efe), Roland S-7xx and
-  Roland S-50/S-550/S-330/W-30, and HFE floppy captures of any of the floppy formats. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
+  Roland S-50/S-550/S-330/W-30, E-mu Emulator III / IIIx / ESI-32 discs, and HFE floppy captures of any of the floppy formats. `Source/Disk/DiskImage.cpp` is a C++ port of `tools/*_reader.py`.
 - **ENGINE page** (design/Main.dc.html): disk browser, loop view, machine (DAC) picker, drive /
   release / output, Pads or Keys mode, 16 pads. Drag a sample from the browser or library onto a
   pad, or drop a WAV on one. Drop disk images anywhere to mount them.

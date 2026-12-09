@@ -72,6 +72,14 @@ int main (int argc, char** argv)
                         && (! w.hasProperty ("kt") || (std::abs (z.keyTrack - (double) w["kt"]) < 1e-9 && z.panMode == (int) w["pm"]
                                                        && std::abs (z.tune - (double) w["tune"]) < 1e-9))
                         && z.channel == (w.hasProperty ("ch") ? (int) w["ch"] : 0);
+                    if (same && w.hasProperty ("em"))                // E-mu: root, tune, pan, nontranspose, loop off
+                    {
+                        const auto& em = w["em"];
+                        same = z.root == (int) em["root"] && std::abs (z.tune - (double) em["tune"]) < 1e-9
+                               && std::abs (z.pan - (float) (double) em["pan"]) < 1e-6f
+                               && z.fixedPitch == (bool) em["fix"] && z.playMode == (int) em["pm"]
+                               && z.velFade == (int) em["vf"] && z.fadeMid == (int) em["mid"];
+                    }
                     if (same && w.hasProperty ("s9"))                // S900: tune, loudness, transpose off, one-shot, crossfade
                     {
                         const auto& s9 = w["s9"];
@@ -88,7 +96,7 @@ int main (int argc, char** argv)
                     const auto& z = prog->zones[(size_t) i];
                     where << " (C++: " << z.sampleId << " " << z.loKey << "-" << z.hiKey << " vel " << z.loVel << "-" << z.hiVel
                           << " tune " << z.tune << " dB " << juce::Decibels::gainToDecibels (z.level, -200.0f) << " fix " << (int) z.fixedPitch
-                          << " pm " << z.playMode << " vf " << z.velFade << " mid " << z.fadeMid << "; Python: "
+                          << " pm " << z.playMode << " vf " << z.velFade << " mid " << z.fadeMid << " root " << z.root << " pan " << z.pan << "; Python: "
                           << juce::JSON::toString ((*want)[i], true) << ")";
                 }
                 check (same, key + " " + entry.name.toString() + ": zones agree with the Python reader (" + juce::String (want->size()) + " zones)" + where);
@@ -278,6 +286,29 @@ int main (int argc, char** argv)
                        "roland_set_2.out alone: only BS:High (" + ids.joinIntoString (",") + "), the rest noted; the kit, all on disk 1, is left out");
             }
             alone.deleteRecursively();
+        }
+        {
+            // E-mu (test_emu_reader.build): what the manifest cannot say
+            auto e = disk::open (dir.getChildFile ("emu.iso"), error);
+            const auto* two = e != nullptr ? e->findProgram ("P:1/1/0") : nullptr;
+            const auto* linked = e != nullptr ? e->findProgram ("P:1/1/1") : nullptr;
+            const auto* wheel = e != nullptr ? e->findProgram ("P:1/1/5") : nullptr;
+            const auto* pair = e != nullptr ? e->find ("1/1/002L|") : nullptr;
+            juce::AudioBuffer<float> buf;
+            juce::String err;
+            check (e != nullptr && e->format.startsWith ("E-mu") && e->notes.joinIntoString ("|").contains ("'SOMETHING ELSE' not read")
+                     && two != nullptr && two->note.isEmpty() && two->folder == "TEST FOLDER / Bank One" && two->name == "Two Layers"
+                     && linked != nullptr && linked->zones.size() == 5 && wheel != nullptr && wheel->zones.size() == 4
+                     && wheel->note == "realtime crossfade not played: both layers sound"
+                     && e->findProgram ("P:1/1/2") == nullptr && e->findProgram ("P:1/3/0") != nullptr
+                     && pair != nullptr && pair->rightId == "1/1/002R" && e->load (*pair, buf, err) && buf.getNumChannels() == 2 && buf.getNumSamples() == 4000,
+                   "emu.iso: bank in another format noted; Emulator Three bank read; presets named in their bank's folder; links "
+                   "chained (and a loop stopped); realtime crossfade noted; a preset with no sample left out; a stereo sample loads as a pair");
+            const auto* mono = e != nullptr ? e->find ("1/1/001") : nullptr;
+            const auto* st = e != nullptr ? e->find ("1/1/002L") : nullptr;
+            check (mono != nullptr && mono->loopType == 0 && mono->loopStart == 1000 && mono->loopEnd == 2999 && mono->root == 60
+                     && st != nullptr && st->loopType == 2 && st->rate == 32000 && st->root == 48 && e->find ("1/1/005") == nullptr,
+                   "emu.iso: loop in release plays on looping, without it the loop ends at key-up; roots from the first zone; out-of-range rate left out");
         }
         auto r12 = disk::open (dir.getChildFile ("roland12.out"), error);
         const auto* patch = r12 != nullptr ? r12->findProgram ("P:1") : nullptr;

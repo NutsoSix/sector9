@@ -11,8 +11,9 @@ implementations must agree sample for sample.
 """
 import json, math, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import akai_reader as ar, ensoniq_reader as er, roland_reader as r7, roland12_reader as r12
+import akai_reader as ar, ensoniq_reader as er, roland_reader as r7, roland12_reader as r12, emu_reader as em
 import test_akai_reader as ta, test_ensoniq_reader as te, test_roland_reader as t7, test_roland12_reader as t12
+import test_emu_reader as tm
 
 
 def fnv(pcm16le: bytes) -> str:
@@ -291,6 +292,32 @@ def roland12_manifest(path):
     return out
 
 
+def emu_manifest(path):
+    """Each side of each sample: a stereo sample's sides are ids ...L and ...R (the plugin also joins them)."""
+    img, out = em.EmuImage(path), []
+    for bk in img.banks:
+        roots = em.sample_roots(bk)
+        for s in bk.samples.values():
+            for side in s.sides:
+                out.append(entry(em.sample_id(bk, s, side[0]), s.rate, roots.get(s.number, 60), img.loop(s, side[0]),
+                                 img.words(bk, s, side[0])))
+    return out
+
+
+def emu_zones(path):
+    """Every preset's zones (emu_reader.preset_zones, links followed): sample id, keys, velocity range
+    (switch) or fade (crossfade), root, tune, pan, nontranspose and loop off. A preset with no zone left is not listed (nor is it by the plugin)."""
+    img, out = em.EmuImage(path), {}
+    for bk in img.banks:
+        for p in bk.presets:
+            zones = [{'id': z['id'], 'lo': z['lo'], 'hi': z['hi'], 'up': False, 'vlo': z['vlo'], 'vhi': z['vhi'],
+                      'em': {'root': z['key'], 'tune': z['tune'], 'pan': z['pan'], 'fix': z['fix'], 'pm': z['pm'],
+                             'vf': z['vf'], 'mid': z['mid']}}
+                     for z in em.preset_zones(bk, p)]
+            if zones: out[f'P:{bk.folder_index}/{bk.id}/{p.number}'] = zones
+    return out
+
+
 # ---------- images ----------
 def ensoniq_instrument(name, wavesamples):
     """wavesamples: list of (audio words, root, loop mode, period, loop start, loop end). Layer 1 spreads them over
@@ -357,7 +384,7 @@ def akai_program(name, keygroups):
 
 def real_manifest(path):
     """Whichever Python reader accepts the image (same order of signature strength as the plugin)."""
-    for read in (roland7_manifest, ensoniq_manifest, akai_manifest, roland12_manifest):
+    for read in (emu_manifest, roland7_manifest, ensoniq_manifest, akai_manifest, roland12_manifest):
         try:
             got = read(path)
             if got: return got
@@ -520,6 +547,12 @@ def build(out, efe_dir=None, real_dir=None):
     open(os.path.join(out, 'akai_floppy.hfe'), 'wb').write(hfe_to_img.encode(fl, len(fl) // (2 * nsec * 1024), 2, nsec, 1024))
     man['akai_floppy.hfe'] = man['akai_floppy.img']
 
+    # E-mu: a synthetic EMU3 disc (test_emu_reader.build): a bank split over two clusters, mono / stereo /
+    # right-only samples, two layers, a linked preset, a bank in a format not read.
+    open(os.path.join(out, 'emu.iso'), 'wb').write(tm.build()[0])
+    man['emu.iso'] = emu_manifest(os.path.join(out, 'emu.iso'))
+    man['emu.iso#zones'] = emu_zones(os.path.join(out, 'emu.iso'))
+
     if real_dir:
         for fn in sorted(os.listdir(real_dir)):
             src = os.path.join(real_dir, fn)
@@ -528,6 +561,8 @@ def build(out, efe_dir=None, real_dir=None):
             if got is None: print('real: no reader accepts', fn); continue
             man['real/' + fn] = got
             man['real/' + fn + '#path'] = os.path.abspath(src)
+            if open(src, 'rb').read(4) == b'EMU3':
+                man['real/' + fn + '#zones'] = emu_zones(src)                 # E-mu presets
             if open(src, 'rb').read(16)[4:14] == b'S770 MR25A' and open(src, 'rb').read(16)[15] in (0, ord('2'), ord('3')):
                 man['real/' + fn + '#zones'] = roland7_zones(src)             # S-7xx patches, performances
             try:                                            # S900 / S950 disks: every program's zones

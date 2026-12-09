@@ -5,6 +5,7 @@
 #include <functional>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace disk
@@ -1245,6 +1246,333 @@ public:
         return true;
     }
 };
+
+// ================================================================ E-mu Emulator IIIx / ESI-32
+// Layout from David García Goñi's emu3fs (filesystem) and emu3bm (banks), GPL, used as documentation only.
+// Block 0: "EMU3", then u32s: blocks - 1, root directory block and count, directory content blocks and
+// count, cluster list block and count, first data block; byte 0x28 sets clusters of 32 KB << n. Root
+// entries (32 bytes) are folders: id 0x40 / 0x80 at +17, then seven s16 blocks of file entries; a file
+// entry has its start cluster (+18), size as clusters / blocks / bytes (+20 / +22 / +24) and type (+26:
+// 0x81 a bank). Clusters chain through the u16 cluster list (0x7FFF ends); cluster c starts at the data
+// block + (c - 1) clusters. A bank ("EMULATOR 3X" / "EMU SI-32 v3") lists 256 + 1 preset offsets at
+// 0x17CA (from 0x2B72) and 999 + 1 sample offsets at 0x1BD2 (less 0x400000, from after the presets); an
+// Emulator Three bank 100 + 1 at 0x6C (from 0x74A - 0x1A6FE) and 99 + 1 at 0x204.
+// Sample: 16-byte name, then byte offsets from its own start of each side's first word, last word, loop
+// start and loop end (L, R pairs from +20), rate in Hz (+52), options (+58: 1 loop, 8 loop in release,
+// 0x20 left side, 0x40 right side), words left side first. Preset (142 bytes + 4 per note zone + 48 per
+// zone): name, linked preset + 1 at +49, velocity switch point at +50, note-zone count +53, a note zone
+// per key A0-C8 from +54; a note zone: crossfade / switch type (low 3 bits of +0), primary and secondary
+// zone (+2, +3; 0xFF none). Zone: original key (+0, 0 = A0), sample (+1, 14 bits, 1-based), level +40,
+// tune +41 (1.5625 cents a step), pan +44 (emu3bm's table, 64 centre), flags +47 (2 nontranspose, 0x20
+// loop off, 0x40 / 0x80 left / right off). The crossfade types, switch point and preset chains are the
+// ESI-32 Operation Manual's (Preset Definition 5, 6); which byte holds them is measured: type 2 is on
+// every note zone of the presets named "XS" / "VelX" / "X-Switch", type 4 on the "Wheel" organs, and
+// presets with a switch point are the ones switching.
+// Checked on four E-mu CD-ROMs (EIIIx Sampler, ESI-32 General MIDI, Emulator Standards in Emulator Three
+// banks, Studio Drum Kits; 117 banks, 5753 samples): every preset's size (3312) is what its zone counts give, and
+// 481 of 497 pitched Emulator Three samples (52 of 58 General MIDI) sound within half a semitone of the
+// key their zones give (median +0.01 / +0.02 semitone).
+// Not played: levels, velocity amounts (velocity crossfades between layers are played; other velocity
+// shaping is per-zone velocity-to-level amounts), envelopes, filter, LFO, positional / realtime crossfades.
+class Emu3 final : public Image
+{
+public:
+    struct Bank { juce::String folder, name; int folderIndex = 0, id = 0; std::vector<unsigned> clusters; size_t size = 0; };
+    struct Rec { size_t bank, offset; };
+    std::vector<Bank> banks;
+    std::vector<Rec> recs;
+    size_t clusterBytes = 0, dataAt = 0;
+    static constexpr size_t sampleBias = 0x400000;
+    // Bank layouts (emu3bm): preset offset table, where preset offset 0 sits, preset slots, sample offset
+    // table, sample slots. Emulator Three stores its preset offsets biased by 0x1A6FE.
+    struct Layout { size_t presetTable; long long presetBase; int presets; size_t sampleTable; int samples; };
+    static Layout layoutOf (const juce::String& fmt)
+    {
+        if (fmt == "EMULATOR THREE ") return { 0x6C, 0x74A - 0x1A6FE, 100, 0x204, 99 };
+        return { 0x17CA, 0x2B72, 256, 0x1BD2, 999 };
+    }
+
+    size_t at (const Bank& b, size_t off) const { return dataAt + (size_t) (b.clusters[off / clusterBytes] - 1) * clusterBytes + off % clusterBytes; }
+    unsigned b8 (const Bank& b, size_t off) const { return off < b.size ? bytes[at (b, off)] : 0u; }
+    unsigned b16 (const Bank& b, size_t off) const { return b8 (b, off) | b8 (b, off + 1) << 8; }
+    unsigned b32 (const Bank& b, size_t off) const { return b16 (b, off) | b16 (b, off + 2) << 16; }
+    juce::String name16 (const Bank& b, size_t off) const
+    {
+        juce::String s;
+        for (size_t i = 0; i < 16; ++i)
+        {
+            const auto c = b8 (b, off + i);
+            if (c == 0) break;
+            s += (juce::juce_wchar) c;                   // latin-1, as the Python reader decodes it
+        }
+        return s.trimEnd();
+    }
+
+    bool parse (juce::String& error)
+    {
+        if (bytes.n < 512 || std::memcmp (bytes.p, "EMU3", 4) != 0) { error = "no EMU3 signature"; return false; }
+        const size_t root = le32 (bytes, 8), nroot = le32 (bytes, 12), dirs = le32 (bytes, 16), ndirs = le32 (bytes, 20);
+        const size_t clistAt = le32 (bytes, 24), nclist = le32 (bytes, 28);
+        if (bytes[0x28] > 8 || nroot == 0 || nroot > 64 || nclist == 0 || nclist > 1024
+            || ! bytes.has (root * 512, nroot * 512) || ! bytes.has (clistAt * 512, nclist * 512))
+        { error = "EMU3 header out of range"; return false; }
+        format = "E-mu Emulator IIIx / ESI-32 disc";
+        dataAt = (size_t) le32 (bytes, 32) * 512;
+        clusterBytes = (size_t) 32768 << bytes[0x28];
+        std::vector<unsigned> clist (nclist * 256);
+        for (size_t i = 0; i < clist.size(); ++i) clist[i] = le16 (bytes, clistAt * 512 + 2 * i);
+        int folderIndex = 0;
+        for (size_t e = 0; e < nroot * 16; ++e)
+        {
+            const size_t o = root * 512 + e * 32;
+            const int first = (int) (juce::int16) le16 (bytes, o + 18);
+            if ((bytes[o + 17] != 0x40 && bytes[o + 17] != 0x80) || first <= 0) continue;
+            const auto folder = ascii (bytes, o, 16);
+            ++folderIndex;
+            for (size_t k = 0; k < 7; ++k)
+            {
+                const int blk = (int) (juce::int16) le16 (bytes, o + 18 + 2 * k);
+                if (blk == -1) continue;
+                if (blk < (int) dirs || blk >= (int) (dirs + ndirs) || ! bytes.has ((size_t) blk * 512, 512))
+                { notes.add (folder + ": directory block " + juce::String (blk) + " out of range"); continue; }
+                for (size_t f = 0; f < 16; ++f)
+                {
+                    const size_t q = (size_t) blk * 512 + f * 32;
+                    const unsigned start = le16 (bytes, q + 18), nc = le16 (bytes, q + 20), nb = le16 (bytes, q + 22), nby = le16 (bytes, q + 24);
+                    if ((bytes[q + 26] != 0x81 && bytes[q + 26] != 0x83) || nc == 0) continue;
+                    Bank b;
+                    b.folder = folder; b.folderIndex = folderIndex; b.id = bytes[q + 17];
+                    for (size_t i = q; i < q + 16 && bytes[i] != 0; ++i) b.name += (juce::juce_wchar) bytes[i];
+                    b.name = b.name.trimEnd();
+                    // emu3fs's encoding: the last cluster's blocks (counting a partial one) and the bytes of a
+                    // partial last block; 0 blocks and 0 bytes means the clusters are full.
+                    b.size = nb == 0 && nby == 0 ? (size_t) nc * clusterBytes
+                           : (size_t) (nc - 1) * clusterBytes + (nby != 0 ? (size_t) (nb - 1) * 512 + nby : (size_t) nb * 512);
+                    // The chain: ends at 0x7FFF; a broken or looping one, or one leaving the image, is missing.
+                    bool ok = true;
+                    for (unsigned c = start; b.clusters.size() < nc;)
+                    {
+                        if (c == 0 || c >= clist.size()) { ok = false; break; }
+                        const size_t need = juce::jmin (clusterBytes, b.size - b.clusters.size() * clusterBytes);
+                        if (! bytes.has (dataAt + (size_t) (c - 1) * clusterBytes, need)) { ok = false; break; }
+                        b.clusters.push_back (c);
+                        if (clist[c] == 0x7FFF) break;
+                        c = clist[c];
+                        if (b.clusters.size() > clist.size()) { ok = false; break; }
+                    }
+                    if (! ok || b.clusters.size() < nc) { notes.add (folder + "/" + b.name + ": clusters missing"); continue; }
+                    juce::String fmt;
+                    for (size_t i = 0; i < 15; ++i) fmt += (juce::juce_wchar) b8 (b, i);
+                    if (fmt != "EMULATOR 3X    " && fmt != "EMU SI-32 v3   " && fmt != "EMULATOR THREE ")
+                    { notes.add (folder + "/" + b.name + ": bank format '" + fmt.trimEnd() + "' not read"); continue; }
+                    banks.push_back (std::move (b));
+                    addBank (banks.size() - 1);
+                }
+            }
+        }
+        if (banks.empty()) { error = "EMU3 disc with no readable banks"; return false; }
+        notes.add ("E-mu presets: levels, velocity amounts, envelopes, filter and LFO are not played");
+        return true;
+    }
+
+    void addBank (size_t bi)
+    {
+        const auto& b = banks[bi];
+        juce::String fmt;
+        for (size_t i = 0; i < 15; ++i) fmt += (juce::juce_wchar) b8 (b, i);
+        const auto L = layoutOf (fmt);
+        const int maxPresets = L.presets, maxSamples = L.samples;
+        if (b.size < L.sampleTable + 4 * (size_t) (maxSamples + 1) || b.size < L.presetTable + 4 * (size_t) (maxPresets + 1))
+        { notes.add (b.folder + "/" + b.name + ": bank too short"); return; }
+        const auto where = b.folder + " / " + b.name;
+        const auto base = juce::String (b.folderIndex) + "/" + juce::String (b.id) + "/";
+        std::vector<unsigned> pt ((size_t) maxPresets + 1), st ((size_t) maxSamples + 1);
+        for (size_t i = 0; i < pt.size(); ++i) pt[i] = b32 (b, L.presetTable + 4 * i);
+        for (size_t i = 0; i < st.size(); ++i) st[i] = b32 (b, L.sampleTable + 4 * i);
+        const long long sbase = L.presetBase + 1 + (long long) pt[(size_t) maxPresets];
+
+        // Presets first: a sample takes its root from the first zone that plays it.
+        struct Z { int sample, key; double tune; float pan; unsigned flags; };
+        struct Run { int lo, hi; unsigned type; std::optional<Z> pri, sec; };
+        struct P { int number; juce::String name; unsigned link, xswitch; std::vector<Run> runs; };
+        std::vector<P> presets;
+        for (int p = 0; p < maxPresets; ++p)
+        {
+            if (pt[(size_t) p] == pt[(size_t) p + 1]) continue;
+            const long long oo = L.presetBase + (long long) pt[(size_t) p];
+            if (oo < 0 || (size_t) oo + 142 > b.size) { notes.add (where + ": preset " + juce::String (p) + " outside the bank"); continue; }
+            const size_t o = (size_t) oo;
+            P pr { p, name16 (b, o), b8 (b, o + 49), b8 (b, o + 50), {} };
+            const unsigned nz = b8 (b, o + 53);
+            const size_t zo = o + 142 + 4 * (size_t) nz;
+            auto zone = [&] (unsigned z) -> std::optional<Z>
+            {
+                const size_t q = zo + 48 * (size_t) z;
+                if (z == 0xFF || q + 48 > b.size) return std::nullopt;
+                return Z { (int) ((b8 (b, q + 1) | b8 (b, q + 2) << 8) & 0x3FFF), (int) b8 (b, q) + 21,
+                           (int) (signed char) b8 (b, q + 41) * 1.5625 / 100.0,
+                           panPercent (b8 (b, q + 44)) / 100.0f, b8 (b, q + 47) };
+            };
+            for (int k = 0; k < 88;)
+            {
+                const unsigned m = b8 (b, o + 54 + (size_t) k);
+                int e = k;
+                while (e + 1 < 88 && b8 (b, o + 54 + (size_t) e + 1) == m) ++e;
+                if (m < nz)
+                {
+                    const size_t n = o + 142 + 4 * (size_t) m;
+                    pr.runs.push_back ({ k + 21, e + 21, b8 (b, n) & 7, zone (b8 (b, n + 2)), zone (b8 (b, n + 3)) });
+                }
+                k = e + 1;
+            }
+            presets.push_back (std::move (pr));
+        }
+        std::map<int, int> roots;
+        for (auto& pr : presets)
+            for (auto& r : pr.runs)
+                for (auto* z : { &r.pri, &r.sec })
+                    if (z->has_value()) roots.emplace ((*z)->sample, (*z)->key);
+
+        std::map<int, bool> stereo;                    // the samples read, by number
+        for (int i = 0; i < maxSamples; ++i)
+        {
+            if (st[(size_t) i] == 0) continue;
+            const long long so = sbase + (long long) st[(size_t) i] - (long long) sampleBias;
+            const size_t o = so < 0 ? 0 : (size_t) so;
+            if (so < 0 || o + 92 > b.size) { notes.add (where + ": sample " + juce::String (i + 1) + " outside the bank"); continue; }
+            const unsigned rate = b32 (b, o + 52), opt = b16 (b, o + 58) & 0xFF;
+            struct Side { char tag; unsigned first, last, ls, le; };
+            std::vector<Side> sides;
+            for (int k = 0; k < 2; ++k)
+            {
+                if (! (opt & (k == 0 ? 0x20u : 0x40u))) continue;
+                const Side sd { k == 0 ? 'L' : 'R', b32 (b, o + 20 + 4 * (size_t) k), b32 (b, o + 28 + 4 * (size_t) k),
+                                b32 (b, o + 36 + 4 * (size_t) k), b32 (b, o + 44 + 4 * (size_t) k) };
+                if (sd.first < 92 || sd.last < sd.first || o + sd.last + 2 > b.size || (sd.last - sd.first) % 2 != 0)
+                { notes.add (where + ": sample " + juce::String (i + 1) + " side " + juce::String::charToString (sd.tag) + ": points outside its data"); continue; }
+                sides.push_back (sd);
+            }
+            if (sides.empty()) continue;
+            if (rate < 4000 || rate > 96000) { notes.add (where + ": sample " + juce::String (i + 1) + ": rate " + juce::String (rate) + " out of range"); continue; }
+            const auto num = juce::String (i + 1).paddedLeft ('0', 3);
+            const auto nm = name16 (b, o);
+            for (auto& sd : sides)
+            {
+                SampleInfo s;
+                s.id = base + num + (sides.size() == 2 ? juce::String::charToString (sd.tag) : juce::String());
+                s.name = nm + (sides.size() == 2 ? juce::String (" ") + sd.tag : juce::String());
+                s.folder = where;
+                s.rate = rate;
+                s.root = roots.count (i + 1) ? roots[i + 1] : 60;
+                s.frames = (int) ((sd.last - sd.first) / 2 + 1);
+                if ((opt & 1) && sd.first <= sd.ls && sd.ls <= sd.le && sd.le <= sd.last)
+                {
+                    s.loopStart = (int) ((sd.ls - sd.first) / 2); s.loopEnd = (int) ((sd.le - sd.first) / 2);
+                    s.loopType = (opt & 8) ? 0 : 2;     // loop in release, or play on to the end at key-up
+                }
+                s.index = (int) recs.size();
+                recs.push_back ({ bi, o + sd.first });
+                samples.push_back (s);
+            }
+            if (sides.size() == 2)
+            {
+                SampleInfo st2 = samples[samples.size() - 2];
+                st2.id = base + num + "L|";
+                st2.rightId = base + num + "R";
+                st2.name = nm + " (stereo)";
+                st2.frames = juce::jmax (samples[samples.size() - 2].frames, samples.back().frames);
+                samples.push_back (st2);
+            }
+            stereo[i + 1] = sides.size() == 2;
+        }
+
+        // A run with both layers: its note zone's crossfade / switch type (low 3 bits of its first byte, in the
+        // order of the ESI-32 manual's list) decides. The secondary is the layer hard playing brings in, as the
+        // manual describes (its pri / sec Hard choice is not read). Velocity switch: primary below the preset's
+        // switch point (+50; 64 when none is stored), secondary from it. Velocity crossfade: primary fading
+        // out, secondary in, half way at 64. Positional, realtime and unknown types: both sound, noted.
+        static const char* typeNames[] = { "off", "velocity crossfade", "velocity switch", "positional crossfade",
+                                           "realtime crossfade", "realtime switch" };
+        auto zonesOf = [&] (const P& pr, std::vector<Zone>& out, std::set<juce::String>& why)
+        {
+            for (auto& r : pr.runs)
+            {
+                std::vector<Zone> got;
+                for (auto* zp : { &r.pri, &r.sec })
+                {
+                    if (! zp->has_value() || ! stereo.count ((*zp)->sample)) { got.push_back ({}); got.back().sampleId.clear(); continue; }
+                    const auto& z = **zp;
+                    Zone zz;
+                    const auto num = base + juce::String (z.sample).paddedLeft ('0', 3);
+                    zz.sampleId = ! stereo[z.sample] ? num : (z.flags & 0x40) ? num + "R" : (z.flags & 0x80) ? num + "L" : num + "L|";
+                    zz.loKey = r.lo; zz.hiKey = r.hi;
+                    zz.root = z.key; zz.tune = z.tune; zz.pan = z.pan;
+                    zz.fixedPitch = (z.flags & 2) != 0;
+                    zz.playMode = (z.flags & 0x20) ? 3 : 0;
+                    got.push_back (zz);
+                }
+                auto& a = got[0];
+                auto& c = got[1];
+                if (a.sampleId.isNotEmpty() && c.sampleId.isNotEmpty())
+                {
+                    if (r.type == 2)
+                    {
+                        const int sp = pr.xswitch > 1 && pr.xswitch <= 127 ? (int) pr.xswitch : 64;
+                        a.hiVel = sp - 1; c.loVel = sp;
+                    }
+                    else if (r.type == 1) { a.velFade = 2; c.velFade = 1; a.fadeMid = c.fadeMid = 64; }
+                    else if (r.type != 0)
+                        why.insert ((r.type < 6 ? juce::String (typeNames[r.type]) : "crossfade type " + juce::String (r.type)) + " not played: both layers sound");
+                }
+                for (auto& zz : got) if (zz.sampleId.isNotEmpty()) out.push_back (zz);
+            }
+        };
+        std::map<int, const P*> byNumber;
+        for (auto& pr : presets) byNumber[pr.number] = &pr;
+        for (auto& pr : presets)
+        {
+            Program p;
+            p.id = "P:" + base + juce::String (pr.number);
+            p.name = pr.name;
+            p.folder = where;
+            // The preset, then the one it links, and on down the chain (ESI-32 manual: 01 linked to 02, 02 to
+            // 08, plays all three); a preset already in the chain ends it.
+            std::set<int> seen;
+            std::set<juce::String> why;
+            for (const P* cur = &pr; cur != nullptr && seen.insert (cur->number).second;)
+            {
+                zonesOf (*cur, p.zones, why);
+                auto it = cur->link != 0 ? byNumber.find ((int) cur->link - 1) : byNumber.end();
+                cur = it != byNumber.end() ? it->second : nullptr;
+            }
+            p.note = juce::StringArray (std::vector<juce::String> (why.begin(), why.end()).data(), (int) why.size()).joinIntoString ("; ");
+            if (! p.zones.empty()) programs.push_back (std::move (p));
+        }
+    }
+
+    static int panPercent (unsigned v)
+    {
+        static const int table[128] = {
+            -100, -99, -97, -96, -94, -93, -91, -90, -88, -86, -85, -83, -82, -80, -79, -77, -75, -74, -72, -71, -69, -68,
+            -66, -65, -63, -61, -60, -58, -57, -55, -54, -52, -50, -49, -47, -46, -44, -43, -41, -40, -38, -36, -35, -33,
+            -32, -30, -29, -27, -25, -24, -22, -21, -19, -18, -16, -15, -13, -11, -10, -8, -7, -5, -4, -2, 0, 1, 3, 4, 6,
+            7, 9, 11, 12, 14, 15, 17, 19, 20, 22, 23, 25, 26, 28, 30, 31, 33, 34, 36, 38, 39, 41, 42, 44, 46, 47, 49, 50,
+            52, 53, 55, 57, 58, 60, 61, 63, 65, 66, 68, 69, 71, 73, 74, 76, 77, 79, 80, 82, 84, 85, 87, 88, 90, 92, 93,
+            95, 96, 98, 100 };
+        return table[juce::jmin (127u, v)];
+    }
+
+    bool pcm (const SampleInfo& s, std::vector<juce::int16>& out, juce::String& error) const override
+    {
+        if (s.index < 0 || (size_t) s.index >= recs.size()) { error = "no audio for this entry"; return false; }
+        const auto& r = recs[(size_t) s.index];
+        const auto& b = banks[r.bank];
+        out.resize ((size_t) s.frames);
+        for (size_t j = 0; j < out.size(); ++j) out[j] = (juce::int16) b16 (b, r.offset + 2 * j);
+        return true;
+    }
+};
+
 } // namespace
 
 // ================================================================ shared
@@ -1344,6 +1672,7 @@ namespace
         };
         error.clear();
         // Strongest signatures first: an Ensoniq floppy is the same size as an Akai one.
+        if (auto i = attempt (std::make_unique<Emu3>())) return i;
         if (auto i = attempt (std::make_unique<RolandS7>())) return i;
         if (auto i = attempt (std::make_unique<Ensoniq>())) return i;
         if (auto i = attempt (std::make_unique<Akai>())) return i;

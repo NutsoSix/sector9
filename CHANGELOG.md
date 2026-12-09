@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- E-mu Emulator III / IIIx / ESI-32 discs (CD-ROM and hard-disk images): samples (mono and stereo, any
+  rate up to 50 kHz), presets with both layers, velocity switches and crossfades, linked presets, tune,
+  pan, nontranspose and loop settings. Checked on four of E-mu's own CD-ROMs (5,753 samples, 3,029
+  presets). Levels, envelopes, filter, LFO and positional / realtime crossfades are not played yet.
+- Roland S-7xx: samples with rate code 16 (221 on the L7xx floppies) play at 48 kHz, not 44.1 kHz:
+  measured, their pitched percussion is in tune within 6 cents at 48 kHz and 1.47 semitones flat at 44.1.
+- Roland S-7xx: the fine-tune byte is confirmed as cents (the "Rc E GT" power chord is in tune within 3
+  cents read that way).
+
 ## 0.2.0 (2026-12-08)
 
 The first packaged release: Windows x64, VST3, CLAP and a standalone app.
