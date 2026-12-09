@@ -240,6 +240,8 @@ def run():
     check(len(er.EmuImage(pf).banks[0].data) == CS, 'a file of whole clusters (0 blocks, 0 bytes) keeps them all')
     out = os.path.join(tmp, 'wav'); er.cmd_wav(e, out)
     check(len(os.listdir(out)) == 6, 'WAV export')
+    check([er.pan_percent(b) for b in (0, 1, 2, 63, 64, 65, 126, 127, 200)] == [-100, -99, -97, -2, 0, 1, 98, 100, 100],
+          'pan: 64 steps left, 63 right, floored (the hardware pan law as a formula)')
     try: er.EmuImage(os.path.join(os.path.dirname(__file__), 'emu_reader.py')); check(False, 'non-EMU3 file refused')
     except ValueError: check(True, '')
     print(f'{ok} checks passed')

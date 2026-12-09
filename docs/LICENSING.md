@@ -16,10 +16,12 @@ lawyer who knows software licences. Licence terms change; the sources are listed
 | Microsoft C++ runtime (linked in) | Visual Studio runtime terms | Allowed in your own programs. |
 
 **One thing to settle on any path.** Two E-mu tables were copied from emu3bm, which is GPL: the 128
-envelope times (`DiskImage.cpp`, `envTime`) and the 128-step pan table (`tools/emu_reader.py`,
-`PAN_PERCENT`). THIRD-PARTY.txt currently says no code from those projects is in SECTOR-9. They are values
+envelope times (`DiskImage.cpp`, `envTime`) and the 128-step pan table (`DiskImage.cpp`, `panPercent`;
+the Python reader's copy is already a formula, `emu_reader.pan_percent`, giving all 128 values exactly). THIRD-PARTY.txt currently says no code from those projects is in SECTOR-9. They are values
 of the hardware's own behaviour, which may not be protected at all, but rather than rely on that:
-- the pan table is a straight line (byte 0..127 to -100..100 %) and can be computed instead of copied;
+- the pan table is a straight line (64 steps left, 63 right, floored) and can be computed instead of
+  copied, in the plugin as already in the Python reader (left for after v0.3.0, so the plugin binary
+  stays the one being checked in Ableton);
 - the time table can be replaced by values from E-mu's own documentation or a measurement, or kept with
   the THIRD-PARTY wording corrected and emu3bm's licence honoured (fine on the AGPLv3 path below, if
   emu3bm is GPLv3 or "v2 or later"; a GPLv2-only licence could not be combined with AGPLv3).

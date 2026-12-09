@@ -17,7 +17,7 @@ Bank ("EMULATOR 3X" or "EMU SI-32 v3"): preset offsets at 0x17CA (256 + 1, from 
 sample's own start) of each side's first and last word and loop, the rate in Hz, options (1 loop, 8 loop
 in release, 0x20 left, 0x40 right), and 16-bit words, left side first. A preset: name, velocity ranges,
 for each of the 88 keys A0-C8 a note zone; a note zone names a primary and a secondary zone, each with
-its sample (1-based), original key (0 = A0), tune (1.5625 cents a step), pan (0..127 through emu3bm's
+its sample (1-based), original key (0 = A0), tune (1.5625 cents a step), pan (0..127 through pan_percent, emu3bm's
 table) and flags (2 nontranspose, 0x20 loop off, 0x40 / 0x80 left / right side off).
 
 Emulator IV bank ("FORM" ... "E4B0", big-endian IFF chunks): layout from mpc2emu's E4B_FORMAT.md (GPL,
@@ -50,14 +50,11 @@ XFADE_TYPES = {0: 'off', 1: 'velocity crossfade', 2: 'velocity switch', 3: 'posi
 SAMPLE_HEADER = 92
 PRESET_HEADER, NOTE_ZONE, ZONE = 142, 4, 48
 KEYS, KEY0 = 88, 21
-# emu3bm's pan table: byte 0..127 -> percent -100..100 (64 = centre)
-PAN_PERCENT = [
-    -100, -99, -97, -96, -94, -93, -91, -90, -88, -86, -85, -83, -82, -80, -79, -77, -75, -74, -72, -71, -69, -68,
-    -66, -65, -63, -61, -60, -58, -57, -55, -54, -52, -50, -49, -47, -46, -44, -43, -41, -40, -38, -36, -35, -33,
-    -32, -30, -29, -27, -25, -24, -22, -21, -19, -18, -16, -15, -13, -11, -10, -8, -7, -5, -4, -2, 0, 1, 3, 4, 6,
-    7, 9, 11, 12, 14, 15, 17, 19, 20, 22, 23, 25, 26, 28, 30, 31, 33, 34, 36, 38, 39, 41, 42, 44, 46, 47, 49, 50,
-    52, 53, 55, 57, 58, 60, 61, 63, 65, 66, 68, 69, 71, 73, 74, 76, 77, 79, 80, 82, 84, 85, 87, 88, 90, 92, 93,
-    95, 96, 98, 100]
+def pan_percent(b):
+    """Pan byte 0..127 -> percent -100..100, 64 = centre: 64 steps to the left, 63 to the right, rounded
+    toward the left (floor). Gives emu3bm's pan table exactly, all 128 values, as a formula."""
+    b = min(127, b)
+    return math.floor((b - 64) * 100 / (64 if b < 64 else 63))
 
 
 def u16(b, o): return struct.unpack_from('<H', b, o)[0]
@@ -226,7 +223,7 @@ class EmuImage:
                 q = zo + ZONE * z
                 if z == 0xFF or q + ZONE > len(d): return None
                 return Zone((d[q + 1] | d[q + 2] << 8) & 0x3FFF, d[q] + KEY0, s8(d[q + 41]) * 1.5625 / 100,
-                            PAN_PERCENT[min(127, d[q + 44])] / 100, d[q + 47], s8(d[q + 40]), d[q:q + ZONE])
+                            pan_percent(d[q + 44]) / 100, d[q + 47], s8(d[q + 40]), d[q:q + ZONE])
             k = 0
             while k < KEYS:
                 m, e = d[o + 54 + k], k
