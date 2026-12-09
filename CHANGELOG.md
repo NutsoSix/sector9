@@ -7,8 +7,9 @@
 - pluginval 1.0.4, strictness 5, on the built VST3 (not installed; GUI tests skipped): SUCCESS.
 - 174 engine tests, 23 host tests (the VST3 loaded as a DAW does), 74,442 disk checks: the C++ and the
   Python readers read the same 30,955 samples and 11,743 programs.
-- The disk readers fuzzed under AddressSanitizer: 20,000 damaged Kurzweil images and 20,000 of every format,
-  no crash, hang or zone without its sample.
+- The disk readers fuzzed under AddressSanitizer: 20,000 damaged Kurzweil images, then 100,000 of every
+  format after the three fixes below (seeds 21-25): no crash, memory error, hang or zone without its
+  sample; the slowest case 1.3 s (budget 2 s).
 - The largest disc so far, Kurzweil Arsenal (553 banks), mounts in 0.4 s; LIBRARY search with it mounted
   takes at most about 5 ms per keystroke (tested, budget 50 ms).
 - Not yet: docs/HOST_CHECK.md in Ableton Live, including the new step 5b (E-mu and Kurzweil).
