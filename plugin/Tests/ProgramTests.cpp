@@ -161,6 +161,15 @@ void testProgram (int argc, char** argv)
             const double f1 = frequency (lowKey, 1000, 4800, 48000.0), f2 = frequency (highKey, 1000, 4800, 48000.0);
             check (std::abs (f1 - f2) < 0.5 && f1 > 900.0, "S900 transpose off: C3 and B3 play the same pitch: "
                      + juce::String (f1, 1) + " / " + juce::String (f2, 1) + " Hz");
+            // A zone's own envelope (E-mu): attack 50 ms, hold 20 ms, decay to 25 %, release 50 ms after note-off
+            // at 400 ms. Each stage is measured against the zone without one.
+            disk::Zone env = base;
+            env.envAttack = 0.05f; env.envHold = 0.02f; env.envDecay = 0.1f; env.envSustain = 0.25f; env.envRelease = 0.05f;
+            const auto e = play ({ env }, { { 0, vel (127) }, { 19200, juce::MidiMessage::noteOff (1, 48) } }, 33600);
+            const float early = peak (e, 0, 240), top = peak (e, 2400, 3360), held = peak (e, 14400, 19200), gone = peak (e, 24000, 33600);
+            check (early < 0.15f * single && top > 0.9f * single && std::abs (held / single - 0.25f) < 0.03f && gone < 1e-4f,
+                   "a zone's own envelope: attack (first 5 ms " + juce::String (early / single, 2) + "), hold at full ("
+                     + juce::String (top / single, 2) + "), sustain 25 % (" + juce::String (held / single, 3) + "), released to silence");
         }
     }
 

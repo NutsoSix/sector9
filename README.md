@@ -209,9 +209,14 @@ Programs (whole instruments across the keyboard), read by the plugin only:
   Played: both layers (primary, secondary), velocity switch (primary below the point, secondary from it;
   64 when a preset stores 0, as 33 do), velocity crossfade (primary fading out, secondary in, half way at
   64), linked presets down their chain, tune, pan, nontranspose, loop on / off, one side of a stereo
-  sample. The manual says either layer can be the "hard" one; that choice is not found, so the secondary
-  is (the manual's description). Not played: levels, velocity-to-level amounts, envelopes, filter, LFO,
-  positional and realtime (wheel / footswitch) crossfades, which sound both layers and say so. Not seen on
+  sample, and each zone's amp (VCA) envelope: attack, hold, decay, sustain, release (zone bytes 4-8, as
+  emu3bm reads them), in place of the keys pad's ENV controls. The byte positions fit the discs (pads and
+  strings: median attack 0.14 s, full sustain; pianos: 14.7 s decay to nothing; drums: sustain 0), but the
+  seconds come from emu3bm's 0-163.69 s table and the curve is the engine's (linear attack, exponential
+  decay and release), neither checked against the hardware. The manual says either layer can be the
+  "hard" one; that choice is not found, so the secondary is (the manual's description). Not played:
+  levels, velocity-to-level amounts, filter and its envelope, LFO, aux envelope, positional and realtime
+  (wheel / footswitch) crossfades, which sound both layers and say so. Not seen on
   a real disc: "EMU SI-32 v3" banks (read with the EIIIx layout, as emu3bm does), EIV / E4 discs (another
   bank format; not read).
 

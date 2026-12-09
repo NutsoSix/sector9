@@ -235,6 +235,24 @@ def sample_id(bk, s, side=None):
     return base + side if s.stereo and side else base
 
 
+# Envelope times in seconds for 0-127 (emu3bm's table, 0 to 163.69 s).
+ENV_TIMES = (0.00, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11, 0.12, 0.13, 0.14, 0.15,
+             0.16, 0.17, 0.18, 0.19, 0.20, 0.21, 0.22, 0.23, 0.25, 0.26, 0.28, 0.29, 0.32, 0.34, 0.36, 0.38,
+             0.41, 0.43, 0.46, 0.49, 0.52, 0.55, 0.58, 0.62, 0.65, 0.70, 0.74, 0.79, 0.83, 0.88, 0.93, 0.98,
+             1.04, 1.10, 1.17, 1.24, 1.31, 1.39, 1.47, 1.56, 1.65, 1.74, 1.84, 1.95, 2.06, 2.18, 2.31, 2.44,
+             2.59, 2.73, 2.89, 3.06, 3.23, 3.42, 3.62, 3.82, 4.04, 4.28, 4.52, 4.78, 5.05, 5.34, 5.64, 5.97,
+             6.32, 6.67, 7.06, 7.46, 7.90, 8.35, 8.83, 9.34, 9.87, 10.45, 11.06, 11.70, 12.38, 13.11, 13.88, 14.70,
+             15.56, 16.49, 17.48, 18.53, 19.65, 20.85, 22.13, 23.50, 24.97, 26.54, 28.24, 30.06, 32.02, 34.15, 36.44, 38.93,
+             41.64, 44.60, 47.84, 51.41, 55.34, 59.70, 64.56, 70.03, 76.22, 83.28, 91.40, 100.87, 112.09, 125.65, 142.36, 163.69)
+
+
+def envelope(z):
+    """The zone's VCA envelope (+4..+8): attack, hold, decay, release in seconds, sustain 0..1."""
+    a, h, d, s, r = z.raw[4:9]
+    t = lambda v: ENV_TIMES[min(v, 127)]
+    return dict(a=t(a), h=t(h), d=t(d), s=min(s, 127) / 127, r=t(r))
+
+
 def zone_for(bk, z):
     """One zone as the plugin builds it: the stereo pair (or the one side the zone leaves on), key, tune,
     pan, nontranspose (fixed pitch) and loop off (play mode 3)."""
@@ -245,7 +263,7 @@ def zone_for(bk, z):
     elif z.flags & 0x80: sid = sample_id(bk, s, 'L')
     else: sid = sample_id(bk, s, 'L') + '|'
     return dict(id=sid, key=z.key, tune=z.tune, pan=z.pan, fix=bool(z.flags & 2), pm=3 if z.flags & 0x20 else 0,
-                vlo=1, vhi=127, vf=0, mid=64)
+                vlo=1, vhi=127, vf=0, mid=64, env=envelope(z))
 
 
 def own_zones(bk, p, notes):

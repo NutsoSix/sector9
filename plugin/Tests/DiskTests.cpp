@@ -78,7 +78,10 @@ int main (int argc, char** argv)
                         same = z.root == (int) em["root"] && std::abs (z.tune - (double) em["tune"]) < 1e-9
                                && std::abs (z.pan - (float) (double) em["pan"]) < 1e-6f
                                && z.fixedPitch == (bool) em["fix"] && z.playMode == (int) em["pm"]
-                               && z.velFade == (int) em["vf"] && z.fadeMid == (int) em["mid"];
+                               && z.velFade == (int) em["vf"] && z.fadeMid == (int) em["mid"]
+                               && std::abs (z.envAttack - (double) em["env"]["a"]) < 1e-4 && std::abs (z.envHold - (double) em["env"]["h"]) < 1e-4
+                               && std::abs (z.envDecay - (double) em["env"]["d"]) < 1e-4 && std::abs (z.envSustain - (double) em["env"]["s"]) < 1e-4
+                               && std::abs (z.envRelease - (double) em["env"]["r"]) < 1e-4;
                     }
                     if (same && w.hasProperty ("s9"))                // S900: tune, loudness, transpose off, one-shot, crossfade
                     {
@@ -300,6 +303,8 @@ int main (int argc, char** argv)
                      && two != nullptr && two->note.isEmpty() && two->folder == "TEST FOLDER / Bank One" && two->name == "Two Layers"
                      && linked != nullptr && linked->zones.size() == 5 && wheel != nullptr && wheel->zones.size() == 4
                      && wheel->note == "realtime crossfade not played: both layers sound"
+                     && e->findProgram ("P:1/1/4") != nullptr && std::abs (e->findProgram ("P:1/1/4")->zones[0].envDecay - 3.62f) < 1e-4
+                     && std::abs (e->findProgram ("P:1/1/4")->zones[0].envSustain - 64.0f / 127.0f) < 1e-6
                      && e->findProgram ("P:1/1/2") == nullptr && e->findProgram ("P:1/3/0") != nullptr
                      && pair != nullptr && pair->rightId == "1/1/002R" && e->load (*pair, buf, err) && buf.getNumChannels() == 2 && buf.getNumSamples() == 4000,
                    "emu.iso: bank in another format noted; Emulator Three bank read; presets named in their bank's folder; links "

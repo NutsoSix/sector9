@@ -49,6 +49,8 @@ struct Zone
                               // 4 alternate hard left / right (Roland S-7xx sample pan Rnd, Ky+, Ky-, Alt)
     int channel = 0;          // 0 any MIDI channel, else 1-16 only (Roland S-7xx performance parts)
     int rrGroup = 0;          // 0 none; 1-16: zones of the group that a hit would sound take turns (LAYERS; no disk sets it)
+    // The zone's own amp envelope (E-mu), in place of the keys pad's ENV: seconds, sustain 0..1. envAttack < 0: none.
+    float envAttack = -1.0f, envHold = 0.0f, envDecay = 0.0f, envSustain = 1.0f, envRelease = 0.0f;
 };
 struct Program
 {

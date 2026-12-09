@@ -246,6 +246,14 @@ void Sector9Processor::startZones (const Keymap& km, int note, int vel, bool rel
                     v->zonePan = pan;
                     v->playMode = release ? 4 : z.playMode;
                     v->zoneLevel = z.level * (z.velFade == 1 ? rise : z.velFade == 2 ? 1.0f - rise : 1.0f);
+                    if (z.envA >= 0.0f && ! release)       // the zone's own envelope (E-mu), in place of the pad's ENV
+                    {
+                        v->ownEnv = true;
+                        v->envA = z.envA; v->envD = z.envD; v->envS = z.envS; v->envR = z.envR;
+                        v->holdLeft = z.envH * hostRate;
+                        v->attacking = z.envA > 0.0005f;
+                        v->env = v->attacking ? 0.0f : 1.0f;
+                    }
                 }
             }
         }
@@ -487,9 +495,9 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             step *= std::exp2 (pp.tune->load() / 12.0);
             velGain = 1.0f - pp.velLevel->load() * (1.0f - v.gain);
             // Envelope: linear attack, then exponential decay to the sustain level (-80 dB in `decay`).
-            sustain = pp.sustain->load();
-            attackInc = (float) (1.0 / (juce::jmax (0.0005f, pp.attack->load()) * hostRate));
-            decayMul = (float) std::exp (std::log (0.0001) / (pp.decay->load() * hostRate));
+            sustain = v.ownEnv ? v.envS : pp.sustain->load();
+            attackInc = (float) (1.0 / (juce::jmax (0.0005f, v.ownEnv ? v.envA : pp.attack->load()) * hostRate));
+            decayMul = (float) std::exp (std::log (0.0001) / (juce::jmax (0.005f, v.ownEnv ? v.envD : pp.decay->load()) * hostRate));
             // 12 dB/oct resonant low-pass (TPT state variable). Velocity can close it by up to 4 octaves.
             const double cutoff = juce::jlimit (20.0, 20000.0, pp.cutoff->load() * std::exp2 (pp.velCut->load() * (v.gain - 1.0) * 4.0 + mCut));
             if (cutoff < 19900.0 || pp.reso->load() > 0.0f || cutMod)     // modulated: stays on, so no state jumps
@@ -531,7 +539,12 @@ void Sector9Processor::renderVoices (juce::AudioBuffer<float>& buffer, int from,
             if (! looped && v.pos >= n - 1.0) { v.sample = nullptr; break; }
             if (v.releasing) { if ((v.env *= v.envMul) < 0.0001f) { v.sample = nullptr; break; } }
             else if (v.attacking) { if ((v.env += attackInc) >= 1.0f) { v.env = 1.0f; v.attacking = false; } }
-            else if (v.env != sustain) v.env = sustain + (v.env - sustain) * decayMul;
+            else if (v.holdLeft > 0.0) v.holdLeft -= 1.0;
+            else if (v.env != sustain)
+            {
+                v.env = sustain + (v.env - sustain) * decayMul;
+                if (v.ownEnv && sustain <= 0.0f && v.env < 0.0001f) { v.sample = nullptr; break; }   // decayed to silence
+            }
             if (v.fading && (v.fade -= fadeStep) <= 0.0f) { v.sample = nullptr; break; }
             const float g = velGain * v.zoneLevel * v.env * v.fade * outGain;
             // A mono sample is computed once and sent to both sides (the two results would be identical).
@@ -736,9 +749,11 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 if (v.sample != nullptr && v.note == msg.getNoteNumber() && ! v.releasing && (keysMode || v.sample->looped())
                     && v.playMode != 4)                       // a program zone set to play to the end ignores note-off
                 {
-                    const float own = v.ctl >= 0 ? padParams[(size_t) v.ctl].release->load() : 0.0f;
+                    const float own = v.ownEnv ? juce::jmax (0.01f, v.envR)
+                                    : v.ctl >= 0 ? padParams[(size_t) v.ctl].release->load() : 0.0f;
                     v.releasing = true;
                     v.attacking = false;
+                    v.holdLeft = 0.0;
                     v.envMul = (float) std::exp (std::log (0.0001) / ((own > 0.0f ? own : release) * hostRate));
                 }
             if (const auto* km = keymap.load(); km != nullptr && keysMode && km->hasRelease)   // key-up zones sound now
@@ -1286,7 +1301,8 @@ bool Sector9Processor::loadProgram (const disk::Image& img, const disk::Program&
         }
         km->zones.push_back ({ at, z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade, z.onRelease,
                                juce::jlimit (1, 126, z.fadeMid), z.fixedPitch,
-                               z.keyTrack, z.panMode, z.channel, z.rrGroup });
+                               z.keyTrack, z.panMode, z.channel, z.rrGroup,
+                               z.envAttack, z.envHold, z.envDecay, z.envSustain, z.envRelease });
         km->hasRelease |= z.onRelease;
         zones.push_back (z);
         slots.push_back (at);
@@ -1322,7 +1338,8 @@ void Sector9Processor::rebuildKeymap()
         const auto& z = liveZones[i];
         km->zones.push_back ({ zoneSlots[i], z.loKey, z.hiKey, z.loVel, z.hiVel, z.root, z.tune, z.pan, z.playMode, z.level, z.velFade,
                                z.onRelease, juce::jlimit (1, 126, z.fadeMid), z.fixedPitch,
-                               z.keyTrack, z.panMode, z.channel, z.rrGroup });
+                               z.keyTrack, z.panMode, z.channel, z.rrGroup,
+                               z.envAttack, z.envHold, z.envDecay, z.envSustain, z.envRelease });
         km->hasRelease |= z.onRelease;
     }
     keymap.store (km.get());

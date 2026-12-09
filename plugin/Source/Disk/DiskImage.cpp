@@ -1272,8 +1272,11 @@ public:
 // banks, Studio Drum Kits; 117 banks, 5753 samples): every preset's size (3312) is what its zone counts give, and
 // 481 of 497 pitched Emulator Three samples (52 of 58 General MIDI) sound within half a semitone of the
 // key their zones give (median +0.01 / +0.02 semitone).
+// Zone VCA envelope (+4..+8: attack, hold, decay, sustain 0-127, release; times from emu3bm's table) is
+// played in place of the keys pad's ENV, in the engine's shape (linear attack, exponential decay / release).
 // Not played: levels, velocity amounts (velocity crossfades between layers are played; other velocity
-// shaping is per-zone velocity-to-level amounts), envelopes, filter, LFO, positional / realtime crossfades.
+// shaping is per-zone velocity-to-level amounts), filter, LFO, filter / aux envelopes, positional /
+// realtime crossfades.
 class Emu3 final : public Image
 {
 public:
@@ -1371,7 +1374,7 @@ public:
             }
         }
         if (banks.empty()) { error = "EMU3 disc with no readable banks"; return false; }
-        notes.add ("E-mu presets: levels, velocity amounts, envelopes, filter and LFO are not played");
+        notes.add ("E-mu presets: levels, velocity amounts, filter, LFO and the filter / aux envelopes are not played");
         return true;
     }
 
@@ -1392,7 +1395,7 @@ public:
         const long long sbase = L.presetBase + 1 + (long long) pt[(size_t) maxPresets];
 
         // Presets first: a sample takes its root from the first zone that plays it.
-        struct Z { int sample, key; double tune; float pan; unsigned flags; };
+        struct Z { int sample, key; double tune; float pan; unsigned flags; float env[5]; };
         struct Run { int lo, hi; unsigned type; std::optional<Z> pri, sec; };
         struct P { int number; juce::String name; unsigned link, xswitch; std::vector<Run> runs; };
         std::vector<P> presets;
@@ -1409,9 +1412,12 @@ public:
             {
                 const size_t q = zo + 48 * (size_t) z;
                 if (z == 0xFF || q + 48 > b.size) return std::nullopt;
+                // VCA envelope +4..+8: attack, hold, decay (emu3bm's time table), sustain (0-127), release
                 return Z { (int) ((b8 (b, q + 1) | b8 (b, q + 2) << 8) & 0x3FFF), (int) b8 (b, q) + 21,
                            (int) (signed char) b8 (b, q + 41) * 1.5625 / 100.0,
-                           panPercent (b8 (b, q + 44)) / 100.0f, b8 (b, q + 47) };
+                           panPercent (b8 (b, q + 44)) / 100.0f, b8 (b, q + 47),
+                           { envTime (b8 (b, q + 4)), envTime (b8 (b, q + 5)), envTime (b8 (b, q + 6)),
+                             juce::jmin (127u, b8 (b, q + 7)) / 127.0f, envTime (b8 (b, q + 8)) } };
             };
             for (int k = 0; k < 88;)
             {
@@ -1509,6 +1515,8 @@ public:
                     zz.root = z.key; zz.tune = z.tune; zz.pan = z.pan;
                     zz.fixedPitch = (z.flags & 2) != 0;
                     zz.playMode = (z.flags & 0x20) ? 3 : 0;
+                    zz.envAttack = z.env[0]; zz.envHold = z.env[1]; zz.envDecay = z.env[2];
+                    zz.envSustain = z.env[3]; zz.envRelease = z.env[4];
                     got.push_back (zz);
                 }
                 auto& a = got[0];
@@ -1548,6 +1556,21 @@ public:
             p.note = juce::StringArray (std::vector<juce::String> (why.begin(), why.end()).data(), (int) why.size()).joinIntoString ("; ");
             if (! p.zones.empty()) programs.push_back (std::move (p));
         }
+    }
+
+    // Envelope times in seconds for 0-127 (emu3bm's table, 0 to 163.69 s; above 127 reads as 127).
+    static float envTime (unsigned v)
+    {
+        static const float t[128] = {
+            0.00f, 0.01f, 0.02f, 0.03f, 0.04f, 0.05f, 0.06f, 0.07f, 0.08f, 0.09f, 0.10f, 0.11f, 0.12f, 0.13f, 0.14f, 0.15f,
+            0.16f, 0.17f, 0.18f, 0.19f, 0.20f, 0.21f, 0.22f, 0.23f, 0.25f, 0.26f, 0.28f, 0.29f, 0.32f, 0.34f, 0.36f, 0.38f,
+            0.41f, 0.43f, 0.46f, 0.49f, 0.52f, 0.55f, 0.58f, 0.62f, 0.65f, 0.70f, 0.74f, 0.79f, 0.83f, 0.88f, 0.93f, 0.98f,
+            1.04f, 1.10f, 1.17f, 1.24f, 1.31f, 1.39f, 1.47f, 1.56f, 1.65f, 1.74f, 1.84f, 1.95f, 2.06f, 2.18f, 2.31f, 2.44f,
+            2.59f, 2.73f, 2.89f, 3.06f, 3.23f, 3.42f, 3.62f, 3.82f, 4.04f, 4.28f, 4.52f, 4.78f, 5.05f, 5.34f, 5.64f, 5.97f,
+            6.32f, 6.67f, 7.06f, 7.46f, 7.90f, 8.35f, 8.83f, 9.34f, 9.87f, 10.45f, 11.06f, 11.70f, 12.38f, 13.11f, 13.88f, 14.70f,
+            15.56f, 16.49f, 17.48f, 18.53f, 19.65f, 20.85f, 22.13f, 23.50f, 24.97f, 26.54f, 28.24f, 30.06f, 32.02f, 34.15f, 36.44f, 38.93f,
+            41.64f, 44.60f, 47.84f, 51.41f, 55.34f, 59.70f, 64.56f, 70.03f, 76.22f, 83.28f, 91.40f, 100.87f, 112.09f, 125.65f, 142.36f, 163.69f };
+        return t[juce::jmin (127u, v)];
     }
 
     static int panPercent (unsigned v)

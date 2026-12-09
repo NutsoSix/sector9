@@ -271,6 +271,9 @@ private:
         double pos = 0.0, step = 1.0;        // step before the pad's tune
         float gain = 0.0f, env = 1.0f, envMul = 1.0f, fade = 1.0f;   // gain = note velocity
         bool attacking = false;              // envelope rising (attack); then decays to sustain
+        bool ownEnv = false;                 // a program zone's own envelope, in place of the pad's ENV
+        float envH = 0.0f, envD = 0.0f, envS = 1.0f, envR = 0.0f, envA = 0.0f;
+        double holdLeft = 0.0;               // own envelope: samples of hold left after the attack
         double svf[2][2] {};                 // pad filter state per channel
         double loopedFor = 0.0;              // samples spent inside a timed loop
         bool releasing = false, fading = false, filtered = false, loopDone = false;   // filter on/off is fixed at note start
@@ -290,7 +293,8 @@ private:
     struct Keymap
     {
         struct Z { int slot, loKey, hiKey, loVel, hiVel, root; double tune; float pan; int playMode; float level; int velFade; bool onRelease; int fadeMid; bool fixedPitch;
-                   double keyTrack; int panMode; int channel; int rr; };
+                   double keyTrack; int panMode; int channel; int rr;
+                   float envA = -1.0f, envH = 0.0f, envD = 0.0f, envS = 1.0f, envR = 0.0f; };   // own envelope (envA >= 0)
         std::vector<Z> zones;
         bool hasRelease = false;
     };

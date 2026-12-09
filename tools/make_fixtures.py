@@ -312,7 +312,7 @@ def emu_zones(path):
         for p in bk.presets:
             zones = [{'id': z['id'], 'lo': z['lo'], 'hi': z['hi'], 'up': False, 'vlo': z['vlo'], 'vhi': z['vhi'],
                       'em': {'root': z['key'], 'tune': z['tune'], 'pan': z['pan'], 'fix': z['fix'], 'pm': z['pm'],
-                             'vf': z['vf'], 'mid': z['mid']}}
+                             'vf': z['vf'], 'mid': z['mid'], 'env': z['env']}}
                      for z in em.preset_zones(bk, p)]
             if zones: out[f'P:{bk.folder_index}/{bk.id}/{p.number}'] = zones
     return out

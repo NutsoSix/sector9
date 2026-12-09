@@ -27,8 +27,10 @@ def sample(name, rate, opt, left=None, right=None, loop=None):
     return bytes(h) + b''.join(struct.pack(f'<{len(w)}h', *w) for w in sides)
 
 
-def zone(sample_no, key, tune=0, pan=64, flags=1, level=100):
+def zone(sample_no, key, tune=0, pan=64, flags=1, level=100, env=(0, 0, 0, 127, 0)):
+    """env: the VCA envelope bytes attack, hold, decay, sustain, release (+4..+8)."""
     z = bytearray(48)
+    z[4:9] = bytes(env)
     z[0], z[1], z[2] = key - 21, sample_no & 0xFF, sample_no >> 8 | 0x40   # upper bits: flags of unknown meaning
     z[40], z[41], z[44], z[47] = level & 0xFF, tune & 0xFF, pan, flags
     return bytes(z)
@@ -113,7 +115,7 @@ def build():
                preset('Linked', keymap1, [(0, 0xFF)], [zone(3, 66)], link=7),          # -> 6 -> 0
                preset('Missing', keymap2, [(0, 0xFF)], [zone(9, 60)]),
                preset('Vel Switch', keymap2, [(0, 1, 2)], [zone(1, 60), zone(3, 60)], xswitch=40),
-               preset('Vel Fade', keymap2, [(0, 1, 1)], [zone(1, 60), zone(3, 60)]),
+               preset('Vel Fade', keymap2, [(0, 1, 1)], [zone(1, 60, env=(40, 9, 70, 64, 127)), zone(3, 60)]),
                preset('Wheel', keymap2, [(0, 1, 4)], [zone(1, 60), zone(3, 60)], link=9),  # -> 8 -> 7 -> 8: a loop
                preset('Chain Mid', keymap1, [(0, 0xFF)], [zone(1, 72)], link=1),
                preset('Loop A', keymap1, [(0, 0xFF)], [zone(1, 50)], link=9),
@@ -171,6 +173,8 @@ def run():
     check([(x['id'], x['vlo'], x['vhi']) for x in vs] == [('1/1/001', 1, 39), ('1/1/003', 40, 127)], 'velocity switch at the preset\'s point: primary below, secondary from it')
     vf = er.preset_zones(bk, bk.presets[4])
     check([(x['vf'], x['vlo'], x['vhi']) for x in vf] == [(2, 1, 127), (1, 1, 127)], 'velocity crossfade: primary fades out, secondary in')
+    check(vf[0]['env'] == dict(a=0.65, h=0.09, d=3.62, s=64 / 127, r=163.69) and vf[1]['env'] == dict(a=0.0, h=0.0, d=0.0, s=1.0, r=0.0),
+          "a zone's VCA envelope: times from the table, sustain as a fraction")
     notes = set(); wz = er.preset_zones(bk, bk.presets[5], notes)
     check([x['key'] for x in wz] == [60, 60, 50, 50] and notes == {'realtime crossfade not played: both layers sound'},
           'realtime crossfade: both layers sound, noted; a link loop ends where it repeats')
