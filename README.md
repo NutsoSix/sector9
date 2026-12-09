@@ -5,7 +5,7 @@ through models of the original converters.
 
 ## Licence
 
-Copyright (C) 2026 the SECTOR-9 authors. SECTOR-9 is free software: you can redistribute it and/or modify
+Copyright (C) 2026 NutsoSix. SECTOR-9 is free software: you can redistribute it and/or modify
 it under the terms of the GNU Affero General Public License, version 3, as published by the Free Software
 Foundation (`LICENSE`). It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
 without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the licence

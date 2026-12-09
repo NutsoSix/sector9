@@ -127,7 +127,8 @@ The licence texts are in the licenses folder.
 - clap-juce-extensions (Paul Walker): MIT. licenses\clap-juce-extensions-LICENSE.md
 - Fonts Chakra Petch and VT323: SIL Open Font License 1.1. licenses\OFL-*.txt
 
-SECTOR-9 is free software under the GNU Affero General Public License, version 3: see LICENSE. Its
+SECTOR-9 is copyright (C) 2026 NutsoSix and free software under the GNU Affero General Public License,
+version 3: see LICENSE. Its
 complete source, with what is needed to build this package, is $srcName.zip, published beside this
 package. JUCE is used under its AGPLv3 option and the ASIO SDK under GPLv3, which the AGPLv3 allows
 combining with it (section 13).
