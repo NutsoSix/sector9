@@ -14,7 +14,12 @@ format detail below says whether it was measured, documented or not checked yet.
 
 ## Download and install
 
-Windows 10 / 11, 64-bit: get `SECTOR-9-<version>-win64.zip` from the
+Windows 10 / 11, 64-bit: **[download the installer](https://github.com/NutsoSix/sector9/releases/download/v0.3.1/SECTOR-9-0.3.1-Windows-Setup.exe)**
+(SECTOR-9 0.3.1, VST3 + CLAP + standalone; close your DAW first, then rescan plugins). It is not
+code-signed: if SmartScreen warns, click *More info* > *Run anyway*. How to play disks and what every
+control does: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
+Or install by hand: get `SECTOR-9-<version>-win64*.zip` from the
 [latest release](https://github.com/NutsoSix/sector9/releases/latest), then
 
 - VST3: copy `VST3\SECTOR-9.vst3` to `C:\Program Files\Common Files\VST3\`
