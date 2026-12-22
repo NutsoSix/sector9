@@ -3092,13 +3092,148 @@ struct PrefsPage : juce::Component, juce::ListBoxModel
     }
 };
 
+// ================================================================ REF SYS page (0.4.0)
+// Out 1 played on a reference hi-fi system in a listening room (ReferenceSystem.h): ON, ROOM, STAGE, WALL BASS
+// and MIX, and the towers' response as the model computes it (the impulse of a fresh copy, measured by FFT).
+struct RefSysPage : juce::Component, private juce::Timer
+{
+    Shared& sh;
+    Panel controls { "REFERENCE SYSTEM - OUT 1" }, curveP { "RESPONSE - TOWERS + WALL BASS (ROOM OFF)" }, notesP { "THE RIG" };
+    Learnable<juce::TextButton> onB { "OFF" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> onAtt;
+    Knob room, stage, wall, mix;
+    std::vector<float> responseDb;                 // 20 Hz .. 20 kHz, log-spaced
+    float shownWall = -1.0f;
+    static constexpr int points = 240;
+
+    explicit RefSysPage (Shared& s)
+        : sh (s),
+          room  (s.proc.params, "ref_room",  "ROOM",      col::cyan,   [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; }),
+          stage (s.proc.params, "ref_stage", "STAGE",     col::cyan,   [] (double v) { return "x" + juce::String (0.85 + 0.5 * v / 100.0, 2); }),
+          wall  (s.proc.params, "ref_wall",  "WALL BASS", col::orange, [] (double v) { return "+" + juce::String (5.0 * v / 100.0, 1) + " DB"; }),
+          mix   (s.proc.params, "ref_mix",   "MIX",       col::amber,  [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; })
+    {
+        for (auto* c : { &controls, &curveP, &notesP }) addAndMakeVisible (c);
+        for (auto* c : { &curveP, &notesP }) c->setInterceptsMouseClicks (false, false);
+        onB.setClickingTogglesState (true);
+        onAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (s.proc.params, "ref_on", onB);
+        onB.onStateChange = [this] { onB.setButtonText (onB.getToggleState() ? "ON - OUT 1 ON THE REFERENCE SYSTEM" : "OFF - OUT 1 DRY"); };
+        onB.onStateChange();
+        onB.learnable (s.proc, [] { return juce::String ("ref_on"); });
+        controls.addAndMakeVisible (onB);
+        for (auto* k : { &room, &stage, &wall, &mix }) controls.addAndMakeVisible (k);
+        startTimerHz (10);
+    }
+    void timerCallback() override { if (isShowing() && wallValue() != shownWall) repaint(); }
+    float wallValue() const { return sh.proc.params.getRawParameterValue ("ref_wall")->load(); }
+    void measure()                                  // message thread: a 32768-sample impulse at 48 kHz, Mid only
+    {                                               // (1.5 Hz bins, so the low end is smooth)
+        shownWall = wallValue();
+        constexpr int order = 15, n = 1 << order;
+        s9::ReferenceSystem rs;
+        rs.prepare (48000.0);
+        std::vector<float> l ((size_t) n, 0.0f), r ((size_t) n, 0.0f);
+        l[0] = r[0] = 1.0f;
+        rs.process (l.data(), r.data(), n, { 0.0f, 0.5f, shownWall * 0.01f });
+        std::vector<float> fft ((size_t) n * 2, 0.0f);
+        for (int i = 0; i < n; ++i) fft[(size_t) i] = 0.5f * (l[(size_t) i] + r[(size_t) i]);
+        juce::dsp::FFT (order).performFrequencyOnlyForwardTransform (fft.data());
+        responseDb.assign (points, 0.0f);
+        for (int i = 0; i < points; ++i)
+        {
+            const double hz = 20.0 * std::pow (1000.0, (double) i / (points - 1));
+            const double at = juce::jlimit (1.0, n / 2 - 2.0, hz * n / 48000.0);      // between two bins
+            const int bin = (int) at;
+            const float frac = (float) (at - bin);
+            responseDb[(size_t) i] = juce::Decibels::gainToDecibels (fft[(size_t) bin] + frac * (fft[(size_t) bin + 1] - fft[(size_t) bin]), -60.0f);
+        }
+    }
+    void resized() override
+    {
+        auto b = getLocalBounds();
+        controls.setBounds (b.removeFromLeft (300)); b.removeFromLeft (10);
+        notesP.setBounds (b.removeFromBottom (110)); b.removeFromBottom (10);
+        curveP.setBounds (b);
+        auto c = controls.content();
+        onB.setBounds (c.removeFromTop (34).reduced (0, 3));
+        c.removeFromTop (20);
+        for (auto pair : { std::pair { &room, &stage }, { &wall, &mix } })
+        {
+            auto row = c.removeFromTop (112);
+            pair.first->setBounds (row.removeFromLeft (row.getWidth() / 2).withSizeKeepingCentre (110, 104));
+            pair.second->setBounds (row.withSizeKeepingCentre (110, 104));
+            c.removeFromTop (16);
+        }
+    }
+    void paint (juce::Graphics&) override {}
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        if (wallValue() != shownWall || responseDb.empty()) measure();
+        // under the knobs: what each one does
+        {
+            auto c = controls.getBounds().reduced (10).withTrimmedTop (20 + 34 + 20 + 2 * 128 + 4);
+            g.setColour (col::inkSoft);
+            g.setFont (Fonts::text (11.0f));
+            g.drawFittedText ("ROOM: EARLY REFLECTIONS FROM THE SIDE AND BACK WALLS, 7 TO 27 MS.\n"
+                              "STAGE: WIDTH WITH A LOCKED CENTRE; THE BASS STAYS NARROW.\n"
+                              "WALL BASS: BOUNDARY BASS FROM THE FRONT WALL, 0 TO +5 DB AT 90 HZ.\n"
+                              "MIX: THE DRY OUT 1 BACK IN.\n\n"
+                              "PADS ON THEIR OWN OUTPUTS STAY DRY. ZERO LATENCY; RIGHT-CLICK A CONTROL FOR MIDI LEARN.",
+                              c, juce::Justification::topLeft, 12);
+        }
+        // response
+        auto a = curveP.getBounds().reduced (14).withTrimmedTop (22).withTrimmedBottom (20);
+        lcdBox (g, a.toFloat().expanded (4.0f));
+        const float top = 8.0f, bottom = -16.0f;
+        auto px = [&] (double hz) { return (float) a.getX() + (float) (std::log10 (hz / 20.0) / 3.0) * (float) a.getWidth(); };
+        auto py = [&] (float db) { return (float) a.getY() + (top - juce::jlimit (bottom, top, db)) / (top - bottom) * (float) a.getHeight(); };
+        g.setColour (col::lcdLine);
+        for (double hz : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 })
+            g.drawVerticalLine (juce::roundToInt (px (hz)), (float) a.getY(), (float) a.getBottom());
+        for (float db : { 6.0f, 0.0f, -6.0f, -12.0f })
+            g.drawHorizontalLine (juce::roundToInt (py (db)), (float) a.getX(), (float) a.getRight());
+        g.setFont (Fonts::screen (15.0f));
+        g.setColour (col::dim);
+        for (auto [hz, t] : { std::pair { 100.0, "100" }, { 1000.0, "1K" }, { 10000.0, "10K" } })
+            g.drawText (t, juce::roundToInt (px (hz)) + 3, a.getBottom() - 16, 40, 14, juce::Justification::left);
+        for (float db : { 6.0f, 0.0f, -6.0f, -12.0f })
+            g.drawText ((db > 0 ? "+" : "") + juce::String ((int) db) + " DB", a.getX() + 4, juce::roundToInt (py (db)) - 15, 60, 14, juce::Justification::left);
+        juce::Path curve;
+        for (int i = 0; i < (int) responseDb.size(); ++i)
+        {
+            const double hz = 20.0 * std::pow (1000.0, (double) i / (points - 1));
+            if (i == 0) curve.startNewSubPath (px (hz), py (responseDb[(size_t) i]));
+            else curve.lineTo (px (hz), py (responseDb[(size_t) i]));
+        }
+        const bool on = sh.proc.params.getRawParameterValue ("ref_on")->load() > 0.5f;
+        g.setColour (on ? col::cyan : col::dim);
+        g.strokePath (curve, juce::PathStrokeType (2.0f));
+        g.setColour (col::inkSoft);
+        g.setFont (Fonts::text (10.0f));
+        g.drawText (on ? "THE CURVE OUT 1 PLAYS THROUGH NOW (MID; STAGE AND ROOM NOT SHOWN)."
+                       : "OFF: OUT 1 IS DRY. THE CURVE SHOWS WHAT ON WOULD DO.",
+                    curveP.getBounds().reduced (14).removeFromBottom (14), juce::Justification::left);
+        // the rig
+        auto t = notesP.getBounds().reduced (14).withTrimmedTop (22);
+        g.setColour (col::ink);
+        g.setFont (Fonts::text (11.0f));
+        g.drawFittedText ("A HOUSE MODEL OF AN ULTRA-HIGH-END HI-FI RIG IN A LISTENING ROOM, NOT ANY ONE PRODUCT:\n"
+                          "TOWERS: DEEP EXTENSION (18 HZ), +0.6 DB OF LOWER-MID WEIGHT AT 180 HZ, A RELAXED PRESENCE (-1 DB AT 2.8 KHZ)"
+                          " AND RIBBON AIR (+1.5 DB FROM 11 KHZ).\n"
+                          "AMPS AND PREAMP: ULTRA-LINEAR. NO COMPRESSION, NO ADDED DISTORTION; THE DYNAMICS ARE LEFT ALONE.\n"
+                          "THE SAME MODEL AS AETHER NAM'S CAB STAGE AND SECTOR 3060'S REF SYS, SO A MIX SOUNDS THE SAME ACROSS THEM.",
+                          t, juce::Justification::topLeft, 8);
+    }
+};
+
 // ================================================================ editor
 
 struct Sector9Editor::Root : juce::Component
 {
     Shared& sh;
     juce::TextButton engineTab { "ENGINE" }, chopTab { "CHOP" }, printTab { "PRINT" }, outputsTab { "OUTPUTS" },
-                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" }, preampTab { "PREAMP" }, dacTab { "DAC" }, stretchTab { "STRETCH" }, modTab { "MOD" };
+                     libraryTab { "LIBRARY" }, prefsTab { "PREFS" }, layersTab { "LAYERS" }, preampTab { "PREAMP" }, dacTab { "DAC" }, stretchTab { "STRETCH" }, modTab { "MOD" },
+                     refTab { "REF SYS" };
     EnginePage engine;
     LibraryPage library;
     ChopPage chop;
@@ -3110,19 +3245,20 @@ struct Sector9Editor::Root : juce::Component
     DacPage dac;
     StretchPage stretchPage;
     ModPage modPage;
-    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS, 7 PREAMP, 8 DAC, 9 STRETCH, 10 MOD
+    RefSysPage refPage;
+    // page numbers: 0 ENGINE, 1 LIBRARY, 2 CHOP, 3 PRINT, 4 OUTPUTS, 5 PREFS, 6 LAYERS, 7 PREAMP, 8 DAC, 9 STRETCH, 10 MOD, 11 REF SYS
     // (tabs in the canvas order)
     std::vector<std::pair<juce::TextButton*, juce::Component*>> pages() 
     {
         return { { &engineTab, &engine }, { &libraryTab, &library }, { &chopTab, &chop }, { &printTab, &printPage }, { &outputsTab, &outputs }, { &prefsTab, &prefs },
-                 { &layersTab, &layers }, { &preampTab, &preamp }, { &dacTab, &dac }, { &stretchTab, &stretchPage }, { &modTab, &modPage } };
+                 { &layersTab, &layers }, { &preampTab, &preamp }, { &dacTab, &dac }, { &stretchTab, &stretchPage }, { &modTab, &modPage }, { &refTab, &refPage } };
     }
     juce::String message = "DROP A DISK IMAGE ANYWHERE TO MOUNT IT";
     int lastMidi = 0;
     float midiLed = 0.0f;
     int page = 0;
 
-    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s), preamp (s), dac (s), stretchPage (s), modPage (s)
+    explicit Root (Shared& s) : sh (s), engine (s), library (s), chop (s), printPage (s), outputs (s), prefs (s), layers (s), preamp (s), dac (s), stretchPage (s), modPage (s), refPage (s)
     {
         int i = 0;
         for (auto [tab, pageComp] : pages())
@@ -3164,7 +3300,7 @@ struct Sector9Editor::Root : juce::Component
         g.drawText ("SECTOR-9", bar.withTrimmedLeft (12).withWidth (160), juce::Justification::centredLeft);
         g.setColour (col::titleSub);
         g.setFont (Fonts::text (11.0f).withExtraKerningFactor (0.18f));
-        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS", "INPUT DRIVE PREAMP", "VINTAGE DAC SETTINGS", "TIME-STRETCH", "MODULATION MATRIX" };
+        static const char* subtitles[] = { "LEGACY DISK SAMPLER", "DISK & PATCH LIBRARY", "CHOP & SLICE", "PRINT THROUGH THE MACHINE", "OUTPUT ROUTING", "PREFERENCES", "PROGRAM LAYERS", "INPUT DRIVE PREAMP", "VINTAGE DAC SETTINGS", "TIME-STRETCH", "MODULATION MATRIX", "REFERENCE SYSTEM" };
         g.drawText (subtitles[page], bar.withTrimmedLeft (170).withWidth (260), juce::Justification::centredLeft);
         auto led = [&] (int x, const char* label, juce::Colour c, bool on)
         {
@@ -3199,7 +3335,7 @@ struct Sector9Editor::Root : juce::Component
     {
         auto bar = titleBar();
         // canvas order; each tab as wide as its name
-        const std::vector<juce::TextButton*> order { &engineTab, &dacTab, &preampTab, &chopTab, &layersTab, &stretchTab, &modTab, &printTab, &libraryTab, &outputsTab, &prefsTab };
+        const std::vector<juce::TextButton*> order { &engineTab, &dacTab, &preampTab, &chopTab, &layersTab, &stretchTab, &modTab, &printTab, &libraryTab, &outputsTab, &refTab, &prefsTab };
         auto width = [] (juce::TextButton* t) { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (Fonts::label (10.0f).withExtraKerningFactor (0.1f), t->getButtonText())) + 22; };
         int total = 0;
         for (auto* t : order) total += width (t) + 3;

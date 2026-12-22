@@ -73,6 +73,18 @@ namespace
         // plays every part, layered). Session version 6.
         l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "partchannels", 1 }, "Part channels",
                                                              juce::StringArray { "Own channel", "Any channel" }, 0));
+        // REF SYS (0.4.0): Out 1 played on a reference hi-fi system in a listening room. Last, so every earlier
+        // parameter keeps its place; off by default, so older sessions sound as they did.
+        auto pct = juce::AudioParameterFloatAttributes().withLabel ("%");
+        l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "ref_on", 1 }, "Ref sys on", false));
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "ref_room", 1 }, "Ref sys room",
+                                                            juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 30.0f, pct));
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "ref_stage", 1 }, "Ref sys stage",
+                                                            juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f, pct));
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "ref_wall", 1 }, "Ref sys wall bass",
+                                                            juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f, pct));
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "ref_mix", 1 }, "Ref sys mix",
+                                                            juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, pct));
         return l;
     }
 
@@ -98,6 +110,9 @@ Sector9Processor::Sector9Processor()
     params.addParameterListener ("drive", this);
     params.addParameterListener ("clip", this);
     for (int m = 0; m < numMacros; ++m) macroRaw[(size_t) m] = params.getRawParameterValue ("macro" + juce::String (m + 1));
+    refOn = params.getRawParameterValue ("ref_on");     refRoom = params.getRawParameterValue ("ref_room");
+    refStage = params.getRawParameterValue ("ref_stage"); refWall = params.getRawParameterValue ("ref_wall");
+    refMix = params.getRawParameterValue ("ref_mix");
     for (int p = 0; p < numPads; ++p)
         padParams[(size_t) p] = { params.getRawParameterValue (padParam (p, "tune")), params.getRawParameterValue (padParam (p, "level")),
                                   params.getRawParameterValue (padParam (p, "pan")), params.getRawParameterValue (padParam (p, "out")),
@@ -346,6 +361,38 @@ void Sector9Processor::prepareToPlay (double sampleRate, int samplesPerBlock)
     maxBlock = juce::jmax (1, samplesPerBlock);
     filterMachine = -1;
     for (auto& v : voices) v = {};
+    refSys.prepare (sampleRate);
+    refDryL.assign ((size_t) maxBlock, 0.0f);
+    refDryR.assign ((size_t) maxBlock, 0.0f);
+    refWasOn = false;
+}
+
+// REF SYS on Out 1 only (pads routed to their own outputs stay dry, for the host to treat). Zero latency;
+// Mix blends the dry Out 1 back in. No allocation: the dry copy goes through buffers sized in prepareToPlay.
+void Sector9Processor::processReferenceSystem (juce::AudioBuffer<float>& buffer) noexcept
+{
+    const bool on = refOn != nullptr && refOn->load() > 0.5f;
+    if (! on || refDryL.empty() || buffer.getNumChannels() < 2) { refWasOn = false; return; }
+    if (! refWasOn) { refSys.reset(); refWasOn = true; }
+    const s9::ReferenceSystem::Params rp { refRoom->load() * 0.01f, refStage->load() * 0.01f, refWall->load() * 0.01f };
+    const float wet = juce::jlimit (0.0f, 1.0f, refMix->load() * 0.01f);
+    float* l = buffer.getWritePointer (0);
+    float* r = buffer.getWritePointer (1);
+    const int n = buffer.getNumSamples(), cap = (int) refDryL.size();
+    for (int done = 0; done < n;)
+    {
+        const int m = juce::jmin (cap, n - done);
+        float* L = l + done; float* R = r + done;
+        if (wet < 1.0f) { std::copy (L, L + m, refDryL.data()); std::copy (R, R + m, refDryR.data()); }
+        refSys.process (L, R, m, rp);
+        if (wet < 1.0f)
+            for (int i = 0; i < m; ++i)
+            {
+                L[i] = refDryL[(size_t) i] + wet * (L[i] - refDryL[(size_t) i]);
+                R[i] = refDryR[(size_t) i] + wet * (R[i] - refDryR[(size_t) i]);
+            }
+        done += m;
+    }
 }
 
 void Sector9Processor::updateFilter (int machine)
@@ -766,6 +813,7 @@ void Sector9Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             for (auto& v : voices) if (v.sample != nullptr) v.fading = true;
     }
     renderVoices (buffer, done, n, spec.interp, outGain);
+    processReferenceSystem (buffer);            // Out 1 = channels 0 and 1 of the main bus
 
     int active = 0;
     for (auto& v : voices) active += v.sample != nullptr ? 1 : 0;

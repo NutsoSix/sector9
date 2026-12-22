@@ -12,7 +12,7 @@
 ; Silent test install:  Setup.exe /VERYSILENT /CURRENTUSER /DIR=<dir> /VST3DIR=<dir> /CLAPDIR=<dir>
 
 #ifndef AppVersion
-  #define AppVersion "0.3.1"
+  #define AppVersion "0.4.0"
 #endif
 #ifndef Payload
   #define Payload "..\dist\stage"

@@ -12,10 +12,13 @@ samples load onto 16 pads, and its programs, presets and performances play acros
 their key and velocity splits, layers and tuning (and, for E-mu and Kurzweil, their amp envelopes). Every
 format detail below says whether it was measured, documented or not checked yet.
 
+New in 0.4.0: the **REF SYS** page plays Out 1 on a reference hi-fi system in a listening room (Room, Stage,
+Wall Bass, Mix; zero latency, off by default). See [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
 ## Download and install
 
-Windows 10 / 11, 64-bit: **[download the installer](https://github.com/NutsoSix/sector9/releases/download/v0.3.1/SECTOR-9-0.3.1-Windows-Setup.exe)**
-(SECTOR-9 0.3.1, VST3 + CLAP + standalone; close your DAW first, then rescan plugins). It is not
+Windows 10 / 11, 64-bit: **[download the installer](https://github.com/NutsoSix/sector9/releases/download/v0.4.0/SECTOR-9-0.4.0-Windows-Setup.exe)**
+(SECTOR-9 0.4.0, VST3 + CLAP + standalone; close your DAW first, then rescan plugins). It is not
 code-signed: if SmartScreen warns, click *More info* > *Run anyway*. How to play disks and what every
 control does: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0 (2026-12-21)
+
+- **REF SYS page**: Out 1 plays on a reference hi-fi system in a listening room, a house model of an
+  ultra-high-end rig (no product measured or named): towers with deep extension (18 Hz), +0.6 dB at 180 Hz,
+  -1 dB at 2.8 kHz, +1.5 dB air from 11 kHz; ultra-linear amps (no compression, no added distortion).
+  Controls: ON, ROOM (early reflections, 7 to 27 ms), STAGE (width with a locked centre, Side x0.85 to
+  x1.35), WALL BASS (0 to +5 dB at 90 Hz), MIX. Zero latency. The page draws the towers' response.
+  The same model as Aether NAM 0.15.0's Cab stage and SECTOR 3060 1.6.0's REF SYS.
+- Pads routed to their own outputs (Out 2-16) stay dry.
+- Five new host parameters (`ref_on`, `ref_room`, `ref_stage`, `ref_wall`, `ref_mix`), after all the
+  existing ones; off by default, so older sessions sound and automate as before.
+- Engine test 49 covers it: level within 3 dB, no latency, Mix 0 = dry, Out 2 untouched, saved with the
+  session.
+
 ## 0.3.1 (2026-12-09)
 
 - Copyright: NutsoSix (README, the package's THIRD-PARTY.txt).

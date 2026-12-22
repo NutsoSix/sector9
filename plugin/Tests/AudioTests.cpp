@@ -473,4 +473,69 @@ void testAudio (int argc, char** argv)
                "audio device types: " + names.joinIntoString (", ") + "; ASIO drivers on this machine: "
                    + (drivers.isEmpty() ? juce::String ("none installed") : drivers.joinIntoString (", ")));
     }
+
+    // 49. REF SYS (0.4.0): Out 1 on the reference system. Off by default (bit-identical), on: a close level,
+    //     a changed sound, no latency, Mix 0 = dry, pad outputs untouched, the five parameters last and saved.
+    {
+        auto hit = [] (Sector9Processor& p, std::function<void (Sector9Processor&)> set)
+        {
+            setParam (p, "machine", (float) machineIndex ("Clean 32F"));
+            p.setPad (0, sine (220.0, 44100.0, 0.5));
+            p.setPad (1, sine (220.0, 44100.0, 0.5));
+            if (set) set (p);
+            return render (p, 44100.0, 22050, { { 0, on (36) } });
+        };
+        auto rms = [] (const Run& r, int bus, int from, int to)
+        {
+            double s = 0.0;
+            for (int c = 0; c < 2; ++c) for (int i = from; i < to; ++i) s += (double) r.sample (bus, c, i) * r.sample (bus, c, i);
+            return std::sqrt (s / (2.0 * (to - from)));
+        };
+        Sector9Processor a, b, c, d;
+        const auto dry = hit (a, {});
+        const auto wet = hit (b, [] (Sector9Processor& p) { setParam (p, "ref_on", 1.0f); });
+        const auto mix0 = hit (c, [] (Sector9Processor& p) { setParam (p, "ref_on", 1.0f); setParam (p, "ref_mix", 0.0f); });
+        double diff = 0.0, mixDiff = 0.0;
+        int firstDry = -1, firstWet = -1;
+        for (int i = 0; i < 22050; ++i)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                diff = juce::jmax (diff, (double) std::abs (wet.sample (0, ch, i) - dry.sample (0, ch, i)));
+                mixDiff = juce::jmax (mixDiff, (double) std::abs (mix0.sample (0, ch, i) - dry.sample (0, ch, i)));
+                if (firstDry < 0 && std::abs (dry.sample (0, ch, i)) > 1.0e-4f) firstDry = i;
+                if (firstWet < 0 && std::abs (wet.sample (0, ch, i)) > 1.0e-4f) firstWet = i;
+            }
+        const double levelDb = juce::Decibels::gainToDecibels (rms (wet, 0, 2000, 20000) / juce::jmax (1.0e-9, rms (dry, 0, 2000, 20000)));
+        check (std::abs (levelDb) < 3.0 && diff > 1.0e-3, "REF SYS on: level within 3 dB of dry (" + juce::String (levelDb, 2)
+                                                             + " dB) and the sound changes (max diff " + juce::String (diff, 4) + ")");
+        check (firstDry >= 0 && firstWet == firstDry, "REF SYS adds no latency (first sound at sample " + juce::String (firstWet) + ")");
+        check (mixDiff < 1.0e-6, "REF SYS Mix 0 % gives the dry Out 1 (max diff " + juce::String (mixDiff, 8) + ")");
+
+        // a pad on its own output stays dry while Out 1 goes through the reference system
+        auto layout = d.getBusesLayout();
+        layout.outputBuses.getReference (1) = juce::AudioChannelSet::stereo();
+        d.setBusesLayout (layout);
+        setParam (d, "machine", (float) machineIndex ("Clean 32F"));
+        d.setPad (1, sine (220.0, 44100.0, 0.5));
+        const auto out2Dry = render (d, 44100.0, 8000, { { 0, on (37) } });
+        setParam (d, "ref_on", 1.0f);
+        const auto out2Wet = render (d, 44100.0, 8000, { { 0, on (37) } });
+        float out2Diff = 0.0f;
+        for (int i = 0; i < 8000; ++i) out2Diff = juce::jmax (out2Diff, std::abs (out2Wet.sample (1, 0, i) - out2Dry.sample (1, 0, i)));
+        check (peak (out2Wet, 1, 0, 0, 8000) > 0.2f && out2Diff < 1.0e-6f, "REF SYS leaves a pad on its own output (Out 2) dry");
+
+        // parameters: the five come last, in order, and a session keeps them
+        const auto& ps = a.getParameters();
+        juce::StringArray last;
+        for (int i = ps.size() - 5; i < ps.size(); ++i)
+            if (auto* wp = dynamic_cast<juce::AudioProcessorParameterWithID*> (ps[i])) last.add (wp->paramID);
+        check (last.joinIntoString (",") == "ref_on,ref_room,ref_stage,ref_wall,ref_mix", "REF SYS parameters come last: " + last.joinIntoString (","));
+        setParam (b, "ref_room", 80.0f);
+        juce::MemoryBlock state;
+        b.getStateInformation (state);
+        Sector9Processor e;
+        e.setStateInformation (state.getData(), (int) state.getSize());
+        check (e.params.getRawParameterValue ("ref_on")->load() > 0.5f && std::abs (e.params.getRawParameterValue ("ref_room")->load() - 80.0f) < 0.01f,
+               "REF SYS settings are saved with the session (on, room 80 %)");
+    }
 }

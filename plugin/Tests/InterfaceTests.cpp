@@ -127,7 +127,8 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
     {
         auto set = [&] (const char* id, float v) { auto* q = p.params.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
         set ("drive", 12.0f); set ("clip", 2.0f);
-        for (auto [page, file] : { std::pair { 7, "preamp.png" }, { 8, "dac.png" } })
+        set ("ref_on", 1.0f); set ("ref_wall", 100.0f);
+        for (auto [page, file] : { std::pair { 7, "preamp.png" }, { 8, "dac.png" }, { 11, "refsys.png" } })
         {
             e->showPage (page);
             auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 1.0f);
@@ -135,7 +136,7 @@ int snapshots (const juce::File& fixtures, const juce::File& outDir)
             os.setPosition (0); os.truncate();
             juce::PNGImageFormat().writeImageToStream (img, os);
         }
-        set ("drive", 0.0f); set ("clip", 0.0f);
+        set ("drive", 0.0f); set ("clip", 0.0f); set ("ref_on", 0.0f); set ("ref_wall", 50.0f);
     }
     std::printf ("snapshots written to %s\n", outDir.getFullPathName().toRawUTF8());
     return 0;

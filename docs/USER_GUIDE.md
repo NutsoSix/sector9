@@ -1,4 +1,4 @@
-# SECTOR-9 0.3.1 - User Guide
+# SECTOR-9 0.4.0 - User Guide
 
 SECTOR-9 is a sampler instrument (VST3, CLAP and a standalone app) that reads the disks of classic
 hardware samplers - Akai, E-mu, Ensoniq, Kurzweil and Roland - and plays them through models of the
@@ -8,7 +8,7 @@ play across the keyboard with their key and velocity splits, layers and tuning.
 -----------------------------------------------------------------------------------------------------
 ## 1. Install
 
-Run `SECTOR-9-0.3.1-Windows-Setup.exe` (Windows 10 / 11, 64-bit). Close your DAW first.
+Run `SECTOR-9-0.4.0-Windows-Setup.exe` (Windows 10 / 11, 64-bit). Close your DAW first.
 
 - VST3 -> `C:\Program Files\Common Files\VST3\SECTOR-9.vst3`
 - CLAP -> `C:\Program Files\Common Files\CLAP\SECTOR-9.clap`
@@ -88,7 +88,24 @@ reloads them. If you moved the disk images, click **LOCATE FOLDER...**.
 | DAC | Each machine model's figures and a measured spectrum. |
 | PREAMP | Input clip shape: SOFT, HARD, DIODE, TAPE, FOLD. |
 | OUTPUTS | Route each pad to Auto / Out 1-16 and set choke groups in one grid. |
+| REF SYS | Play Out 1 on a reference hi-fi system in a listening room (see below). |
 | PREFS | Crate folders (disk images that mount on open), print folder, default machine, ABOUT. |
+
+### REF SYS page (0.4.0)
+![The REF SYS page, on, with WALL BASS at +5 dB](images/refsys.png)
+
+Plays everything on **Out 1** on an ultra-high-end hi-fi rig in a listening room: full-range towers near
+the front wall, ultra-linear amps, no compression and no added distortion. It is a house model, not any one
+product, and the same one as Aether NAM's Cab stage and SECTOR 3060's REF SYS.
+
+- **ON / OFF**: off by default, so older sessions sound as they did.
+- **ROOM**: early reflections from the side and back walls (7 to 27 ms), for depth.
+- **STAGE**: width with a locked centre (Side x0.85 to x1.35); the bass stays narrow.
+- **WALL BASS**: boundary bass from the front wall, 0 to +5 dB at 90 Hz.
+- **MIX**: the dry Out 1 back in.
+
+The graph shows the towers' response with the current WALL BASS. Pads routed to their own outputs (Out 2-16)
+stay dry. Zero latency. All five controls are host parameters and can be MIDI-learned.
 
 ### MIDI learn
 Right-click any knob (or the machine buttons, PADS/KEYS, OUT, CHOKE) > **MIDI LEARN**, then move a

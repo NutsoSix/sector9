@@ -2,6 +2,7 @@
 #include <optional>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include "ReferenceSystem.h"
 #include <array>
 #include <atomic>
 #include <functional>
@@ -392,6 +393,12 @@ private:
     void startZones (const Keymap&, int note, int velocity, bool release, int voiceLimit, int keysPad, int channel = 0);
     juce::uint64 voiceAge = 0;
     double hostRate = 44100.0;
+    // REF SYS (0.4.0): Out 1 on a reference hi-fi system in a room (ReferenceSystem.h)
+    s9::ReferenceSystem refSys;
+    std::vector<float> refDryL, refDryR;
+    bool refWasOn = false;
+    std::atomic<float>* refOn = nullptr, * refRoom = nullptr, * refStage = nullptr, * refWall = nullptr, * refMix = nullptr;
+    void processReferenceSystem (juce::AudioBuffer<float>&) noexcept;
     // Clock for free LFOs and bar-locked steps (audio thread): the host's position in quarter notes while it
     // plays, else our own count that carries on from it. Per pad, the phase of the free unsynced LFO.
     double blockPpq = 0.0, blockBarPpq = 0.0, ownPpq = 0.0;
